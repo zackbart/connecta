@@ -4,6 +4,7 @@ import * as storageRuntime from "../src/runtime/storage.js";
 import { Registry } from "../src/registry.js";
 import { resultKeys, scopes, stashLedgerKeys, stashExpiryKeys } from "../src/storage/keys.js";
 import type { KVStorage } from "../src/types.js";
+import { deferred } from "./fixtures/misc.js";
 import { silentLogger } from "./helpers.js";
 
 type Entry = [string, number, number];
@@ -21,7 +22,10 @@ type StashFixtureFactory = () => Promise<{
   expiries?: () => Promise<(number | null)[]>;
 }>;
 
-async function clocked(open: StashFixtureFactory) {
+async function clocked(
+  open: StashFixtureFactory,
+  { random = 0.999999, maxPauseMs = 250, timers }: { random?: number; maxPauseMs?: number; timers?: number[] } = {},
+) {
   const fixture = await open();
   let clock = Date.now();
   const start = clock;
@@ -30,6 +34,7 @@ async function clocked(open: StashFixtureFactory) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const liveClock = Clock.Clock.defaultValue();
   let retryMs = 0;
+  const pauses: number[] = [];
   const testClock: Clock.Clock = {
     ...liveClock,
     currentTimeMillisUnsafe: () => clock + callerSkew,
@@ -39,7 +44,11 @@ async function clocked(open: StashFixtureFactory) {
     monotonicTimeNanosUnsafe: () => liveClock.monotonicTimeNanosUnsafe(),
     sleep: (duration) => {
       const ms = Duration.toMillis(duration);
-      if (ms > 250) return liveClock.sleep(duration);
+      if (ms > maxPauseMs) {
+        if (timers && !timers.includes(ms)) return Effect.die(new Error(`unexpected ${ms} ms sleep`));
+        return liveClock.sleep(duration);
+      }
+      pauses.push(ms);
       return Effect.promise(() => {
         retryMs += ms;
         return vi.advanceTimersByTimeAsync(ms);
@@ -53,7 +62,7 @@ async function clocked(open: StashFixtureFactory) {
       runOnPartition(
         effect.pipe(
           Effect.provideService(Clock.Clock, testClock),
-          Effect.provideService(Random.Random, { nextDoubleUnsafe: () => 0.999999, nextIntUnsafe: () => 0 }),
+          Effect.provideService(Random.Random, { nextDoubleUnsafe: () => random, nextIntUnsafe: () => 0 }),
         ),
         partition,
       ),
@@ -66,6 +75,7 @@ async function clocked(open: StashFixtureFactory) {
       callerSkew = ms;
     },
     retryMs: () => retryMs,
+    pauses: () => [...pauses],
     restore: () => {
       runner.mockRestore();
       vi.useRealTimers();
@@ -250,7 +260,7 @@ export function stashChargeContract(open: StashFixtureFactory): void {
     }
   });
 
-  it.each(["timeout"])(
+  it.each(["timeout", "rejection"])(
     "INV-7: returns within the cleanup budget with stalled deletion after %s",
     async (failure) => {
       const f = await clocked(open);
@@ -334,6 +344,77 @@ export function stashChargeContract(open: StashFixtureFactory): void {
     },
     30_000,
   );
+
+  it("INV-7: ends a cleanup that starts 31 seconds in at the 45-second outer budget, before its own 15 seconds", async () => {
+    const f = await clocked(open);
+    const inner = f.storage;
+    const reservationMs = 31_000;
+    let reading!: () => void, finishRead!: () => void, deleting!: () => void, finishDelete!: () => void;
+    const read = new Promise<void>((resolve) => {
+      reading = resolve;
+    });
+    const readGate = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
+    const cleanup = new Promise<void>((resolve) => {
+      deleting = resolve;
+    });
+    const deleteGate = new Promise<void>((resolve) => {
+      finishDelete = resolve;
+    });
+    let stalledRead = false;
+    let lateDelete: Promise<void> | undefined;
+    const storage: KVStorage = {
+      ...inner,
+      async get(key) {
+        if (key === stashLedgerKeys.ledger && !stalledRead) {
+          stalledRead = true;
+          reading();
+          await readGate;
+        }
+        return inner.get(key);
+      },
+      async set() {
+        throw new Error("unconfirmed write failure");
+      },
+      async delete(key) {
+        deleting();
+        lateDelete = deleteGate.then(() => inner.delete(key));
+        await lateDelete;
+      },
+    };
+    let outcome: boolean | "rejected" | undefined;
+    const pending = make(storage, 1, 2)
+      .stashResult("late", ["h", "x"], 900)
+      .then(
+        (value) => {
+          outcome = value;
+        },
+        () => {
+          outcome = "rejected";
+        },
+      );
+    try {
+      await read;
+      await f.tick(reservationMs);
+      await vi.advanceTimersByTimeAsync(reservationMs);
+      finishRead();
+      await cleanup;
+      await vi.advanceTimersByTimeAsync(WRITE_MS + COMPLETION_MS - reservationMs - 1);
+      expect(outcome).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toBe(false);
+      expect(entries(await inner.get(stashLedgerKeys.ledger))).toEqual([
+        [expect.any(String), 2, f.start + reservationMs + WRITE_MS + TTL_MS],
+      ]);
+      expect(await make(inner, 1, 2).stashResult("still-full", ["x"], 900)).toBe(false);
+    } finally {
+      finishRead();
+      finishDelete();
+      await Promise.all([pending, lateDelete]);
+      f.restore();
+    }
+  });
 
   it.each(["get", "compareAndSet"] as const)(
     "INV-7: returns within the settlement budget with stalled %s",
@@ -502,6 +583,7 @@ export function stashChargeContract(open: StashFixtureFactory): void {
 
   it.each([
     { capacity: 1, final: false, confirmFails: false },
+    { capacity: 1, final: true, confirmFails: false },
     { capacity: 1, final: true, confirmFails: true },
   ])(
     "INV-7: books an ambiguous CAS once (capacity=$capacity, final=$final, confirmFails=$confirmFails)",
@@ -704,4 +786,263 @@ export function stashChargeContract(open: StashFixtureFactory): void {
     expect(entries(await storage.get(stashLedgerKeys.ledger))).toHaveLength(1);
     expect(await storage.list(scopes.results)).toHaveLength(1);
   });
+}
+
+export function stashLedgerContract(open: StashFixtureFactory): void {
+  const digest = async (id: string) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id))), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+
+  it.each([
+    { random: 0.999999, pauses: [4, 8, 16, 32, 64, 128, ...Array<number>(25).fill(250)] },
+    { random: 0.5, pauses: [3, 5, 9, 17, 33, 65, ...Array<number>(25).fill(126)] },
+    { random: 0, pauses: Array<number>(31).fill(1) },
+  ])(
+    "INV-7: swaps the ledger at most 32 times, pausing a jittered window that doubles from 4 ms to 250 ms (random $random), then keeps the preview",
+    async ({ random, pauses }) => {
+      const f = await clocked(open, { random, maxPauseMs: 1_000, timers: [45_000] });
+      let swaps = 0;
+      const storage: KVStorage = {
+        ...f.storage,
+        async compareAndSet(key, expected, next, options) {
+          if (key !== stashLedgerKeys.ledger) return f.storage.compareAndSet(key, expected, next, options);
+          swaps++;
+          return false;
+        },
+      };
+      try {
+        expect(await make(storage).stashResult("contended", ["x"], 900)).toBe(false);
+        expect(swaps).toBe(32);
+        expect(f.pauses()).toEqual(pauses);
+        expect(await f.storage.get(stashLedgerKeys.ledger)).toBeNull();
+        expect(await f.storage.get(chunk("contended"))).toBeNull();
+      } finally {
+        f.restore();
+      }
+    },
+  );
+
+  it("INV-7: releases a 32-chunk result 16 deletes at a time and frees its charge only after every chunk is gone", async () => {
+    const f = await clocked(open);
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    const order: string[] = [];
+    let inFlight = 0;
+    let peak = 0;
+    const storage: KVStorage = {
+      ...f.storage,
+      async delete(key) {
+        const index = order.push(key) - 1;
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        entered.resolve();
+        if (index < 16) await gate.promise;
+        await f.storage.delete(key);
+        inFlight--;
+      },
+      async compareAndSet(key, expected, next, options) {
+        if (key === stashLedgerKeys.ledger) order.push("ledger");
+        return f.storage.compareAndSet(key, expected, next, options);
+      },
+    };
+    const chunks = Array.from({ length: 32 }, (_, index) => `${index % 10}`);
+    try {
+      expect(await make(f.storage, 1, 32).stashResult("paged", chunks, 900)).toBe(true);
+      const released = make(storage, 1, 32).releaseResult("paged", 32);
+      await entered.promise;
+      expect(inFlight).toBe(16);
+      gate.resolve();
+      await released;
+      expect(peak).toBe(16);
+      expect(order.slice(0, 32).sort()).toEqual(chunks.map((_, index) => chunk("paged", index)).sort());
+      expect(order.slice(32)).toEqual(["ledger"]);
+      expect(await f.storage.list("")).toEqual([]);
+      expect(await make(f.storage, 1, 32).stashResult("next", chunks, 900)).toBe(true);
+    } finally {
+      gate.resolve();
+      f.restore();
+    }
+  });
+
+  it("INV-7: keeps the charge of a release that could not delete every chunk until the chunks expire", async () => {
+    const f = await clocked(open);
+    const storage: KVStorage = {
+      ...f.storage,
+      async delete(key) {
+        if (key === chunk("kept", 1)) throw new Error("delete unavailable");
+        await f.storage.delete(key);
+      },
+    };
+    try {
+      expect(await make(f.storage, 1, 2).stashResult("kept", ["h", "x"], 900)).toBe(true);
+      const charged = entries(await f.storage.get(stashLedgerKeys.ledger));
+      expect(charged).toEqual([[await digest("kept"), 2, f.start + TTL_MS]]);
+      await expect(make(storage, 1, 2).releaseResult("kept", 2)).resolves.toBeUndefined();
+      expect(entries(await f.storage.get(stashLedgerKeys.ledger))).toEqual(charged);
+      expect(await f.storage.get(chunk("kept", 1))).toBe("x");
+      await f.tick(TTL_MS - 1);
+      expect(await make(f.storage, 1, 2).stashResult("blocked", ["x"], 900)).toBe(false);
+      expect(await f.storage.get(chunk("kept", 1))).toBe("x");
+      await f.tick(1);
+      expect(await f.storage.get(chunk("kept", 1))).toBeNull();
+      expect(await make(f.storage, 1, 2).stashResult("recovered", ["x"], 900)).toBe(true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  it.each<[string, (later: number) => string]>([
+    ["undecodable JSON", () => "{"],
+    ["a ledger with no entries field", () => JSON.stringify({ v: 1 })],
+    ["entries that are not a list", (later) => JSON.stringify({ v: 1, entries: { 0: ["a", 1, later] } })],
+    ["a charge with a fourth field", (later) => JSON.stringify({ v: 1, entries: [["a", 1, later, 0]] })],
+    ["a charge named by a number", (later) => JSON.stringify({ v: 1, entries: [[7, 1, later]] })],
+    ["a charge of negative bytes", (later) => JSON.stringify({ v: 1, entries: [["a", -1, later]] })],
+    ["a charge of fractional bytes", (later) => JSON.stringify({ v: 1, entries: [["a", 0.5, later]] })],
+    ["a charge with a fractional expiry", (later) => JSON.stringify({ v: 1, entries: [["a", 1, later + 0.5]] })],
+  ])("INV-7: reads %s as no charge and replaces it with the next booking", async (_case, ledger) => {
+    const f = await clocked(open);
+    try {
+      await f.storage.set(stashLedgerKeys.ledger, ledger(f.start + TTL_MS));
+      expect(await make(f.storage, 2, 1).stashResult("fresh", ["x"], 900)).toBe(true);
+      expect(entries(await f.storage.get(stashLedgerKeys.ledger))).toEqual([
+        [await digest("fresh"), 1, f.start + TTL_MS],
+      ]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  it("INV-6: charges a result under the digest of its id, never the id, and releases it by that digest", async () => {
+    const f = await clocked(open);
+    const id = "result-7f3a9c-private-handle";
+    try {
+      expect(await make(f.storage).stashResult(id, ["x"], 900)).toBe(true);
+      const ledger = await f.storage.get(stashLedgerKeys.ledger);
+      expect(ledger).not.toContain(id);
+      expect(entries(ledger)).toEqual([[await digest(id), 1, f.start + TTL_MS]]);
+      await make(f.storage).releaseResult(id, 1);
+      expect(await f.storage.get(stashLedgerKeys.ledger)).toBeNull();
+      expect(await make(f.storage).stashResult("next", ["x"], 900)).toBe(true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  it("INV-7: charges a stash the total length of its chunks, not their count", async () => {
+    const f = await clocked(open);
+    try {
+      expect(await make(f.storage, 2, 4).stashResult("five", ["ab", "cde"], 900)).toBe(false);
+      expect(await f.storage.get(stashLedgerKeys.ledger)).toBeNull();
+      expect(await f.storage.get(chunk("five", 1))).toBeNull();
+      expect(await make(f.storage, 2, 5).stashResult("five", ["ab", "cde"], 900)).toBe(true);
+      expect(entries(await f.storage.get(stashLedgerKeys.ledger))).toEqual([
+        [await digest("five"), 5, f.start + TTL_MS],
+      ]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  it.each([
+    { bookingMs: 29_999, stashed: true, writes: 2 },
+    { bookingMs: 30_000, stashed: false, writes: 0 },
+  ])(
+    "INV-7: starts no chunk write once the booking response arrives at the 30-second write deadline ($bookingMs ms)",
+    async ({ bookingMs, stashed, writes }) => {
+      const f = await clocked(open);
+      let started = 0;
+      const storage: KVStorage = {
+        ...f.storage,
+        async compareAndSet(key, expected, next, options) {
+          const applied = await f.storage.compareAndSet(key, expected, next, options);
+          if (key === stashLedgerKeys.ledger && entries(expected).length === 0) await f.tick(bookingMs);
+          return applied;
+        },
+        async set(key, value, options) {
+          started++;
+          await f.storage.set(key, value, options);
+        },
+      };
+      try {
+        expect(await make(storage, 1, 2).stashResult("late", ["h", "x"], 900)).toBe(stashed);
+        expect(started).toBe(writes);
+        expect(await f.storage.get(chunk("late", 0))).toBe(stashed ? "h" : null);
+        expect(await f.storage.get(chunk("late", 1))).toBe(stashed ? "x" : null);
+      } finally {
+        f.restore();
+      }
+    },
+  );
+
+  it("INV-7: proves a charge expired only when storage time reaches its deadline, however far ahead the caller is", async () => {
+    const f = await clocked(open);
+    const deadline = f.start + 60_000;
+    try {
+      expect(await make(f.storage).stashResult("first", ["x"], 60)).toBe(true);
+      const charged = entries(await f.storage.get(stashLedgerKeys.ledger));
+      expect(charged).toEqual([[await digest("first"), 1, deadline]]);
+      await f.tick(60_000 - 1);
+      f.skewCaller(1);
+      expect(await make(f.storage).stashResult("early", ["x"], 60)).toBe(false);
+      expect(await f.storage.get(stashExpiryKeys.deadline(deadline))).toBe("live");
+      expect(entries(await f.storage.get(stashLedgerKeys.ledger))).toEqual(charged);
+      await f.tick(1);
+      f.skewCaller(0);
+      expect(await f.storage.get(stashExpiryKeys.deadline(deadline))).toBeNull();
+      expect(await make(f.storage).stashResult("on-time", ["x"], 60)).toBe(true);
+      expect(entries(await f.storage.get(stashLedgerKeys.ledger))).toEqual([
+        [await digest("on-time"), 1, deadline + 60_000],
+      ]);
+      expect(await f.storage.get(stashExpiryKeys.deadline(deadline))).toBeNull();
+    } finally {
+      f.restore();
+    }
+  });
+
+  it("INV-7: expires the ledger row with its latest charge, whichever was booked last", async () => {
+    const f = await clocked(open);
+    try {
+      expect(await make(f.storage, 2, 2).stashResult("long", ["x"], 900)).toBe(true);
+      expect(await make(f.storage, 2, 2).stashResult("short", ["x"], 60)).toBe(true);
+      await f.tick(TTL_MS - 1);
+      expect(entries(await f.storage.get(stashLedgerKeys.ledger))).toEqual([
+        [await digest("long"), 1, f.start + TTL_MS],
+        [await digest("short"), 1, f.start + 60_000],
+      ]);
+      await f.tick(1);
+      expect(await f.storage.get(stashLedgerKeys.ledger)).toBeNull();
+    } finally {
+      f.restore();
+    }
+  });
+
+  it.each([
+    { writeMs: 19_999, stashed: true },
+    { writeMs: 20_000, stashed: false },
+  ])(
+    "INV-7: counts the 30-second write phase from booking, a 10-second booking response included ($writeMs ms header write)",
+    async ({ writeMs, stashed }) => {
+      const f = await clocked(open);
+      const storage: KVStorage = {
+        ...f.storage,
+        async compareAndSet(key, expected, next, options) {
+          const applied = await f.storage.compareAndSet(key, expected, next, options);
+          if (key === stashLedgerKeys.ledger && entries(expected).length === 0) await f.tick(10_000);
+          return applied;
+        },
+        async set(key, value, options) {
+          await f.storage.set(key, value, options);
+          if (key === chunk("slow")) await f.tick(writeMs);
+        },
+      };
+      try {
+        expect(await make(storage).stashResult("slow", ["x"], 900)).toBe(stashed);
+        expect(await f.storage.get(chunk("slow"))).toBe(stashed ? "x" : null);
+      } finally {
+        f.restore();
+      }
+    },
+  );
 }

@@ -1191,6 +1191,24 @@ describe("classification and pool endpoints (#706)", () => {
     expect(warned()).toHaveLength(1);
   });
 
+  it("INV-1: a personal static connector's refused read override is reported by the deployment, never again by a principal's registry", async () => {
+    const logger = { ...silentLogger, warn: vi.fn() };
+    const connector = api("notes", {
+      authScope: "personal",
+      credential: { label: "Token" },
+      tools: [{ name: "update", description: "Update", annotations: { readOnlyHint: false }, handler: () => ({}) }],
+    });
+    const registry = makeRegistry([connector], { classification: { notes: { update: "read" } }, logger });
+    const warned = () =>
+      logger.warn.mock.calls.filter(([message]) => String(message).includes('"notes.update" to "read"'));
+    expect(warned()).toHaveLength(1);
+    for (const principalKey of ["alice", "bob"])
+      expect(await registry.scoped({ connectorIds: "all", principalKey }).getTools("notes", BASE, {})).toMatchObject([
+        { name: "update" },
+      ]);
+    expect(warned()).toHaveLength(1);
+  });
+
   it("INV-1 INV-11: absent runtime overrides stay dormant and apply on return; static typos fail construction", async () => {
     for (const verdict of ["read", "write", "hidden"] as const) {
       let present = false;
