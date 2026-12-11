@@ -92,7 +92,7 @@ import {
   stashExpiryKeys,
   stashLedgerKeys,
 } from "./storage/keys.js";
-import { assertStaticToolNames, hasControlCharacters, quotedForLogLine } from "./tool-name.js";
+import { assertStaticToolNames, hasControlCharacters, keyPath, quotedForLogLine } from "./tool-name.js";
 import { assertListedHeaderDeclarations, hasInvalidHeaderDeclaration } from "./header-declarations.js";
 import {
   carryToolClassification,
@@ -600,7 +600,7 @@ export class Registry implements RegistryView {
       for (const tool of c.staticTools ?? []) {
         if (hasInvalidHeaderDeclaration(tool.inputSchema))
           throw new Error(
-            `Connector "${c.id}" tool "${tool.name}" has an invalid x-mcp-header declaration: ` +
+            `Connector ${quotedForLogLine(c.id)} tool ${quotedForLogLine(tool.name)} has an invalid x-mcp-header declaration: ` +
               "use one per header name, on a string, integer or boolean property of inputSchema.",
           );
       }
@@ -611,7 +611,7 @@ export class Registry implements RegistryView {
         );
       }
       if (!ID_RE.test(c.id)) {
-        throw new Error(`Invalid connector id "${c.id}": must match ${ID_RE.source}`);
+        throw new Error(`Invalid connector id ${quotedForLogLine(c.id)}: must match ${ID_RE.source}`);
       }
       if (this.connectors.has(c.id)) {
         throw new Error(`Duplicate connector id "${c.id}"`);
@@ -680,12 +680,12 @@ export class Registry implements RegistryView {
       for (const [name, verdict] of Object.entries(overrides)) {
         if (!name || !["read", "read-repeatable", "write", "hidden"].includes(verdict)) {
           throw new Error(
-            `ConnectaConfig.classification.${id}.${name}: expected "read", "read-repeatable", "write", or "hidden"`,
+            `${keyPath(keyPath("ConnectaConfig.classification", id), name)}: expected "read", "read-repeatable", "write", or "hidden"`,
           );
         }
       }
       const connector = this.connectors.get(id);
-      if (!connector) throw new Error(`ConnectaConfig.classification: unknown connector "${id}"`);
+      if (!connector) throw new Error(`ConnectaConfig.classification: unknown connector ${quotedForLogLine(id)}`);
       if (connector.staticTools) this.validateClassification(id, connector.staticTools, overrides);
     }
     this.assertResultCaps(opts.maxResultBytes);
@@ -1428,7 +1428,7 @@ export class Registry implements RegistryView {
     for (const [name, override] of Object.entries(overrides ?? {})) {
       const tool = known.get(name);
       if (!tool && staticCatalog) {
-        throw new Error(`ConnectaConfig.classification: connector "${id}" has no tool "${name}"`);
+        throw new Error(`ConnectaConfig.classification: connector "${id}" has no tool ${quotedForLogLine(name)}`);
       }
       const quoted = quotedForLogLine(`${id}.${name}`);
       if (tool) {

@@ -20,6 +20,12 @@ export function quotedForLogLine(name: string): string {
   return JSON.stringify(name).replace(CONTROL_FORMAT_OR_SEPARATOR, unicodeEscapes);
 }
 
+/** `path.key`, or `path["key"]` with the key quoted for a log line when it needs any escape. */
+export function keyPath(path: string, key: string): string {
+  const quoted = quotedForLogLine(key);
+  return quoted === `"${key}"` ? `${path}.${key}` : `${path}[${quoted}]`;
+}
+
 /** Refuse static configuration before errors or warnings can render its names. */
 export function assertStaticToolNames(tools: readonly { name: string }[], path: string): void {
   for (const [index, tool] of tools.entries()) {

@@ -41,6 +41,46 @@ describe("Registry construction", () => {
     expect(() => makeRegistry([calcConnector, { ...calcConnector }])).toThrow(/Duplicate connector id/);
   });
 
+  it("escapes control, format and separator characters in the configured names a construction error quotes", () => {
+    const thrown = (build: () => unknown): string => {
+      try {
+        build();
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return "no error";
+    };
+    const lineSeparator = String.fromCodePoint(0x2028);
+    const override = String.fromCodePoint(0x202e);
+    const zeroWidth = String.fromCodePoint(0x200b);
+    const svc = (fields: Partial<Connector> = {}) =>
+      connectorWith({ id: "svc", kind: "mcp", description: "Service", ...fields });
+    const headerSchema = { type: "object", properties: { a: { type: "object", "x-mcp-header": "X-A" } } };
+    expect(thrown(() => makeRegistry([svc({ id: `bad\n${override}` })]))).toBe(
+      'Invalid connector id "bad\\n\\u202e": must match ^[a-z0-9_-]+$',
+    );
+    expect(
+      thrown(() => makeRegistry([svc({ staticTools: [{ name: `t${zeroWidth}`, inputSchema: headerSchema }] })])),
+    ).toBe(
+      'Connector "svc" tool "t\\u200b" has an invalid x-mcp-header declaration: use one per header name, on a string, integer or boolean property of inputSchema.',
+    );
+    expect(thrown(() => makeRegistry([svc()], { classification: { [`s${lineSeparator}c`]: { x: "read" } } }))).toBe(
+      'ConnectaConfig.classification: unknown connector "s\\u2028c"',
+    );
+    expect(
+      thrown(() => makeRegistry([svc()], { classification: { svc: { [`x\n${override}`]: "never" as never } } })),
+    ).toBe(
+      'ConnectaConfig.classification.svc["x\\n\\u202e"]: expected "read", "read-repeatable", "write", or "hidden"',
+    );
+    expect(
+      thrown(() =>
+        makeRegistry([svc({ staticTools: [{ name: "real" }] })], {
+          classification: { svc: { [`gone${zeroWidth}`]: "read" } },
+        }),
+      ),
+    ).toBe('ConnectaConfig.classification: connector "svc" has no tool "gone\\u200b"');
+  });
+
   it("INV-11: rejects a malformed account on every factory and a label repeated within its product (#1545)", () => {
     const valid = { product: "Mail", label: "Work", address: "alice@example.com" };
     const malformed: Array<[unknown, RegExp]> = [
