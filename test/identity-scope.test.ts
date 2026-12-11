@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ConfigError } from "../src/config-schema.js";
 import { accessTokens } from "../src/access-tokens.js";
 import { api } from "../src/connectors/api.js";
+import { callerOf } from "../src/connector-caller.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { googleAccount } from "../src/google-account.js";
@@ -454,6 +455,30 @@ describe("maintainers and plain /mcp", () => {
       (await rpc(moved, "/mcp", "bob", "execute_code", { code: "return await connecta.result(id)" })).result.isError,
     ).toBe(true);
     await moved.close();
+  });
+
+  it("INV-4: a connector sees an open deployment's anonymous caller as unauthenticated, and a provider-admitted one as authenticated", async () => {
+    const seen: Array<boolean | undefined> = [];
+    const probe: Connector = {
+      id: "probe",
+      async listTools() {
+        return [{ name: "whoami", description: "Who is calling", annotations: { readOnlyHint: true } }];
+      },
+      async callTool(_name, _args, ctx) {
+        seen.push(callerOf(ctx)?.authenticated);
+        return { content: [{ type: "text", text: "ok" }] };
+      },
+    };
+    const open = createTestConnecta({ connectors: [probe], storage: memoryStorage(), logger: silentLogger });
+    const anonymous = await readJsonRpc(
+      await open.fetch(mcpRpc("tools/call", { name: "call_tool", arguments: { address: "probe.whoami" } }, { id: 1 })),
+    );
+    expect((anonymous as any).result.isError).toBeFalsy();
+    await open.close();
+    const admitted = deployment({ connectors: [probe], maintainers: ["alice"] });
+    expect((await rpc(admitted, "/mcp", "alice", "call_tool", { address: "probe.whoami" })).result.isError).toBeFalsy();
+    await admitted.close();
+    expect(seen).toEqual([false, true]);
   });
 
   it("INV-4: an open deployment keeps anonymous /mcp and answers every pool path with the 404", async () => {

@@ -224,6 +224,26 @@ it("INV-7 INV-9: a dispatched OAuth callback commits once after its caller abort
   expect(flow.finishAuth).toHaveBeenCalledTimes(1);
 });
 
+it("INV-4: /connect refuses an authorization URL that is not plain http(s) or carries userinfo, before binding a handoff", async () => {
+  for (const unsafe of [
+    "javascript:alert(1)",
+    "data:text/html,x",
+    "https://user:pw@auth.example/authorize?state=s",
+    "not a url",
+  ]) {
+    const flow = setup("clerk", "personal");
+    const { authorizationUrl } = await flow.authorize();
+    flow.startAuth.mockImplementation(async () => ({ state: "auth_required" as const, authorizationUrl: unsafe }));
+    const response = await flow.browser(authorizationUrl, "alice");
+    expect(response.status, unsafe).toBe(502);
+    expect(response.headers.get("Location"), unsafe).toBeNull();
+    expect(await response.text(), unsafe).toContain(
+      "OAuth authorization requires consent but no safe URL is available",
+    );
+    expect(await flow.storage.list("oauth-handoff:v1:"), unsafe).toEqual([]);
+  }
+});
+
 describe("OAuth callback parameters", () => {
   const ISS = "https://consent.example";
   const refused = { status: 400, reason: "invalid_callback" };

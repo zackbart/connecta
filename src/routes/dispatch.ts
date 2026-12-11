@@ -128,7 +128,7 @@ export function createRouteDispatcher(
         ),
         HttpRouter.route("*", "/mcp/*", wrap(afterUi(fallback))),
       ];
-      // Upstream: https://github.com/Effect-TS/effect HttpRouter.addAll types each route's request services and error marker as requirements of registration itself
+      // Upstream: https://github.com/Effect-TS/effect/blob/effect@4.1.7/packages/effect/src/http/HttpRouter.ts#L142-L148 HttpRouter.addAll types each route's request services and error marker as requirements of registration itself
       yield* human.addAll(humanRoutes) as Effect.Effect<void>;
       yield* agent.addAll([HttpRouter.route("*", "*", wrap(agentProgram))]) as Effect.Effect<void>;
       tables = { human: human.asHttpEffect(), agent: agent.asHttpEffect() };
@@ -149,7 +149,8 @@ export function createRouteDispatcher(
       const routers = yield* initialize;
       const current = { context, entered: false };
       const agent = isAgentPath(context.path);
-      // Upstream: https://github.com/delvedor/find-my-way Effect's FindMyWay port decodes '%' escapes, ends a path at ';' (useSemicolonDelimiter on), and its '*' method is a finite list
+      // Upstream: https://github.com/Effect-TS/effect/blob/effect@4.1.7/packages/effect/src/http/FindMyWay/internal/router.ts#L988-L1029 FindMyWay decodes '%' escapes before matching, so the raw path's '%' is escaped
+      // Upstream: https://github.com/Effect-TS/effect/blob/effect@4.1.7/packages/effect/src/http/FindMyWay/internal/router.ts#L1067 a '*' route matches only this finite method list, so routing sees a GET projection of the request
       const request = HttpServerRequest.fromWeb(new Request(context.url)).modify({
         url: context.path.replaceAll("%", "%25").replaceAll(";", "%3B"),
       });

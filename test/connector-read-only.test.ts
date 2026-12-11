@@ -166,6 +166,39 @@ it("INV-2 INV-4: result paging rechecks connector readOnly after a policy change
   expect((await after.readResult({ id: readId })).isError).not.toBe(true);
 });
 
+it("INV-2 INV-4: result paging refuses a write's result on a read-only endpoint that did not mint it", async () => {
+  const storage = memoryStorage();
+  const connector = api("notes", {
+    tools: [
+      {
+        name: "read",
+        description: "Read a long record",
+        annotations: { readOnlyHint: true },
+        handler: () => "x".repeat(5000),
+      },
+      {
+        name: "write",
+        description: "Write a long record",
+        annotations: { readOnlyHint: false },
+        handler: () => "x".repeat(5000),
+      },
+    ],
+  });
+  const registry = () => makeRegistry([connector], { storage, maxResultBytes: 1000 });
+  const writable = createMetaTools(registry(), BASE, { readOnly: false });
+  const handle = async (address: string) => {
+    const result = await writable.callDestructiveTool({ address });
+    const notice = JSON.parse(result.content[0]!.text!.split("\n")[0]!);
+    expect(notice.resultId).toEqual(expect.any(String));
+    return notice.resultId as string;
+  };
+  const writeId = await handle("notes.write");
+  const readId = await handle("notes.read");
+  const readOnly = createMetaTools(registry(), BASE, { readOnly: true });
+  expect((await readOnly.readResult({ id: writeId })).isError).toBe(true);
+  expect((await readOnly.readResult({ id: readId })).isError).not.toBe(true);
+});
+
 it("a malformed read hint is a declared write that a read override cannot make a read", () => {
   for (const readOnlyHint of ["true", 1, null]) {
     const tool = { name: "unclear", annotations: { readOnlyHint } } as never;

@@ -1316,7 +1316,7 @@ describe("production HTTP dispatcher", () => {
     expect(await response.text()).toBe("owned");
   });
 
-  it("INV-7: concurrent first and later requests retain their own body, signal and services, sharing one route table", async () => {
+  it("INV-7: concurrent first and later requests retain their own body, signal and services", async () => {
     const routesBefore = vi.mocked(HttpRouter.route).mock.calls.length;
     const route = createRouteDispatcher(
       (ctx) =>
@@ -1362,7 +1362,16 @@ describe("production HTTP dispatcher", () => {
       );
     }
     expect(await (await runEdge(route(context("/health")))).text()).toBe("health");
-    expect(vi.mocked(HttpRouter.route).mock.calls.length - routesBefore).toBe(7);
+    const concurrentRoutes = vi.mocked(HttpRouter.route).mock.calls.length - routesBefore;
+    const sequentialBefore = vi.mocked(HttpRouter.route).mock.calls.length;
+    const sequential = createRouteDispatcher(
+      () => Effect.succeed(null),
+      () => Effect.succeed(null),
+      async () => new Response("health"),
+    );
+    await runEdge(sequential(context("/health")));
+    expect(concurrentRoutes).toBeGreaterThan(0);
+    expect(concurrentRoutes).toBe(vi.mocked(HttpRouter.route).mock.calls.length - sequentialBefore);
   });
 
   it("INV-7: waits for an operator route its caller abandoned to settle before the request ends", async () => {
@@ -1538,7 +1547,7 @@ describe("production HTTP dispatcher", () => {
         connectors: [],
         logger: "silent",
         maintainers: [{ namespace: "fixture", id: "alice" }],
-        admission: { requests: { concurrency: 1, maxQueueSize: 0, maxDurationMs: 2000 } },
+        admission: { requests: { concurrency: 1, maxQueueSize: 0 } },
         auth: {
           kind: "stream",
           authorize: () => ({
@@ -1584,7 +1593,7 @@ describe("production HTTP dispatcher", () => {
       connectors: [],
       logger: "silent",
       maintainers: [{ namespace: "fixture", id: "alice" }],
-      admission: { requests: { concurrency: 1, maxQueueSize: 1, maxDurationMs: 2000 } },
+      admission: { requests: { concurrency: 1, maxQueueSize: 1 } },
       auth: {
         kind: "stream",
         authorize: () => ({
