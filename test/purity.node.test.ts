@@ -663,7 +663,7 @@ describe("the walks these checks rely on", () => {
     expect(starters("daemon.ts")).toEqual([String(/\bforkDaemon\b/)]);
   });
 
-  it("walks each entry once, and reads and transpiles each file once for the whole suite", () => {
+  it("walks each entry once, and reads each file once for the whole suite", () => {
     expect(importGraph(ENTRY)).toBe(importGraph(ENTRY));
     using tree = fixtureTree({ "memo.ts": "export const first = 1;\n" });
     const file = join(tree.root, "memo.ts");
@@ -685,11 +685,10 @@ describe("Workers project membership", { timeout: 30_000 }, () => {
       "checks workerd's own unhandled-rejection reporting, which needs its isolate and no binding",
     ],
   ]);
-  const suites = ["test", "src/providers", "packages/edge-auth/test"].flatMap((dir) =>
+  const suitesUnder = (dir: string) =>
     readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf8" })
       .filter((file) => file.endsWith(".test.ts") && !file.endsWith(".node.test.ts") && !file.includes("node_modules"))
-      .map((file) => `${dir}/${file}`),
-  );
+      .map((file) => `${dir}/${file}`);
   const reachesWorkersOnlyModule = (suite: string) =>
     [...testGraph(join(ROOT, suite))].some((file) => WORKERS_ONLY_MODULE.test(codeOnly(file)));
 
@@ -700,7 +699,12 @@ describe("Workers project membership", { timeout: 30_000 }, () => {
       if (v8Flags === undefined) delete process.env.MINIFLARE_WORKERD_V8_FLAGS;
       else process.env.MINIFLARE_WORKERD_V8_FLAGS = v8Flags;
     })) as { default: { test: { projects: { test: { name: string; include: string[] } }[] } } };
-    const listed = new Set(config.test.projects.find((project) => project.test.name === "workers")?.test.include);
+    const include = (name: string) => config.test.projects.find((project) => project.test.name === name)?.test.include;
+    const listed = new Set(include("workers"));
+    const roots = include("node")?.map((glob) => glob.replace(/\/\*\*\/\*\.test\.ts$/, "")) ?? [];
+    expect(roots).toContain("test");
+    for (const root of roots) expect(existsSync(join(ROOT, root)), root).toBe(true);
+    const suites = roots.flatMap(suitesUnder);
     expect(listed.size).toBeGreaterThan(0);
     for (const suite of suites)
       if (reachesWorkersOnlyModule(suite))
