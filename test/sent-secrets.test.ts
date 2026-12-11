@@ -1756,7 +1756,10 @@ describe("INV-5: what a sent request registers", () => {
         headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
         body,
       });
-      expect(Object.values(fields).map((value) => secrets.text(`echo ${value}`)), typeof body).toEqual([
+      expect(
+        Object.values(fields).map((value) => secrets.text(`echo ${value}`)),
+        typeof body,
+      ).toEqual([
         "echo [redacted]",
         "echo [redacted]",
         "echo [redacted]",
@@ -1816,6 +1819,38 @@ describe("INV-5: what a sent request registers", () => {
       expect(() => secrets.header(value)).not.toThrow();
       expect(secrets.text(`echo ${value}`)).toBe("echo Basic [redacted]");
     });
+
+    it("is matched by its own encoded forms only where it is a credential", () => {
+      const ownTail = btoa(USER).slice(22, 30);
+      expect(ownTail).toBe("ItMDAwMQ");
+      expect(sent("pw-01234").text(`<${ownTail}>`)).toBe(`<${ownTail}>`);
+      expect(sent("pw-0123").text(`<${ownTail}>`)).toBe("<[redacted]>");
+      expect(sent("").text(`<${ownTail}>`)).toBe("<[redacted]>");
+    });
+
+    it("leaves the password registered by its own encoded forms", () => {
+      const ownRun = btoa("pw-01234").slice(0, 8);
+      expect(ownRun).toBe("cHctMDEy");
+      expect(sent("pw-01234").text(`<${ownRun}>`)).toBe("<[redacted]>");
+    });
+
+    it("decodes a base64url value", () => {
+      const password = "p?w>~0123?>";
+      const value = btoa(`${USER}:${password}`).replace(/\+/g, "-").replace(/\//g, "_");
+      expect(value).toMatch(/[-_]/);
+      const secrets = new SentSecrets();
+      secrets.header(`Basic ${value}`);
+      expect(secrets.text(`pass ${password}`)).toBe("pass [redacted]");
+    });
+
+    it("registers a value that is not base64 with its framing, in every form", () => {
+      const value = "Basic   not*base64*credential-0001";
+      const secrets = new SentSecrets();
+      secrets.header(value);
+      const framedRun = btoa(value).slice(12, 20);
+      expect(framedRun).toBe("b3QqYmFz");
+      expect(secrets.text(`<${framedRun}>`)).toBe("<[redacted]>");
+    });
   });
 });
 
@@ -1827,6 +1862,21 @@ describe("INV-5: a credential's registered forms", () => {
     return secrets;
   };
   const base64url = (text: string) => btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+  it("registers an explicit secret of eight units or more, as every credential", () => {
+    const secrets = new SentSecrets();
+    secrets.secret("abc1234");
+    secrets.secret("abc12345-x");
+    expect(secrets.text("<abc1234>")).toBe("<abc1234>");
+    expect(secrets.text("<abc12345>")).toBe("<[redacted]>");
+  });
+
+  it("matches an identifier whole only", () => {
+    const secrets = new SentSecrets();
+    secrets.identifier("client-identifier-0001");
+    expect(secrets.text("<client-identifier-0001>")).toBe("<[redacted]>");
+    expect(secrets.text("<client-identifier>")).toBe("<client-identifier>");
+  });
 
   it("matches the value in place as sent, form-encoded, URI-encoded and in base64 and base64url", () => {
     const forms = [
@@ -1888,7 +1938,8 @@ describe("INV-5: a credential's public label, for outbound arguments alone", () 
   it.each([
     ["one segment", "xoxb-", 5],
     ["two segments", "sk_test_", 8],
-    ["a seven-unit segment", "github_pat_", 11],
+    ["a six-unit segment and a three-unit one", "github_pat_", 11],
+    ["a seven-unit segment", "abcdefg_", 8],
     ["three segments", "aa_bb_cc_", 9],
     ["three of four segments", "aa_bb_cc_dd_", 9],
     ["no segment longer than seven units", "abcdefgh_", 0],
@@ -1908,10 +1959,10 @@ describe("INV-5: a credential's public label, for outbound arguments alone", () 
 describe("INV-5: private values match by length tier", () => {
   const submitted = (...values: string[]) => {
     const secrets = new SentSecrets();
-    secrets.arguments(
-      Object.fromEntries(values.map((value, index) => [`p${index}`, value])),
-      { type: "object", properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])) },
-    );
+    secrets.arguments(Object.fromEntries(values.map((value, index) => [`p${index}`, value])), {
+      type: "object",
+      properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])),
+    });
     return secrets;
   };
 
@@ -1939,6 +1990,9 @@ describe("INV-5: private values match by length tier", () => {
   });
 
   it("matches a value of eight units or more by every eight-unit run, in payload and envelope alike", () => {
+    const eight = submitted("qwertyui");
+    for (const mode of ["payload", "envelope"] as const)
+      expect(eight.redact(["xqwertyuix", "xqwertyux"], mode), mode).toEqual(["x[redacted]x", "xqwertyux"]);
     const secrets = submitted("abcdefgh-0123");
     for (const mode of ["payload", "envelope"] as const)
       expect(secrets.redact(["xabcdefghx", "x-012345", "xbcdefgh-x", "xabcdefgx"], mode), mode).toEqual([
@@ -1953,10 +2007,10 @@ describe("INV-5: private values match by length tier", () => {
 describe("INV-5: a private value the set cannot register withholds what could hold it", () => {
   const submitted = (values: unknown[]) => {
     const secrets = new SentSecrets();
-    secrets.arguments(
-      Object.fromEntries(values.map((value, index) => [`p${index}`, value])),
-      { type: "object", properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])) },
-    );
+    secrets.arguments(Object.fromEntries(values.map((value, index) => [`p${index}`, value])), {
+      type: "object",
+      properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])),
+    });
     return secrets;
   };
   const LEAVES = ["", "x", "zy", "ab-", "1234567", "ordinary"];
@@ -2071,6 +2125,13 @@ describe("INV-5: the whole-form matcher's bounds", () => {
     expect(secrets.text(block.repeat(16_385))).toBe("[redacted]");
   }, 60_000);
 
+  it("shares one run of checks among overlapping occurrences in self-similar text", () => {
+    const secrets = new SentSecrets();
+    secrets.identifier(`${".".repeat(256)}${"x".repeat(4_211_000)}`);
+    const text = `<${".".repeat(1_000_256)}>`;
+    expect(secrets.text(text)).toBe(text);
+  }, 60_000);
+
   it("pays four units of a private set's 64 MiB of work for each long-form check before queueing it", () => {
     const secrets = new SentSecrets();
     secrets.identifier(`${".".repeat(256)}${"x".repeat(44)}`);
@@ -2089,6 +2150,9 @@ describe("INV-5: the whole-form matcher's bounds", () => {
     both.arguments({ v: "qq" }, { type: "object", properties: { v: { writeOnly: true } } });
     expect(both.redact(dots)).toBe(dots);
     expect(both.redact(`${dots}.`)).toBe("[redacted]");
+    const odd = ".".repeat(33_554_431);
+    expect(both.redact(["[", odd.slice(1)])).toEqual(["[", odd.slice(1)]);
+    expect(both.redact(["[", odd])).toEqual(["[", "[redacted]"]);
     expect(credential.redact(`${dots}.`)).toBe(`${dots}.`);
   }, 60_000);
 });
@@ -2125,10 +2189,10 @@ describe("INV-5: the output walk's fixed words", () => {
   const FACTS = ["isError", "ok", "retryable", "truncated", "hasMore", "toolAnswered"];
   const submitted = (...values: string[]) => {
     const secrets = new SentSecrets();
-    secrets.arguments(
-      Object.fromEntries(values.map((value, index) => [`p${index}`, value])),
-      { type: "object", properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])) },
-    );
+    secrets.arguments(Object.fromEntries(values.map((value, index) => [`p${index}`, value])), {
+      type: "object",
+      properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])),
+    });
     return secrets;
   };
 
@@ -2199,12 +2263,12 @@ describe("INV-5: the output walk's bounds", () => {
 
   it("visits 1,048,576 structured entries in one call and withholds a container past them whole", () => {
     const secrets = credentialSet();
-    const fits = { list: new Array(1_048_575).fill(null) };
+    const fits = { list: Array.from({ length: 1_048_575 }, () => null) };
     expect(secrets.redact(fits)).toBe(fits);
-    expect(secrets.redact({ list: new Array(1_048_576).fill(null) })).toEqual({ list: "[redacted]" });
-    const shared = { first: new Array(1_048_573).fill(null), second: [null] };
+    expect(secrets.redact({ list: Array.from({ length: 1_048_576 }, () => null) })).toEqual({ list: "[redacted]" });
+    const shared = { first: Array.from({ length: 1_048_573 }, () => null), second: [null] };
     expect(secrets.redact(shared)).toBe(shared);
-    const over = secrets.redact({ first: new Array(1_048_573).fill(null), second: [null, null] });
+    const over = secrets.redact({ first: Array.from({ length: 1_048_573 }, () => null), second: [null, null] });
     expect(over.first).toHaveLength(1_048_573);
     expect(over.second).toBe("[redacted]");
   });
