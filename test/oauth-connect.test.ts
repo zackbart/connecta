@@ -741,6 +741,27 @@ describe("clerk OAuth connection", () => {
     expect(beforeCallback.finishAuth).not.toHaveBeenCalled();
   });
 
+  it("rechecks a personal connector's permission at completion, after its callback view drops member filtering", async () => {
+    const kept = setup("clerk", "personal");
+    expect((await kept.browser((await kept.authorize()).authorizationUrl, "alice")).status).toBe(302);
+    expect((await kept.callback("alice")).status).toBe(200);
+    expect(kept.finishAuth).toHaveBeenCalledOnce();
+    const revoked = setup("clerk", "personal");
+    expect((await revoked.browser((await revoked.authorize()).authorizationUrl, "alice")).status).toBe(302);
+    revoked.revoke();
+    expect((await revoked.callback("alice")).status).toBe(400);
+    expect(revoked.finishAuth).not.toHaveBeenCalled();
+    const consumeAuthError = vi.fn(async () => {});
+    const denied = setup("clerk", "personal", { hooks: { consumeAuthError } });
+    const begun = await denied.browser((await denied.authorize()).authorizationUrl, "alice");
+    const state = new URL(begun.headers.get("Location")!).searchParams.get("state")!;
+    denied.revoke();
+    expect(
+      (await denied.browser(`${BASE}/oauth/callback/service?error=access_denied&state=${state}`, "alice")).status,
+    ).toBe(400);
+    expect(consumeAuthError).not.toHaveBeenCalled();
+  });
+
   it("rejects tampered, expired, and cross-connector handoffs", async () => {
     const flow = setup("clerk", "personal");
     const handoff = await flow.authorize();

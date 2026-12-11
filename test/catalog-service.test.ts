@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as lexicalCatalog from "../src/catalog.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { MAX_CATALOG_TOOLS } from "../src/catalog-limits.js";
@@ -690,6 +690,40 @@ describe("discovery health across requests", () => {
     } finally {
       openRequest(requestScope).close();
     }
+  });
+
+  describe("retained catalog freshness", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("INV-8: reports a connector's own peek fresh only before it expires, and a custom connector's retained catalog never", async () => {
+      vi.useFakeTimers({ now: 1_000_000, toFake: ["Date"] });
+      const read = (name: string) => [{ name, annotations: { readOnlyHint: true } }];
+      const custom = connectorWith({ id: "custom", tools: read("read_custom") });
+      const peeked = connectorWith({
+        id: "peeked",
+        tools: read("read_peeked"),
+        peekCatalog: async () => ({ tools: read("read_peeked"), fetchedAt: 990_000, expiresAt: 1_060_000 }),
+      });
+      const view = makeRegistry([custom, peeked], { storage: memoryStorage() }).scoped({
+        connectorIds: "all",
+        principalKey: "alice",
+        caller: {
+          identity: { actor: { kind: "human", id: "alice", namespace: "test" }, interactive: true },
+          authenticated: true,
+        },
+      });
+      await view.getTools("custom", BASE);
+      const retained = await view.peekCatalog("custom", BASE);
+      expect(retained?.tools()?.map((tool) => tool.name)).toEqual(["read_custom"]);
+      expect(retained?.expiresAt).toBeGreaterThan(Date.now());
+      expect(retained?.fresh).toBe(false);
+      vi.setSystemTime(1_059_999);
+      expect(await view.peekCatalog("peeked", BASE)).toMatchObject({ expiresAt: 1_060_000, fresh: true });
+      vi.setSystemTime(1_060_000);
+      expect(await view.peekCatalog("peeked", BASE)).toMatchObject({ expiresAt: 1_060_000, fresh: false });
+    });
   });
 
   it("INV-5 INV-8: a custom connector that forwards the caller retains each catalog for that credential only", async () => {

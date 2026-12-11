@@ -879,6 +879,29 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
     }
   });
 
+  it(
+    "INV-3: refuses a mapped mailbox's continuation once its pool's owner changes, before any token or request",
+    NODE,
+    async () => {
+      const registry = makeRegistry([mailbox()]);
+      const owned: ConnectorCaller = {
+        identity: agent("assistant"),
+        authenticated: true,
+        pool: "assistant",
+        poolOwner: "alice@org.example",
+      };
+      const cursor = await continuedLabels(registry, owned);
+      const before = { tokens: tokenCalls.length, requests: apiCalls.length };
+      const refused = await continuedLabels(registry, { ...owned, poolOwner: "bob@org.example" }, cursor).catch(
+        (error) => error,
+      );
+      expect(refused.error).toMatchObject({ code: "invalid_args" });
+      expect(tokenCalls).toHaveLength(before.tokens);
+      expect(apiCalls).toHaveLength(before.requests);
+      expect(await continuedLabels(registry, owned, cursor)).toBe(cursor);
+    },
+  );
+
   describe("over MCP", () => {
     const NAMESPACE = "https://identity.test";
     function people(): InboundAuth {

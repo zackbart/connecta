@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectorCallError } from "../src/errors.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { api } from "../src/connectors/api.js";
@@ -12,6 +12,7 @@ import { connectorWith } from "./fixtures/connectors.js";
 import { BASE, registry, textOf } from "./fixtures/meta-tools.js";
 import { activitySink, calcConnector, makeRegistry, required, silentLogger } from "./helpers.js";
 import { previewResult } from "../src/result-preview.js";
+import { stashLedgerContract } from "./stash-charge-contract.js";
 
 function pageOf(result: { content: { text: string }[] }): {
   offset: number;
@@ -1197,6 +1198,14 @@ describe("bounded result stash", () => {
       expect(JSON.stringify(page)).not.toContain(stashed);
     }
   });
+});
+
+describe("stash ledger at exact storage time", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+  stashLedgerContract(async () => ({ storage: memoryStorage() }));
 });
 
 describe("truncated results lead with their connecta.result handle", () => {

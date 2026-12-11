@@ -817,6 +817,36 @@ describe("request read memo", () => {
     }
     expect(loads).toHaveLength(6);
   });
+
+  it("sends the credential a call reads fresh, and a later status read in that request shows nothing older", async () => {
+    const db = new DatabaseSync(":memory:");
+    const here = d1Storage(countingD1(db, { roundTrips: 0, statements: 0, log: [] }));
+    const elsewhere = new CredentialVault(
+      d1Storage(countingD1(db, { roundTrips: 0, statements: 0, log: [] })),
+      TEST_VAULT_KEY,
+    );
+    await elsewhere.set("crm", "first-secret-123456", "operator");
+    const registry = new Registry(
+      [
+        api("crm", {
+          credential: { label: "Token" },
+          tools: [
+            { name: "read", description: "Read", annotations: { readOnlyHint: true }, handler: async () => ({}) },
+          ],
+        }),
+      ],
+      { storage: here, credentialVault: new CredentialVault(here, TEST_VAULT_KEY), logger: silentLogger },
+    );
+    const request = {};
+    expect((await registry.statusFor("crm", BASE, request)).state).toBe("ok");
+    await elsewhere.set("crm", "second-secret-123456", "operator");
+    expect(await registry.contextFor("crm", BASE, request).credential?.get()).toBe("second-secret-123456");
+    expect((await registry.statusFor("crm", BASE, request)).state).toBe("ok");
+    await elsewhere.delete("crm");
+    expect(await registry.contextFor("crm", BASE, request).credential?.get()).toBeNull();
+    expect((await registry.statusFor("crm", BASE, request)).state).toBe("credential_required");
+    expect((await registry.statusFor("crm", BASE, {})).state).toBe("credential_required");
+  });
 });
 
 const seededGrant = (origin: string, epoch = "v3:seeded") =>

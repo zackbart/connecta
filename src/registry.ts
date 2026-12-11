@@ -125,22 +125,12 @@ export interface SkillSourceHandle extends Pick<SkillSource, "id" | "description
 
 const ID_RE = /^[a-z0-9_-]+$/;
 
-/** A task verb or operation noun: what makes a summary say when to load a guide. */
 const GUIDE_TASK_RE =
   /\b(load|use|when|read|reads|write|writes|search|query|inspect|resolve|list|review|edit|create|update|deploy|paging|reconciliation|accounting)\b/i;
 
-/** Credential and scope vocabulary: what a summary that only states access facts uses. */
 const GUIDE_ACCESS_RE =
   /\b(key|keys|token|tokens|credential|credentials|secret|secrets|scope|scopes|scoped|configured|authenticated|authorized|access|permission|permissions|oauth)\b/i;
 
-/**
- * Advisory heuristic for a guide summary that cannot tell an agent when to
- * load the guide: one derived from a guide with no paragraph (its heading or a
- * generic fallback), or, by English vocabulary, one that states only
- * credential or scope facts. Read-only decoration is ignored. A capability
- * description without a task verb is not flagged; non-English prose can still
- * produce a false positive.
- */
 function weakGuideSummary(connector: Connector): boolean {
   const derived = undecoratedGuideSummary(connector);
   if (!derived) return false;
@@ -202,7 +192,6 @@ export function resolveMaxResultBytes(value: number | undefined, inherited: numb
   return value !== undefined && isValidMaxResultBytes(value) ? value : inherited;
 }
 
-/** Freeze registry-owned catalog facts before caching. */
 function frozenFacts(tools: ToolDef[]): ToolDef[] {
   const pending: unknown[] = [tools];
   while (pending.length > 0) {
@@ -267,9 +256,6 @@ function namespaced(storage: KVStorage, prefix: string): KVStorage {
   observeStorageWrites(edge, { storage, prefix });
   return hasNativeStorage(storage)
     ? registerNativeStorage(edge, {
-        // Select against the underlying current methods at dispatch. A
-        // namespace created during a decoration regains the native path when
-        // that decoration is restored, without capturing stale capabilities.
         get: (key) => storageGet(prefix + key).pipe(Effect.provideService(Storage, storage)),
         getMany: (keys) =>
           storageGetMany(keys.map((key) => prefix + key)).pipe(Effect.provideService(Storage, storage)),
@@ -459,50 +445,29 @@ export interface RegistryScope {
 
 const MAX_PERSONAL_REGISTRIES = 1_024;
 const MAX_ABSENT_GRANT_WARNINGS = 1_024;
-/**
- * Compare-and-set attempts one stash makes on the ledger. A lost swap means
- * another stash changed the ledger first, never that capacity ran out, so
- * the loser re-reads and plans again after a jittered, growing pause: of 64
- * simultaneous claims, each one either books a charge or meets a full ledger.
- * Exhausting the attempts takes seconds of sustained contention on the one
- * ledger record, and then the caller keeps its preview.
- */
 const STASH_LEDGER_ATTEMPTS = 32;
-/** First backoff window after a lost swap; it doubles up to the cap. */
 const STASH_LEDGER_BACKOFF_MS = 4;
 const STASH_LEDGER_BACKOFF_CAP_MS = 250;
-/** Whole chunk-write phase, measured from booking, including the header. */
 const STASH_WRITE_TIMEOUT_MS = 30_000;
-/** Total cleanup/release or settlement budget, including ledger retries. */
 const STASH_COMPLETION_TIMEOUT_MS = 15_000;
-/** Reservation, chunk writes and completion share one finite outer budget. */
 const STASH_TIMEOUT_MS = STASH_WRITE_TIMEOUT_MS + STASH_COMPLETION_TIMEOUT_MS;
 
-/** Chunks one release deletes at a time; a stash holds at most 32. */
 const STASH_RELEASE_CONCURRENCY = 16;
 
-/** Stop waiting without starting background storage work after the deadline. */
 function completeStash(effect: Effect.Effect<unknown, unknown, Storage>): Effect.Effect<void, unknown, Storage> {
   return effect.pipe(
     Effect.asVoid,
     Effect.timeoutOrElse({ duration: Duration.millis(STASH_COMPLETION_TIMEOUT_MS), orElse: () => Effect.void }),
-    // onError finalizers are otherwise uninterruptible, including their I/O.
     Effect.interruptible,
   );
 }
 
-/** One live stash charge: reservation id, bytes, and expiry (epoch ms). */
 type StashCharge = readonly [reservation: string, bytes: number, expiresAt: number];
 
-/** The reservation id of one result id, which is random and never reused. */
 function stashCharge(id: string): Effect.Effect<string, unknown> {
   return Effect.tryPromise({ try: () => sha256Hex(id), catch: (error) => error });
 }
 
-/**
- * Live charges in a stored ledger. Anything malformed reads as empty: the
- * ledger bounds an advisory cache, and the next successful swap replaces it.
- */
 function stashCharges(raw: string | null): StashCharge[] {
   if (raw === null) return [];
   let parsed: unknown;
@@ -524,7 +489,6 @@ function stashCharges(raw: string | null): StashCharge[] {
   );
 }
 
-/** Caller time can nominate a charge for pruning, but only storage proves expiry. */
 function liveStashCharges(raw: string | null, now: number): Effect.Effect<StashCharge[], unknown, Storage> {
   return Effect.gen(function* () {
     const live: StashCharge[] = [];
@@ -537,9 +501,6 @@ function liveStashCharges(raw: string | null, now: number): Effect.Effect<StashC
       }
       let proven = expired.get(deadline);
       if (proven === undefined) {
-        // A successful absolute-expiry write followed by an absent read proves
-        // storage has passed this deadline, even when the caller runs ahead.
-        // These probes expire at the deadline they check; no cleanup is needed.
         const key = stashExpiryKeys.deadline(deadline);
         yield* storageSet(key, "live", { expiresAtMs: deadline });
         proven = (yield* storageGet(key)) === null;
@@ -553,7 +514,6 @@ function liveStashCharges(raw: string | null, now: number): Effect.Effect<StashC
 
 type StashSwap<A> = { readonly status: "applied"; readonly result: A } | { readonly status: "exhausted" };
 
-/** Rewrite the ledger with bounded retries; every stored charge already expires. */
 function swapStashLedger<A>(
   plan: (live: StashCharge[], now: number) => { readonly entries?: StashCharge[]; readonly result: A },
 ): Effect.Effect<StashSwap<A>, never, Storage> {
@@ -570,8 +530,6 @@ function swapStashLedger<A>(
         const planned = plan(yield* liveStashCharges(raw, now), now);
         if (planned.entries !== undefined) {
           const entries = planned.entries;
-          // The ledger row itself expires with its last charge. A delayed CAS
-          // cannot create an immortal row or restart any reservation's lifetime.
           const next = entries.length ? jsonCodec.encode({ v: 1, entries }) : null;
           const expiresAtMs = entries.reduce((latest, entry) => Math.max(latest, entry[2]), entries[0]?.[2] ?? now);
           if (!(yield* storageCompareAndSet(ledger, raw, next, { expiresAtMs }))) return undefined;
@@ -580,8 +538,6 @@ function swapStashLedger<A>(
       }).pipe(Effect.catch(() => Effect.succeed(undefined)));
       if (outcome !== undefined) return outcome;
     }
-    // The final CAS can commit and then throw too. Confirm a read-only plan
-    // once more, especially an already-booked reservation, without another CAS.
     return yield* Effect.gen(function* () {
       const raw = yield* storageGet(ledger);
       const now = yield* Clock.currentTimeMillis;
@@ -699,9 +655,6 @@ export class Registry implements RegistryView {
             "Shorten it or omit it to derive one.",
         );
       }
-      // Advisory, once per deployment: personal registries repeat the root's
-      // connectors. Never log guide text, which may contain deployment-private
-      // information.
       if (opts.constructionChecks !== false && connectorGuide(c) !== undefined && weakGuideSummary(c)) {
         opts.logger.warn(
           `Connector "${c.id}" guide needs an actionable summary; say when to load it with usageGuide.summary.`,
@@ -749,9 +702,6 @@ export class Registry implements RegistryView {
       return existing;
     }
     if (this.personalRegistries.size >= MAX_PERSONAL_REGISTRIES) {
-      // Eviction must not reset a live rolling budget or orphan queued calls.
-      // OAuth status/start work bypasses both gates, and accepted rotations
-      // may still be saving after their caller leaves. Preserve its partition.
       const idle = [...this.personalRegistries].find(
         ([, candidate]) =>
           [...candidate.callAdmission.values()].every((admission) => admission.isIdle()) &&
@@ -819,8 +769,6 @@ export class Registry implements RegistryView {
       logFailure(this.opts.logger, "pool tool grant is unreachable", failureRecord({ connector: connectorId }));
       return;
     }
-    // Grant names are operator data but may carry any non-control character;
-    // quote them so a line terminator a log reader honours cannot forge a line.
     const quoted = JSON.stringify(key).replace(/[\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16)}`);
     this.opts.logger.warn(
       `a pool grants ${quoted} but connector "${connectorId}" lists no such tool; the grant is unreachable`,
@@ -908,16 +856,16 @@ export class Registry implements RegistryView {
     return this.skillSources;
   }
 
-  /**
-   * Whether a connector's `members` let this viewer see it (#1377). A
-   * connector without members is visible to whoever its endpoint admits.
-   */
   /** A connector's resolved `members`, or undefined when it lists none. */
   connectorMembers(id: string): readonly Member[] | undefined {
     if (this.connectors.get(id)?.members === undefined) return undefined;
     return this.opts.connectorMembers?.get(id) ?? [];
   }
 
+  /**
+   * Whether a connector's `members` let this viewer see it (#1377). A
+   * connector without members is visible to whoever its endpoint admits.
+   */
   connectorAdmits(id: string, viewer: RegistryScope["viewer"]): boolean {
     if (viewer === "management") return true;
     return connectorAdmits(this.connectorMembers(id), viewer);
@@ -966,10 +914,6 @@ export class Registry implements RegistryView {
     let credentialProgram: Effect.Effect<import("./types.js").ConnectorCredentialValues | null, unknown> | undefined;
     if (this.opts.credentialVault && credentialConfig) {
       const vault = this.opts.credentialVault;
-      // The credential a call sends: always read fresh. It records what it
-      // saw in the request's memo, so a later status or detail read in the
-      // same request is never older than what was sent. Bound fields are
-      // resolved here, once per reference per request.
       const owner = this.opts.credentialOwner;
       const sources = this.opts.secretSources;
       const personal = connector?.authScope === "personal";
@@ -1028,8 +972,6 @@ export class Registry implements RegistryView {
     const owner = this.opts.credentialOwner ?? null;
     setViewService(context, ContinuationBinding, {
       connection: id,
-      // Include every admitted input a subject mapping can inspect, including
-      // the pool owner for an agent. This value enters only the HMAC claims.
       principal: connector && usesCallerIdentity(connector) ? canonicalJson([owner, scope?.caller ?? null]) : owner,
     });
     attachCatalogCache(context, {
@@ -1066,8 +1008,6 @@ export class Registry implements RegistryView {
     }
     wrapViewCredentials(context);
     attachOAuthPartition(context, this.oauthPartition);
-    // Downstream OAuth state is sealed under the vault key, bound to the
-    // grant's connector and owner. The sealer rides beside the context, not on it.
     return this.opts.credentialVault
       ? attachOAuthSealer(
           context,
@@ -1156,10 +1096,6 @@ export class Registry implements RegistryView {
     );
   }
 
-  /**
-   * Storage namespaced to the root result partition, kept separate from any
-   * connector's namespace. Backs connecta.result.
-   */
   resultIdentity(): ResultIdentity {
     return { pool: null, subject: null, principal: null, endpoint: "/mcp", origin: null };
   }
@@ -1172,6 +1108,10 @@ export class Registry implements RegistryView {
     return Promise.resolve(true);
   }
 
+  /**
+   * Storage namespaced to the root result partition, kept separate from any
+   * connector's namespace. Backs connecta.result.
+   */
   resultsStorage(): KVStorage {
     return namespaced(this.opts.storage, scopes.results);
   }
@@ -1242,7 +1182,6 @@ export class Registry implements RegistryView {
       if (connector.staticTools) return markCatalogFreshness(connector.staticTools, Infinity);
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
       yield* attachForwardedCredential(ctx, connector);
-      // `remoteMcp()` binds and fences its own attempts, knowing how each was made.
       const retains = !connector.forwardCaller || ctx.forwardedCredential !== undefined;
       const customListing =
         connector.peekCatalog || !retains
@@ -1315,7 +1254,6 @@ export class Registry implements RegistryView {
       }
       const provenance = catalogExpiry(ctx);
       const freshUntil = provenance && !provenance.staleFallback ? provenance.expiresAt : 0;
-      // A transient-failure fallback answers the listing; discovery still reports its age.
       if (provenance?.staleFallback) {
         markCatalogStale(accepted, { code: "unavailable", ageMs: Math.max(0, Date.now() - provenance.fetchedAt) });
         markCatalogFallback(accepted, {
@@ -1323,8 +1261,6 @@ export class Registry implements RegistryView {
           usableUntil: provenance.expiresAt + STALE_FALLBACK_MS,
         });
       }
-      // Principal-forwarded listings belong to one caller, never to the shared
-      // operator observation store. The actual catalog cache is identity-bound.
       if (!forwardsPrincipal(connector)) {
         this.catalogObservedAt.set(id, catalogFetchedAt(ctx) ?? Date.now());
         this.catalogAccess.set(id, {
@@ -1414,7 +1350,6 @@ export class Registry implements RegistryView {
         tools: listing,
         fetchedAt: peek.fetchedAt,
         expiresAt: peek.expiresAt,
-        // A custom catalog is always listed anew, so its retained copy is never current.
         fresh: connector.peekCatalog !== undefined && peek.expiresAt > Date.now(),
       };
     });
@@ -1496,14 +1431,11 @@ export class Registry implements RegistryView {
       if (!tool && staticCatalog) {
         throw new Error(`ConnectaConfig.classification: connector "${id}" has no tool "${name}"`);
       }
-      // Only deployment-authored names, never downstream text. JSON quoting
-      // prevents control characters from forging operator log lines.
       const quoted = JSON.stringify(`${id}.${name}`).replace(
         /[\u2028\u2029]/g,
         (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
       );
       if (tool) {
-        // A static catalog cannot change, so the deployment's construction reports it once.
         const reports = staticCatalog ? !runtime && this.opts.constructionChecks !== false : true;
         if (override === "read" && reports && sourceDeclaresWrite(tool)) {
           warnings.push(
@@ -1515,8 +1447,6 @@ export class Registry implements RegistryView {
       warnings.push(`classification override ${quoted} is dormant because the runtime catalog lists no such tool`);
     }
     if (runtime) {
-      // Report what changed, not every read: callers, principals and refreshes
-      // that observe the same overrides' state log nothing new.
       const report = warnings.join("\n");
       if (this.overrideReports.get(id) === report) return;
       this.overrideReports.set(id, report);
@@ -1572,8 +1502,6 @@ export class Registry implements RegistryView {
     const connector = this.connectors.get(id);
     if (!connector) return ownStatus({ state: "error", message: "Unknown connector" });
     const access = this.catalogAccess.get(id);
-    // Connector.status is an open plugin seam. Rebuild its public fields so
-    // it cannot smuggle payload or another partition's observations (INV-6).
     return Object.assign(boundedStatus(status), access ? { catalogAccess: { ...access } } : {});
   }
 
@@ -1606,18 +1534,13 @@ export class Registry implements RegistryView {
           const partition = options.partition ?? scopes.results;
           const maxBytes = this.opts.results?.maxStashBytes ?? CONFIG_DEFAULTS.results.maxStashBytes;
           const maxEntries = this.opts.results?.maxStashEntries ?? CONFIG_DEFAULTS.results.maxStashEntries;
-          // The paging envelope is ASCII, so its string length is its stored byte count.
           const bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
           if (bytes > maxBytes || maxEntries === 0) return false;
           const keys = chunks.map((_, index) => partition + resultKeys.chunk(id, index));
-          // A digest finds this reservation again on release without putting
-          // the result's ID in the deployment-wide ledger.
           const charge = yield* stashCharge(id);
           const ttlMs = ttlSeconds * 1000;
           if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) return false;
           const booking = yield* swapStashLedger((live, now) => {
-            // A committed CAS with a lost response is already our booking, even
-            // at full capacity. Reuse its deadline instead of adding a second slot.
             const own = live.find((entry) => entry[0] === charge);
             if (own) return { result: own[2] };
             const used = live.reduce((sum, entry) => sum + entry[1], 0);
@@ -1642,8 +1565,6 @@ export class Registry implements RegistryView {
               : { result: undefined },
           );
           let pendingWrite = false;
-          // A rejected or timed-out driver call may still commit after deletion.
-          // Only a confirmed write response clears pendingWrite.
           const release = completeStash(
             Effect.gen(function* () {
               const deleted = yield* Effect.gen(function* () {
@@ -1662,8 +1583,6 @@ export class Registry implements RegistryView {
               yield* settle;
             }),
           );
-          // Trailing chunks first, then the header. The caller receives no result
-          // ID after failure or timeout, including a late header commit.
           const remaining = Math.max(0, writeDeadline - (yield* Clock.currentTimeMillis));
           const written = yield* Effect.gen(function* () {
             const multi = getNativeStorage(self.opts.storage)?.setMany;
@@ -1709,8 +1628,6 @@ export class Registry implements RegistryView {
         completeStash(
           Effect.gen(function* () {
             const charge = yield* stashCharge(id);
-            // Bytes first: a failed delete keeps its charge, so the ledger never
-            // undercounts what storage holds.
             yield* Effect.forEach(
               Array.from({ length: chunkCount }, (_, index) => partition + resultKeys.chunk(id, index)),
               (key) => storageDelete(key),
@@ -1749,8 +1666,7 @@ export class Registry implements RegistryView {
           return {
             registry:
               connector.authScope === "personal"
-                ? // The start was member-checked; the callback route asks mayManageConnector again.
-                  self.scoped({
+                ? self.scoped({
                     connectorIds: [connectorId],
                     subjectKey: principalKey,
                     principalKey,
@@ -1844,8 +1760,6 @@ export class Registry implements RegistryView {
             self.withCatalogObservations(id, baseUrl, status, scope);
           return duringViewEffect(ctx, () =>
             Effect.gen(function* () {
-              // Memoized per request: this read only picks the status shown.
-              // The probe that follows reads the credential it sends fresh.
               const stored = yield* self.storedCredentialState(id, requestScope);
               if (stored?.state === "missing") return withObservations(ownStatus({ state: "credential_required" }));
               if (stored?.state === "mismatch") return withObservations(ownStatus({ state: "auth_required" }));
@@ -1896,7 +1810,6 @@ export class Registry implements RegistryView {
 
 class ScopedRegistryView implements RegistryView {
   readonly maxResultBytes: number;
-  /** An evicted view's admission controller must remain closed. */
   private readonly admissionPersonal: Registry | undefined;
 
   private get personal(): Registry | undefined {
@@ -1909,8 +1822,6 @@ class ScopedRegistryView implements RegistryView {
     private readonly scope: RegistryScope,
   ) {
     this.maxResultBytes = root.maxResultBytes;
-    // Check capacity at construction, then resolve the current registry on
-    // use. A retained view must not revive one evicted while it was idle.
     this.admissionPersonal = scope.principalKey ? root.personalRegistry(scope.principalKey) : undefined;
   }
 
@@ -1918,22 +1829,15 @@ class ScopedRegistryView implements RegistryView {
     if (!this.allowed.has(id)) return undefined;
     const connector = this.root.getConnector(id);
     if (!connector) return undefined;
-    // Connector members narrow every surface this view serves, exactly as an
-    // id outside the pool does: a non-member meets a connector that is not there.
     if (!this.root.connectorAdmits(id, this.scope.viewer)) return undefined;
-    // An agent has no Workspace account: on a mapping-subject Workspace
-    // connector it acts as the pool's owner. Without one there is no account
-    // to act as, so the connector is absent, as a personal connector is.
     if (this.agentWithoutOwner && workspaceSubjectOf(connector)?.kind === "mapping") return undefined;
     if (connector.authScope !== "personal") return this.root;
     return admission ? this.admissionPersonal : this.personal;
   }
 
-  /** An agent admitted through a pool that names no Workspace owner. */
   private get agentWithoutOwner(): boolean {
     const caller = this.scope.caller;
     if (caller?.identity.agent === undefined) return false;
-    // The same test the Workspace provider applies before acting as the owner.
     return caller.pool === undefined || !isWorkspaceAddress(caller.poolOwner);
   }
 
@@ -2115,9 +2019,6 @@ class ScopedRegistryView implements RegistryView {
           }
           const granted = self.scope.toolAccess?.get(args[0]);
           if (!granted) return tools;
-          // Every consumer — search, describe, call_tool, and a program's
-          // connecta.call — resolves through this list, so an ungranted tool is
-          // indistinguishable from one the connector never had.
           const visible = tools.filter((tool) => granted.has(tool.name));
           if (visible.length < granted.size) {
             const present = new Set(tools.map((tool) => tool.name));
@@ -2133,7 +2034,6 @@ class ScopedRegistryView implements RegistryView {
           if (!registry) return undefined;
           const peek = yield* registryProgram(registry, "peekCatalog", args[0], args[1], args[2], args[3], self.scope);
           const granted = self.scope.toolAccess?.get(args[0]);
-          // A pool grant binds a stale listing exactly as it binds a live one.
           return peek && granted
             ? { ...peek, tools: () => peek.tools()?.filter((tool) => granted.has(tool.name)) }
             : peek;
