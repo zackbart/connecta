@@ -2977,7 +2977,11 @@ describe("api() oauth ownership", () => {
     ["status", false, (connector, ctx) => connector.status!(ctx)],
     ["startAuth", false, (connector, ctx) => connector.startAuth!(ctx, { force: true })],
     ["disconnectAuth", false, (connector, ctx) => connector.disconnectAuth!(ctx)],
-    ["prepareCall", false, (connector, ctx) => connector.callTool("whoami", {}, ctx)],
+    [
+      "prepareCall",
+      false,
+      (connector, ctx) => runEdge(resolveInvocationAuthEffect(connector, connector.callTool, ctx)),
+    ],
     ["verifyState", false, (connector, ctx, { state }) => connector.verifyState!(state, ctx)],
     [
       "finishAuth",
