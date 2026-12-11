@@ -1,10 +1,3 @@
-// Where one connector's bounded health facts are stored for a registry view:
-// the catalog cache's store and owner partition (principal, subject, caller
-// identity and pool, origin) and the admitted endpoint, with the connector's
-// described configuration and the package version, through the deployment's
-// keyed digest (a described endpoint keeps its path), beside the catalog
-// invalidation generation those facts must match (INV-4, INV-5). Shared by
-// discovery health and the operator page's status observations.
 import { Effect } from "effect";
 import { catalogOwnerPartition } from "./catalog-policy.js";
 import { canonicalJson } from "./canonical-json.js";
@@ -14,10 +7,6 @@ import { responseCacheKeys } from "./storage/keys.js";
 import type { Connector, KVStorage, Logger } from "./types.js";
 import { CONNECTA_VERSION } from "./version.js";
 
-// A connector's described configuration, serialized once per connector object.
-// A change `describe()` cannot see, such as a static header rotated in
-// deployment code, takes effect on redeploy and leaves an earlier record to
-// lapse within its TTL.
 const configs = new WeakMap<Connector, string>();
 function describedConfig(connector: Connector): string {
   let config = configs.get(connector);
@@ -34,8 +23,6 @@ function describedConfig(connector: Connector): string {
   return config;
 }
 
-// The endpoint a request was admitted at (plain `/mcp` or an agent path).
-// Each keeps its own records. The operator page binds none.
 const endpoints = new WeakMap<object, string>();
 /** Bind the admitted endpoint to a request scope, before any discovery runs in it. */
 export function bindDiscoveryEndpoint(requestScope: object, endpoint: string): void {
