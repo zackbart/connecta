@@ -11,6 +11,12 @@ import { boundCursor } from "../../http/paging.js";
 import { ContinuationBinding, ContinuationStorage } from "../../runtime/call.js";
 import { sentSecretsForRequest } from "../../sent-secrets.js";
 import { runEdge } from "../../runtime/run.js";
+import { googleOutcomeOf } from "../_shared/google/kit.js";
+
+vi.mock("../_shared/google/kit.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../_shared/google/kit.js")>();
+  return { ...actual, googleOutcomeOf: vi.fn(actual.googleOutcomeOf) };
+});
 
 const harness = googleHarness(forms, {
   name: "forms",
@@ -1256,6 +1262,19 @@ describe("list_responses continues only where its cursor says, on the page it na
     expect(ids(next)).toEqual(["r2", "r3"]);
   });
 
+  it("keeps naming Google's page at its first size through every resume of it, whatever limit a later call passes", async () => {
+    googlePages = { "": ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"].map(big) };
+    const connector = connection();
+    const first = await call(connector, "list_responses", { formId: "f", limit: 6 });
+    expect(ids(first)).toEqual(["r0", "r1"]);
+    const second = await resolved(call(connector, "list_responses", { formId: "f", cursor: first.page.nextCursor }));
+    expect(ids(second)).toEqual(["r2", "r3"]);
+    const third = await resolved(call(connector, "list_responses", { formId: "f", cursor: second.page.nextCursor }));
+    expect(calls.at(-1)!.url.searchParams.get("pageSize")).toBe("6");
+    expect(ids(third)).toEqual(["r4", "r5"]);
+    expect(third.page).toEqual({ hasMore: false });
+  });
+
   it.each([
     ["grown", ["r0", "r1", "r2", "r3", "r4", "r5"]],
     ["shrunk after the anchor", ["r0", "r1", "r2", "r3"]],
@@ -1534,6 +1553,18 @@ describe("create_form advises looking before creating again only when a create m
     expect(calls.filter((request) => request.url.pathname.endsWith("/forms"))).toHaveLength(
       name === "it was never sent" ? 0 : 1,
     );
+  });
+
+  it("advises it for any phase that is neither refused nor never sent, a phase named later included", async () => {
+    harness.route = () => ({ status: 403, body: { error: { code: 403, status: "PERMISSION_DENIED", message: "No" } } });
+    vi.mocked(googleOutcomeOf).mockImplementationOnce(() => ({ dispatched: true, phase: "named-later" as never }));
+    try {
+      const failure = await call(connection(), "create_form", { title: "Signup" }).catch((error) => error);
+      expect(failure).toMatchObject({ retryable: false });
+      expect(failure.message).toContain(`${advice}: look for "Signup"`);
+    } finally {
+      vi.mocked(googleOutcomeOf).mockReset();
+    }
   });
 });
 type GoogleReplyLike = NonNullable<ReturnType<typeof harness.route>>;
