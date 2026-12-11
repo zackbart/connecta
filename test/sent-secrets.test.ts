@@ -441,6 +441,12 @@ describe("call-scoped sent credentials", () => {
           argsRedacted: true,
         });
         expect(secrets.redact(`saved ${pin} as ${label}`)).toBe(`saved [redacted] as ${label}`);
+
+        const selfMap = {
+          properties: { writeOnly: true, pin: { $ref: "#/properties" }, label: { type: "string" } },
+        } as JsonSchema;
+        expect(echoedCallArgs({ pin, label }, selfMap)).toEqual({ args: { label }, argsRedacted: true });
+        expect(registered({ pin, label }, selfMap)).toEqual({ pin: true, label: false });
       });
 
       it("tests every node inside a nested $id resource, where a pointer resolves against that resource", () => {
