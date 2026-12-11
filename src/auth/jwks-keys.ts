@@ -69,8 +69,9 @@ export type JwksLookup = (kid: string, signal: AbortSignal) => Promise<CryptoKey
  * deadline on the monotonic clock is replaced: its waiters wait for the
  * replacement, and its own late outcome is discarded. The lookup resolves the
  * key, or undefined for an unknown `kid`; it throws when it cannot read the set.
- * Each of these periods ends after its length on the monotonic clock, or sooner
- * once the wall clock passes its end.
+ * The five-minute, thirty-second and one-second periods each end after their
+ * length on the monotonic clock, or sooner once the wall clock passes their end;
+ * the one-second wait is fixed when the next fetch is scheduled.
  */
 export function jwksKeys(url: string): JwksLookup {
   let cache: { expires: Deadline; keys: JwksKeys } | undefined;

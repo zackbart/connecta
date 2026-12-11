@@ -1213,7 +1213,7 @@ describe("Access assertion verification without context", () => {
     ["set forward to a millisecond before the end", 299_999, 0],
     ["set forward past the end", 600_000, undefined],
   ])(
-    "INV-7: keeps a key set five minutes of elapsed time at most, and until the wall clock passes that end, with the wall clock %s",
+    "INV-7: keeps a key set five minutes of elapsed time, ending sooner only once the wall clock passes that end, with the wall clock %s",
     async (_clock, step, held) => {
       fakeBothClocks();
       const fetcher = certs();
@@ -1238,7 +1238,7 @@ describe("Access assertion verification without context", () => {
     ["set forward to a millisecond before the end", 29_999, 0],
     ["set forward past the end", 60_000, undefined],
   ])(
-    "INV-7: refreshes for an unknown kid at most once per 30 seconds of elapsed time, and again once the wall clock passes that end, with the wall clock %s",
+    "INV-7: holds off a refresh for an unknown kid 30 seconds of elapsed time, ending sooner only once the wall clock passes that end, with the wall clock %s",
     async (_clock, step, held) => {
       fakeBothClocks();
       const fetcher = certs();
@@ -1265,7 +1265,7 @@ describe("Access assertion verification without context", () => {
     ["set forward to a millisecond before the end", 999, 0],
     ["set forward past the end", 600_000, undefined],
   ])(
-    "INV-7: starts the next key read one second of elapsed time after a failed one at most, and once the wall clock passes that end, with the wall clock %s",
+    "INV-7: holds the next key read after a failed one for one second of elapsed time, ending sooner only once the wall clock passes that end, with the wall clock %s",
     async (_clock, step, held) => {
       fakeBothClocks();
       const fetcher = vi
@@ -1288,6 +1288,28 @@ describe("Access assertion verification without context", () => {
       await expect(pending).resolves.toMatchObject({ ok: true });
     },
   );
+
+  it("INV-7: times the unknown-kid refresh hold-off from the refresh's start, not from when its read settles", async () => {
+    fakeBothClocks();
+    const fetcher = certs();
+    const auth = cloudflareAccessAuth({ assertion });
+    await expect(auth.authorize(asserted(await token()), BASE)).resolves.toMatchObject({ ok: true });
+    const unknown = await token({}, { kid: "unknown" });
+    fetcher.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      return Response.json({ keys: [{ ...publicCurrent, kid: "current", alg: "RS256", use: "sig" }] });
+    });
+    const refreshing = auth.authorize(asserted(unknown), BASE);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await refused(await refreshing);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(27_999);
+    await refused(await auth.authorize(asserted(unknown), BASE));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await refused(await auth.authorize(asserted(unknown), BASE));
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
 
   it("admits a fresh isolate's first request and logs classified assertion failures through the route", async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
