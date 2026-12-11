@@ -890,6 +890,61 @@ describe("remoteMcp() connector", () => {
     }
   });
 
+  it("INV-7: a caller that joined a connect its scope closed under receives no client and sends nothing", async () => {
+    const methods: string[] = [];
+    const negotiating = deferred<void>();
+    const negotiate = deferred<void>();
+    const downstream = httpDownstream(
+      (server) => {
+        server.registerTool("echo", { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => ({
+          content: [{ type: "text", text }],
+        }));
+      },
+      {
+        capture: async (request) => {
+          if (request.method !== "POST") return;
+          const { method } = (await request.json()) as { method: string };
+          methods.push(method);
+          if (method === "server/discover" && methods.filter((seen) => seen === method).length === 1) {
+            negotiating.resolve();
+            await negotiate.promise;
+          }
+        },
+      },
+    );
+    const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+    const requestScope = {};
+    const starter = { ...ctx(), requestScope };
+    const joinerSignal = new AbortController().signal;
+    const joiner = { ...ctx(starter.storage), requestScope, signal: joinerSignal };
+    let armed = false;
+    let closing: Promise<void> | undefined;
+    const remove = joinerSignal.removeEventListener.bind(joinerSignal);
+    vi.spyOn(joinerSignal, "removeEventListener").mockImplementation((...args: Parameters<AbortSignal["removeEventListener"]>) => {
+      if (armed && args[0] === "abort") {
+        armed = false;
+        closing = connector.closeScope!(joiner);
+      }
+      return remove(...args);
+    });
+    const started = connector.listTools(starter).then(
+      () => "listed",
+      (error: unknown) => error,
+    );
+    await negotiating.promise;
+    const joined = connector.callTool("echo", { text: "x" }, joiner).then(
+      () => "called",
+      (error: unknown) => error,
+    );
+    armed = true;
+    negotiate.resolve();
+    expect(await joined).toMatchObject({ name: "ScopeEndedError" });
+    await started;
+    await closing;
+    expect(closing).toBeDefined();
+    expect(methods).not.toContain("tools/call");
+  });
+
   it("INV-7: reuses a client within one request scope but never across requests", async () => {
     const first = await connectServer();
     const second = await connectServer();
