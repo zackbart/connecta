@@ -2568,6 +2568,17 @@ describe("sent-secret match spans and replacement", () => {
     expect(identifier(distant).text(`${prefix}x${prefix}y${distant}!`)).toBe(`${prefix}x${prefix}y[redacted]!`);
   });
 
+  it("pays for each decoded layer and its scan windows before reading them, and withholds what it cannot pay for", () => {
+    const secrets = credential("zq7-echo/+with=encoding");
+    secrets.arguments({ v: "qq" }, { type: "object", properties: { v: { writeOnly: true } } });
+    const escapedText = (units: number) => `\\n${".".repeat(units - 2)}`;
+    expect(secrets.redact(escapedText(29_826_154))).toBe(escapedText(29_826_154));
+    expect(secrets.redact(escapedText(29_826_155))).toBe("[redacted]");
+    expect(secrets.redact(["\\n", ".".repeat(33_000_000)])).toEqual(["\\n", "[redacted]"]);
+    expect(secrets.redact(["\\n", ".".repeat(31_580_631)])).toEqual(["\\n", ".".repeat(31_580_631)]);
+    expect(secrets.redact(["\\n", ".".repeat(31_580_633)])).toEqual(["[redacted]", "[redacted]"]);
+  }, 60_000);
+
   it("extends one run of checks over prefix occurrences exactly 256 units apart", () => {
     const prefix = noise(256, 17);
     const text = prefix.repeat(16_385);
