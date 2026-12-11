@@ -2369,6 +2369,22 @@ describe("the sent-secret set's methods and exported functions", () => {
     expect(walk).toHaveBeenCalledTimes(3);
   });
 
+  it("joins a JSON body's text blocks, so a credential split across them is withheld from every block it touches", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    const texts = [
+      `a ${CREDENTIAL.slice(0, 7)}`,
+      CREDENTIAL.slice(7, 14),
+      CREDENTIAL.slice(14, 21),
+      `${CREDENTIAL.slice(21)} b`,
+    ];
+    for (const text of texts) expect(secrets.text(text)).toBe(text);
+    const body = JSON.stringify({ content: texts.map((text) => ({ type: "text", text })) });
+    expect(JSON.parse(secrets.serializedAgentOutput(body, true))).toEqual({
+      content: ["a [redacted]", "[redacted]", "[redacted]", "[redacted] b"].map((text) => ({ type: "text", text })),
+    });
+  });
+
   it("reads a snapshot without invoking an accessor, except an error's diagnostics and its class's accessors, each read once", () => {
     const secrets = new SentSecrets();
     secrets.add(CREDENTIAL);
