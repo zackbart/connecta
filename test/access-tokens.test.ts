@@ -1564,6 +1564,7 @@ describe("adoption claims and completion", () => {
       "not json",
       JSON.stringify({ version: 2, agent: "legacy" }),
       JSON.stringify({ version: 1, agent: "Not An Agent" }),
+      JSON.stringify({ version: 1 }),
     ]) {
       const storage = await legacyStorage();
       await storage.set(CLAIM, claim);
