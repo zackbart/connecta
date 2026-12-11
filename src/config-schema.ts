@@ -1,17 +1,3 @@
-// The combinators behind ConnectaConfig's one schema (src/config.ts).
-//
-// A schema here is a value that does three jobs at once, so they cannot drift
-// apart: its type parameters produce the TypeScript type a deployment writes
-// (`ConfigInput`) and the resolved shape core reads (`ConfigOutput`); its
-// object shapes drive unknown-key rejection; and each field's `parse` and
-// `absent` carry its validation and its default. There is one validation
-// policy: a value that is present and wrong throws, with its path, before
-// createConnecta does any work (INV-11). Nothing warns and falls back.
-//
-// Deliberately small. Opaque fields (connectors, modules, functions) are
-// checked by identity or shape and passed through untouched, never cloned, so
-// a private-field receiver or a frozen object reaches core as configured.
-
 import { isRecord } from "./json-record.js";
 import { keepErrorName } from "./redaction-identity.js";
 
@@ -39,8 +25,6 @@ export interface Field<In, Out, Opt extends boolean = boolean> {
   readonly __in?: In;
 }
 
-// `any` is the variance escape hatch every schema library needs: a Field's
-// `parse` takes its input, so only `any` lets every concrete field fit a shape.
 type AnyField = Field<any, any, boolean>;
 
 export type Shape = { readonly [key: string]: AnyField };
@@ -213,7 +197,6 @@ export function object<S extends Shape>(
     for (const [key, field] of Object.entries(shape)) {
       const child = value === undefined ? undefined : ownValue(value, key);
       const resolved = child === undefined ? field.absent(`${path}.${key}`) : field.parse(child, `${path}.${key}`);
-      // An unset field without a default stays absent, as it was configured.
       if (resolved !== undefined) out[key] = resolved;
     }
     return Object.freeze(out) as ConfigOutput<S>;
@@ -256,11 +239,8 @@ export function record<In, Out>(
     keyed: true,
     parse: (input, path) => {
       if (!isRecord(input)) fail(`${path} must be an object.`);
-      // Keys are caller-chosen, so `__proto__`, `constructor`, and the like
-      // must stay ordinary entries: no prototype to assign through or inherit.
       const out = Object.create(null) as Record<string, Exclude<Out, undefined>>;
       for (const key of Object.keys(input)) {
-        // An explicitly undefined entry is an omitted one, as for any field.
         if (input[key] === undefined) continue;
         out[key] = value.parse(input[key], `${path}.${key}`) as Exclude<Out, undefined>;
       }
@@ -365,23 +345,13 @@ export function assertKnownOptions<T>(value: T, path: string, field: AnyField): 
   );
 }
 
-/** What one inspection of an object found: its kind, prototype, and own properties. */
 interface Inspected {
   readonly array: boolean;
-  /**
-   * Whether it is a plain record: a null prototype, or one whose own
-   * prototype is null (`Object.prototype` of this or another realm).
-   */
   readonly plain: boolean;
   readonly proto: object | null;
   readonly own: ReadonlyArray<readonly [string | symbol, PropertyDescriptor]>;
 }
 
-/**
- * Own property descriptors, read without invoking any accessor. A config
- * object that cannot be inspected (a Proxy whose trap throws, or a revoked
- * one) is refused by path; the trap's own message never surfaces.
- */
 function inspect(value: object, path: string): Inspected {
   try {
     const proto = Reflect.getPrototypeOf(value);
@@ -399,7 +369,6 @@ function inspect(value: object, path: string): Inspected {
   }
 }
 
-/** Whether `Array.isArray` holds, refusing by path a value that cannot say. */
 function isArrayAt(value: object, path: string): boolean {
   try {
     return Array.isArray(value);
@@ -408,7 +377,6 @@ function isArrayAt(value: object, path: string): boolean {
   }
 }
 
-/** What the walk refused: undeclared keys, then values it declined to read or accept. */
 interface WalkState {
   readonly unknown: string[];
   readonly refused: string[];
@@ -416,18 +384,12 @@ interface WalkState {
 
 const isAccessor = (descriptor: PropertyDescriptor): boolean => "get" in descriptor || "set" in descriptor;
 
-/** A data property's value, or `undefined` for an accessor, recorded by path and never run. */
 function dataValue(descriptor: PropertyDescriptor, path: string, state: WalkState): unknown {
   if (!isAccessor(descriptor)) return descriptor.value;
   state.refused.push(`${path} must be a plain value, not a getter or setter.`);
   return undefined;
 }
 
-/**
- * The descriptor a declared key inherits, read along the prototype chain
- * without invoking an accessor. A chain that cannot be inspected is refused
- * by path like the object itself.
- */
 function inherited(proto: object | null, key: string, path: string): PropertyDescriptor | undefined {
   const seen = new Set<object>();
   try {
@@ -442,11 +404,6 @@ function inherited(proto: object | null, key: string, path: string): PropertyDes
   }
 }
 
-/**
- * Inspect a value a closed object or record slot holds. An array, or a
- * class instance where only plain data belongs, is refused by path before
- * any of its keys is read: `remoteMcp([...])` must not pass for options.
- */
 function inspectRecord(value: object, path: string, field: AnyField): Inspected {
   const inspected = inspect(value, path);
   if (inspected.array) fail(`${path} must be an object.`);
@@ -454,20 +411,12 @@ function inspectRecord(value: object, path: string, field: AnyField): Inspected 
   return inspected;
 }
 
-/**
- * The case a discriminant selects. A missing one selects `otherwise` when the
- * union has a default; any other missing, unrecognized, or computed
- * discriminant throws with the valid values, so a misspelled
- * `type: "header"` cannot construct as if no case applied. The value itself
- * is never echoed.
- */
 function selectShape(inspected: Inspected, path: string, variants: Variants): Shape {
   const at = `${path}.${variants.key.join(".")}`;
   const valid = Object.keys(variants.cases)
     .filter((name) => !variants.rejected?.includes(name))
     .map((name) => JSON.stringify(name))
     .join(", ");
-  // Walk the key path one plain object at a time, reading descriptors only.
   let holder = inspected;
   let discriminant: unknown;
   for (const [depth, key] of variants.key.entries()) {
@@ -547,8 +496,6 @@ function walk(value: unknown, path: string, field: AnyField, state: WalkState): 
       out[key as string] = walk(dataValue(descriptor, child, state), child, shape[key as string]!, state);
     }
     if (!field.instance) return out;
-    // A declared key the object inherits, such as a class's `handler()`, is
-    // read from its prototype when called; it must not be a computed one.
     for (const key of Object.keys(shape)) {
       if (Object.hasOwn(out, key)) continue;
       const descriptor = inherited(inspected.proto, key, `${path}.${key}`);
@@ -558,7 +505,6 @@ function walk(value: unknown, path: string, field: AnyField, state: WalkState): 
   }
   if (field.keyed) {
     const inspected = inspectRecord(value, path, field);
-    // Keys are caller-chosen, so the copy has no prototype for `__proto__` to reach.
     const out = Object.create(null) as Record<string, unknown>;
     for (const [key, descriptor] of inspected.own) {
       if (typeof key !== "string" || !descriptor.enumerable) continue;
@@ -584,7 +530,6 @@ function walk(value: unknown, path: string, field: AnyField, state: WalkState): 
       }
       continue;
     }
-    // Only indices are items; any other key on an array is never read.
     if (typeof key !== "string" || String(Number(key) >>> 0) !== key) continue;
     const child = `${path}[${key}]`;
     out[Number(key)] = walk(dataValue(descriptor, child, state), child, element, state);
