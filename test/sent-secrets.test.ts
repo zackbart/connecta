@@ -2185,3 +2185,71 @@ describe("INV-5: the output walk's fixed words", () => {
     expect(secrets.redact(named("PublicName")).name).toBe("PublicName");
   });
 });
+
+describe("INV-5: the output walk's bounds", () => {
+  const credentialSet = (value = "secret-value-0001") => {
+    const secrets = new SentSecrets();
+    secrets.add(value);
+    return secrets;
+  };
+  const escaped = (text: string, layers: number) => {
+    for (let layer = 0; layer < layers; layer++) text = JSON.stringify(text).slice(1, -1);
+    return text;
+  };
+
+  it("visits 1,048,576 structured entries in one call and withholds a container past them whole", () => {
+    const secrets = credentialSet();
+    const fits = { list: new Array(1_048_575).fill(null) };
+    expect(secrets.redact(fits)).toBe(fits);
+    expect(secrets.redact({ list: new Array(1_048_576).fill(null) })).toEqual({ list: "[redacted]" });
+    const shared = { first: new Array(1_048_573).fill(null), second: [null] };
+    expect(secrets.redact(shared)).toBe(shared);
+    const over = secrets.redact({ first: new Array(1_048_573).fill(null), second: [null, null] });
+    expect(over.first).toHaveLength(1_048_573);
+    expect(over.second).toBe("[redacted]");
+  });
+
+  it("walks containers 512 deep and withholds one deeper", () => {
+    const secrets = credentialSet();
+    const chain = (containers: number) => {
+      let value: unknown = "public words";
+      for (let index = 0; index < containers; index++) value = [value];
+      return value;
+    };
+    const innermost = (value: unknown) => {
+      let depth = 0;
+      while (Array.isArray(value)) [value, depth] = [value[0], depth + 1];
+      return [depth, value];
+    };
+    const fits = chain(513);
+    expect(secrets.redact(fits)).toBe(fits);
+    expect(innermost(secrets.redact(chain(514)))).toEqual([513, "[redacted]"]);
+  });
+
+  it("decodes a string's JSON escapes eight layers deep and withholds a string escaped deeper whole", () => {
+    const secrets = credentialSet('a"b"c"d"e"f');
+    expect(secrets.text(`<${escaped('a"b"c"d"e"f', 8)}>`)).toBe("<[redacted]>");
+    expect(secrets.text(`<${escaped('a"b"c"d"e"f', 9)}>`)).toBe("[redacted]");
+    const kept = `<${escaped('p"u"b"l"i"c', 8)}>`;
+    expect(secrets.text(kept)).toBe(kept);
+    expect(secrets.text(`<${escaped('p"u"b"l"i"c', 9)}>`)).toBe("[redacted]");
+  });
+
+  it("parses nested JSON strings eight levels deep and decodes the text below them eight escape layers more", () => {
+    const secrets = credentialSet();
+    const nested = (text: string, levels: number) => {
+      let value = text;
+      for (let level = 0; level < levels; level++) value = JSON.stringify([value]);
+      return value;
+    };
+    const leaf = (value: unknown): [number, unknown] => {
+      let levels = 0;
+      while (typeof value === "string" && value.startsWith(`["`)) [value, levels] = [JSON.parse(value)[0], levels + 1];
+      return [levels, value];
+    };
+    const kept = { field: nested("public words", 17) };
+    expect(secrets.redact(kept)).toBe(kept);
+    expect(leaf(secrets.redact({ field: nested("secret-value-0001", 17) }).field)).toEqual([17, "[redacted]"]);
+    expect(leaf(secrets.redact({ field: nested("public words", 18) }).field)).toEqual([8, "[redacted]"]);
+  });
+});
