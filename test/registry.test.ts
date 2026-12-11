@@ -599,6 +599,17 @@ describe("operator log lines quote deployment names", () => {
     { code: 0xfeff, escape: "\\ufeff" },
     { code: 0xe0041, escape: "\\udb40\\udc41" },
     { code: 0x1f600 },
+    { code: 0x34e },
+    { code: 0x34f, escape: "\\u034f" },
+    { code: 0x350 },
+    { code: 0x3163 },
+    { code: 0x3164, escape: "\\u3164" },
+    { code: 0x3165 },
+    { code: 0xfe00, escape: "\\ufe00" },
+    { code: 0xfe0f, escape: "\\ufe0f" },
+    { code: 0xfe10 },
+    { code: 0xe0100, escape: "\\udb40\\udd00" },
+    { code: 0xe01ef, escape: "\\udb40\\uddef" },
   ].map(({ code, escape, control = false }) => {
     const character = String.fromCodePoint(code);
     return { character, quoted: escape ?? character, control };

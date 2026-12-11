@@ -7,7 +7,7 @@ export function hasControlCharacters(name: string): boolean {
   return false;
 }
 
-const CONTROL_FORMAT_OR_SEPARATOR = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const ESCAPED_IN_LOG_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 
 const unicodeEscapes = (text: string): string =>
   text
@@ -15,9 +15,9 @@ const unicodeEscapes = (text: string): string =>
     .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
     .join("");
 
-/** A name as a JSON string for a log line, with every control, format and separator character escaped. */
+/** A name as a JSON string for a log line, with every control, format, separator and default-ignorable character escaped. */
 export function quotedForLogLine(name: string): string {
-  return JSON.stringify(name).replace(CONTROL_FORMAT_OR_SEPARATOR, unicodeEscapes);
+  return JSON.stringify(name).replace(ESCAPED_IN_LOG_LINE, unicodeEscapes);
 }
 
 /** `path.key`, or `path["key"]` with the key quoted for a log line when it needs any escape. */
