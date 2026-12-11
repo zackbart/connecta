@@ -439,7 +439,7 @@ const configErrorThrowers = {
     const { openSqlite, sqliteActivityStore } = await import("@zackbart/connecta/sqlite");
     sqliteActivityStore(openSqlite(":memory:"), { retentionDays: 0 });
   },
-  "@zackbart/connecta/github-skills": async () => (await import("@zackbart/connecta/github-skills")).githubSkills("docs"),
+  "@zackbart/connecta/google": async () => (await import("@zackbart/connecta/google")).googleServiceAccountToken({ scopes: [] }),
 };
 for (const [entry, thrower] of Object.entries(configErrorThrowers)) {
   const caught = await Promise.resolve().then(thrower).then(() => undefined, (error) => error);
