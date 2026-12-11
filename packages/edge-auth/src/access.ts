@@ -28,7 +28,7 @@ export interface AccessVerifierOptions {
   readonly fetch?: FetchLike;
   /** Deadline of a certs fetch including its body, in ms (default `defaultJwksTimeoutMs`). */
   readonly timeoutMs?: number;
-  /** The current time in ms (default `Date.now`). */
+  /** The current time in ms (default `Date.now`). A JWKS cache period also ends after its length on `performance.now()`. */
   readonly now?: () => number;
   /** Where verification keys come from, in place of the shared cache of the team's certs; `fetch` and `timeoutMs` then go unused. */
   readonly keys?: KeyResolver;

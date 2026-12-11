@@ -262,7 +262,7 @@
     "@cfworker/json-schema": "^4.1.1",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
-    "@zackbart/edge-auth": "0.2.1",
+    "@zackbart/edge-auth": "0.2.2",
     "acorn": "^8.19.0",
     "effect": "4.1.7",
     "zod": "^4.6.7"
