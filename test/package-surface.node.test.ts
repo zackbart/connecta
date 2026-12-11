@@ -174,6 +174,11 @@ describe("public package boundary", () => {
     expect(root).not.toContain("storedAuthObservation");
   });
 
+  it("keeps the Registry class, the credential vault and the meta-tool factory off the root entry", async () => {
+    const root = Object.keys(await import("../src/index.js"));
+    for (const internal of ["Registry", "CredentialVault", "createMetaTools"]) expect(root).not.toContain(internal);
+  });
+
   it("keeps repository agent instructions and the spec out of the package", () => {
     for (const file of ["AGENTS.md", "CLAUDE.md", "PRINCIPLES.md", "spec"]) {
       expect(packageJson.files).not.toContain(file);

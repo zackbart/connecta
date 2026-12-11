@@ -2072,6 +2072,39 @@ it("keeps the previous GitHub snapshot in service with one typed warning for eac
       async (t) => void (await t.fixture.commit(monorepo({ [`${SKILLS_PATH}/triage/SKILL.md`]: "No frontmatter.\n" }))),
     ],
     [
+      "invalid_skill",
+      async (t) =>
+        void (await t.fixture.commit(
+          monorepo({
+            [`${SKILLS_PATH}/triage/SKILL.md`]: "---\nname: triage\ndescription: Triage.\norder: -0\n---\n\n# Triage\n",
+          }),
+        )),
+    ],
+    [
+      "invalid_skill",
+      async (t) =>
+        void (await t.fixture.commit(
+          monorepo({
+            [`${SKILLS_PATH}/triage/SKILL.md`]:
+              "---\nname: triage\ndescription: Triage.\n__proto__: x\n---\n\n# Triage\n",
+          }),
+        )),
+    ],
+    [
+      "invalid_response",
+      async (t) => {
+        await t.fixture.commit(monorepo({ [`${SKILLS_PATH}/triage/SKILL.md`]: skillDocument("triage", "Triage.") }));
+        let tampered = false;
+        t.fixture.intercept(async (url) => {
+          if (tampered || !url.pathname.includes("/git/blobs/")) return undefined;
+          tampered = true;
+          const bytes = new Uint8Array(await (await t.fixture.fetch(url.href)).arrayBuffer());
+          bytes[0] = bytes[0]! ^ 1;
+          return new Response(bytes);
+        });
+      },
+    ],
+    [
       "symlink",
       async (t) =>
         void (await t.fixture.commit(
@@ -2089,6 +2122,20 @@ it("keeps the previous GitHub snapshot in service with one typed warning for eac
           monorepo(
             Object.fromEntries(
               Array.from({ length: 512 }, (_, index) => [`${SKILLS_PATH}/review/many/${index}.md`, `${index}\n`]),
+            ),
+          ),
+        )),
+    ],
+    [
+      "bound_exceeded",
+      async (t) =>
+        void (await t.fixture.commit(
+          monorepo(
+            Object.fromEntries(
+              Array.from({ length: 1_023 }, (_, index) => [
+                `${SKILLS_PATH}/bulk-${index}/SKILL.md`,
+                skillDocument(`bulk-${index}`, "Bulk."),
+              ]),
             ),
           ),
         )),
@@ -2187,6 +2234,18 @@ it("waits for the later of Retry-After and the rate-limit reset, each on its own
     await t.names();
     expect(t.fixture.paths(), "the later reset wins over Retry-After").toEqual(["commits/main"]);
     t.advance(1_800);
+    await t.names();
+    expect(t.fixture.paths()).toEqual(["commits/main", "commits/main"]);
+
+    limit({ "retry-after": "172800" });
+    t.advance(31);
+    t.fixture.reset();
+    await t.names();
+    t.fixture.intercept(undefined);
+    t.advance(86_399);
+    await t.names();
+    expect(t.fixture.paths(), "a hold past a day is cut to one day").toEqual(["commits/main"]);
+    t.advance(2);
     await t.names();
     expect(t.fixture.paths()).toEqual(["commits/main", "commits/main"]);
   } finally {
@@ -2537,8 +2596,8 @@ it("lets a reader waiting on an expired lease with nothing stored take the sync 
 });
 
 it("repairs a GitHub snapshot whose stored file or manifest chunk went missing, fetching only what is missing", async () => {
-  for (const lost of ["chunk and file", "file"] as const) {
-    const t = await githubDeployment();
+  for (const lost of ["chunk and file", "file", "file under a token function", "corrupted file"] as const) {
+    const t = await githubDeployment(lost === "file under a token function" ? { token: () => TOKEN } : {});
     try {
       await t.fixture.commit(monorepo());
       expect(await t.names()).toEqual(TEAM);
@@ -2546,14 +2605,16 @@ it("repairs a GitHub snapshot whose stored file or manifest chunk went missing, 
       const files = keys.filter((key) => key.includes(":file:"));
       for (const key of files) {
         const value = await t.storage.get(key);
-        if (value !== null && atob(value) === CHECKLIST) await t.storage.delete(key);
+        if (value === null || atob(value) !== CHECKLIST) continue;
+        if (lost === "corrupted file") await t.storage.set(key, btoa("# Corrupt\n"));
+        else await t.storage.delete(key);
       }
       if (lost === "chunk and file")
         for (const key of keys.filter((key) => key.includes(":manifest:"))) await t.storage.delete(key);
       t.advance(10);
       t.fixture.reset();
-      const reader = lost === "file" ? t.root : t.isolate();
-      if (lost === "file") {
+      const reader = lost === "chunk and file" ? t.isolate() : t.root;
+      if (lost !== "chunk and file") {
         await expect(t.read(reader).text("review", "references/checklist.md"), lost).rejects.toMatchObject({
           code: "unavailable",
         });
@@ -2565,6 +2626,86 @@ it("repairs a GitHub snapshot whose stored file or manifest chunk went missing, 
     } finally {
       endGithubDeployment();
     }
+  }
+});
+
+it("refetches a stored GitHub row whose bytes no longer match its blob SHA instead of reusing it", async () => {
+  const t = await githubDeployment();
+  try {
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    const original = skillDocument("review", "Review a pull request.", "Read [it](references/checklist.md).\n");
+    for (const key of await t.storage.list("skill-source:v1:team:")) {
+      const value = key.includes(":file:") ? await t.storage.get(key) : null;
+      if (value !== null && atob(value) === original)
+        await t.storage.set(key, btoa(skillDocument("review", "Tampered.", "Read [it](references/checklist.md).\n")));
+    }
+    await t.fixture.commit(monorepo({ [`${SKILLS_PATH}/review/references/checklist.md`]: "# Checklist v2\n" }));
+    t.advance(301);
+    expect(await t.names()).toEqual(TEAM);
+    t.advance(10);
+    const review = (await t.read(t.isolate()).summaries()).find((skill) => skill.name === "team:review");
+    expect(review?.description).toBe("Review a pull request.");
+  } finally {
+    endGithubDeployment();
+  }
+});
+
+it("refetches every GitHub file once more than 64 files of one snapshot are marked for repair", async () => {
+  const t = await githubDeployment();
+  try {
+    const notes = Object.fromEntries(
+      Array.from({ length: 70 }, (_, index) => [`${SKILLS_PATH}/review/notes/${index}.md`, `# Note ${index}\n`]),
+    );
+    await t.fixture.commit(monorepo(notes));
+    expect(await t.names()).toEqual(TEAM);
+    const total = t.blobs();
+    for (const key of await t.storage.list("skill-source:v1:team:")) {
+      const value = key.includes(":file:") ? await t.storage.get(key) : null;
+      if (value !== null && /^# Note \d+\n$/.test(atob(value))) await t.storage.delete(key);
+    }
+    t.fixture.intercept(() => new Response("{}", { status: 502 }));
+    t.advance(301);
+    for (let index = 0; index < 65; index++)
+      await expect(t.read(t.root).text("review", `notes/${index}.md`)).rejects.toMatchObject({ code: "unavailable" });
+    t.fixture.intercept(undefined);
+    t.fixture.reset();
+    t.advance(301);
+    expect(await t.read(t.root).text("review", "notes/69.md")).toBe("# Note 69\n");
+    expect(t.blobs()).toBe(total);
+  } finally {
+    endGithubDeployment();
+  }
+});
+
+it("marks a missing GitHub file for repair only on the record that served it", async () => {
+  const t = await githubDeployment();
+  try {
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    const keys = await t.storage.list("skill-source:v1:team:");
+    const snapshot = keys.find((key) => key.endsWith(":snapshot"))!;
+    let lost: string | undefined;
+    for (const key of keys.filter((key) => key.includes(":file:"))) {
+      const value = await t.storage.get(key);
+      if (value !== null && atob(value) === CHECKLIST) lost = key;
+    }
+    await t.storage.delete(lost!);
+    let replaced: string | undefined;
+    t.hooks.get = async (key) => {
+      if (key !== lost || replaced !== undefined) return;
+      const record = JSON.parse((await t.storage.get(snapshot))!) as Record<string, unknown>;
+      replaced = JSON.stringify({ ...record, digest: "0".repeat(64) });
+      await t.storage.set(snapshot, replaced);
+    };
+    t.advance(10);
+    await expect(t.read(t.root).text("review", "references/checklist.md")).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect(replaced).toBeDefined();
+    expect(await t.storage.get(snapshot)).toBe(replaced);
+  } finally {
+    endGithubDeployment();
   }
 });
 
@@ -2659,6 +2800,58 @@ it("never shortens a GitHub lease when a delayed renewal lands after a later one
     expect(renewals.length).toBeGreaterThan(1);
     for (let index = 1; index < renewals.length; index++) expect(renewals[index]).toBeGreaterThan(renewals[index - 1]!);
     expect(t.warnings).toEqual([]);
+  } finally {
+    endGithubDeployment();
+  }
+});
+
+it("renews a 30-second GitHub lease only once less than half of it remains", async () => {
+  const t = await githubDeployment();
+  try {
+    const extra = Object.fromEntries(
+      Array.from({ length: 24 }, (_, index) => [`${SKILLS_PATH}/review/notes/${index}.md`, `# Note ${index}\n`]),
+    );
+    await t.fixture.commit(monorepo(extra));
+    t.fixture.intercept((url) => {
+      if (url.pathname.includes("/git/blobs/")) t.advance(1);
+      return undefined;
+    });
+    const claimedAt = Date.now();
+    const expiries: number[] = [];
+    t.hooks.committed = (key, next, expiresAtMs) => {
+      if (key.endsWith(":lease") && next !== null && expiresAtMs !== undefined) expiries.push(expiresAtMs - claimedAt);
+    };
+    expect((await t.read(t.root, 300_000).summaries()).map((skill) => skill.name)).toEqual(TEAM);
+    expect(expiries[0]).toBe(30_000);
+    expect(expiries.length).toBeGreaterThan(1);
+    expect(expiries[1]).toBeGreaterThanOrEqual(15_000 + 30_000);
+    expect(expiries[1]).toBeLessThan(17_000 + 30_000);
+  } finally {
+    endGithubDeployment();
+  }
+});
+
+it("stops a GitHub sync at the renewal that finds its lease taken", async () => {
+  const t = await githubDeployment();
+  try {
+    const extra = Object.fromEntries(
+      Array.from({ length: 24 }, (_, index) => [`${SKILLS_PATH}/review/notes/${index}.md`, `# Note ${index}\n`]),
+    );
+    await t.fixture.commit(monorepo(extra));
+    t.fixture.intercept((url) => {
+      if (url.pathname.includes("/git/blobs/")) t.advance(1);
+      return undefined;
+    });
+    let blobsAtRenewal: number | undefined;
+    t.hooks.beforeCompareAndSet = async (key, expected, next) => {
+      if (!key.endsWith(":lease") || expected === null || next === null || blobsAtRenewal !== undefined) return;
+      blobsAtRenewal = t.blobs();
+      await t.storage.set(key, "another-process", { expiresAtMs: Date.now() + 30_000 });
+    };
+    await expect(t.read(t.root, 300_000).summaries()).rejects.toMatchObject({ code: "unavailable" });
+    expect(blobsAtRenewal).toBeDefined();
+    expect(t.blobs()).toBe(blobsAtRenewal);
+    expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "deadline" }]]);
   } finally {
     endGithubDeployment();
   }
@@ -2768,6 +2961,49 @@ it("sends a GitHub source's token only to api.github.com and keeps it out of eve
     expect(t.warnings.at(-1)).toEqual([
       "[connecta] skill source warning",
       { source: "team", code: "redirect_refused" },
+    ]);
+
+    for (const location of [
+      "http://api.github.com/commits/main",
+      "https://api.github.com:8443/commits/main",
+      "https://user:pass@api.github.com/commits/main",
+      "https://x-access-token@api.github.com/commits/main",
+    ]) {
+      t.fixture.intercept((url) =>
+        url.href.startsWith("https://api.github.com/") && url.pathname.includes("/commits/")
+          ? new Response(null, { status: 302, headers: { location } })
+          : undefined,
+      );
+      t.advance(301);
+      t.fixture.reset();
+      const warned = t.warnings.length;
+      expect(await t.names(), location).toEqual(TEAM);
+      expect(
+        t.fixture.exchanges.map((exchange) => exchange.url.href),
+        location,
+      ).toEqual([expect.stringMatching(/^https:\/\/api\.github\.com\//)]);
+      expect(t.warnings.slice(warned), location).toEqual([
+        ["[connecta] skill source warning", { source: "team", code: "redirect_refused" }],
+      ]);
+    }
+
+    let hops = 0;
+    t.fixture.intercept((url) => {
+      if (!url.pathname.includes("/commits/") || hops >= 5) return undefined;
+      hops++;
+      return new Response(null, {
+        status: 302,
+        headers: { location: `https://api.github.com/hop/${hops}/commits/main` },
+      });
+    });
+    t.advance(301);
+    t.fixture.reset();
+    const beforeLoop = t.warnings.length;
+    expect(await t.names()).toEqual(TEAM);
+    expect(hops).toBe(4);
+    expect(t.fixture.exchanges).toHaveLength(4);
+    expect(t.warnings.slice(beforeLoop)).toEqual([
+      ["[connecta] skill source warning", { source: "team", code: "redirect_refused" }],
     ]);
 
     t.fixture.intercept(undefined);
@@ -3165,6 +3401,34 @@ it("writes GitHub file rows and manifest chunks with a 30-day expiry and never d
     t.advance(301);
     await t.names();
     expect(t.deletes).toEqual([]);
+  } finally {
+    endGithubDeployment();
+  }
+});
+
+it("stores GitHub manifest chunks as ASCII, escaping a skill's non-ASCII frontmatter", async () => {
+  const t = await githubDeployment();
+  try {
+    const description = "Revisión de código 🔍.";
+    await t.fixture.commit(
+      monorepo({
+        [`${SKILLS_PATH}/review/SKILL.md`]: skillDocument(
+          "review",
+          description,
+          "Read [it](references/checklist.md).\n",
+        ),
+      }),
+    );
+    expect(await t.names()).toEqual(TEAM);
+    const chunks: string[] = [];
+    for (const key of await t.storage.list("skill-source:v1:team:"))
+      if (key.includes(":manifest:")) chunks.push((await t.storage.get(key))!);
+    expect(chunks.length).toBeGreaterThan(0);
+    for (const chunk of chunks) expect([...chunk].every((char) => char.charCodeAt(0) < 0x80)).toBe(true);
+    expect(chunks.join("")).toContain("Revisi\\u00f3n de c\\u00f3digo \\ud83d\\udd0d.");
+    t.advance(10);
+    const served = await t.read(t.isolate()).summaries();
+    expect(served.find((skill) => skill.name === "team:review")?.description).toBe(description);
   } finally {
     endGithubDeployment();
   }

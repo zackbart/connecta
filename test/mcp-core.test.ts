@@ -34,6 +34,25 @@ describe("2026-07-28 core", () => {
     expect(client).toEqual({});
   });
 
+  it("INV-4: copies declared capabilities onto a null prototype without reserved keys", () => {
+    const client: McpClientContext = {};
+    const declared = JSON.parse(
+      '{"__proto__":{"elicitation":{}},"constructor":{"sampling":{}},"prototype":{"roots":{}},"tasks":{}}',
+    ) as Record<string, unknown>;
+    bindMcpClient(
+      {
+        mcpReq: { envelope: { "io.modelcontextprotocol/clientCapabilities": declared } },
+      } as unknown as ServerContext,
+      client,
+    );
+    const capabilities = required(client.clientCapabilities);
+    expect(Object.getPrototypeOf(capabilities)).toBeNull();
+    expect(Reflect.ownKeys(capabilities)).toEqual(["tasks"]);
+    expect(capabilities["elicitation"]).toBeUndefined();
+    expect(capabilities["constructor"]).toBeUndefined();
+    expect(capabilities["toString"]).toBeUndefined();
+  });
+
   it("INV-6: reads only a complete leading User-Agent product followed by a token boundary", () => {
     expect(
       ["assistant/1.2", " assistant/1.2 (os)", "assistant/1.2\tnext/2", "Assistant-User", "assistant-host"].map(
