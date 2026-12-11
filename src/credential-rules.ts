@@ -71,7 +71,6 @@ export function storedCredentialShape(
   };
 }
 
-/** How many leftover field names an advisory names before it summarizes. */
 const UNDECLARED_SAMPLE = 5;
 
 /**

@@ -246,6 +246,62 @@ describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)",
     }
   });
 
+  it("returns the SDK's refusal of a provider before it reaches the Worker loader", async () => {
+    const { workerExecutor } = await import("../src/worker.js");
+    let loads = 0;
+    const executor = workerExecutor({
+      loader: {
+        load() {
+          loads++;
+          throw new Error("Unexpected load.");
+        },
+      } as unknown as WorkerLoader,
+    });
+    try {
+      const outcome = await executor.execute("async () => 1", [
+        { name: "codemode", fns: { "read-item": async () => 1, read_item: async () => 2 } },
+      ]);
+      expect(outcome).toEqual({
+        result: undefined,
+        error: 'Tool names "read-item" and "read_item" both sanitize to "read_item" in provider "codemode"',
+      });
+      expect(loads).toBe(0);
+    } finally {
+      await executor.close?.();
+    }
+  });
+
+  it("reads only the Worker Loader's guest startup SyntaxError as the program's, failing any other load error", async () => {
+    const { workerExecutor } = await import("../src/worker.js");
+    const runWith = async (failure: Error) => {
+      const executor = workerExecutor({
+        loader: {
+          load() {
+            throw failure;
+          },
+        } as unknown as WorkerLoader,
+      });
+      try {
+        return await executor.execute("async () => {\n  const a = 1;\n  return a;\n}", []);
+      } finally {
+        await executor.close?.();
+      }
+    };
+    const startup = (detail: string) => new Error(`Failed to start Worker:\nUncaught SyntaxError: ${detail}`);
+    expect(await runWith(startup("Unexpected token '}'\n    at connecta-guest.js:4:7"))).toEqual({
+      result: undefined,
+      error: "Unexpected token '}'",
+      failure: { name: "SyntaxError", line: 3 },
+    });
+    for (const failure of [
+      new Error("Uncaught SyntaxError: Unexpected token '}'\n    at connecta-guest.js:4:7"),
+      startup("Unexpected token '}'\n    at connecta-runner.js:4:7"),
+      startup("Unexpected token '}'\n    at connecta-guest.js:4:7\n    at connecta-runner.js:9:1"),
+    ]) {
+      await expect(runWith(failure)).rejects.toBe(failure);
+    }
+  });
+
   it("INV-3 INV-6: a module initializer cannot replace captured host-failure references", async () => {
     const result = await handlerFor(required(workerExecutor))({
       code: `async () => 1
@@ -272,6 +328,30 @@ describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)",
     );
     expect(result.error).toBeUndefined();
     expect(result.result).toBe(42);
+  });
+
+  it("INV-5: cuts a guest failure's message at 1000 units and name at 64 at a token end, never inside a token", async () => {
+    const thrown = await required(workerExecutor).execute(
+      `async () => {
+        const error = new Error("x".repeat(990) + " " + "tail-token-0123456789");
+        error.name = "N".repeat(60) + " " + "name-token-0123";
+        throw error;
+      }`,
+      [],
+    );
+    expect(thrown.error).toBe("x".repeat(990));
+    expect(thrown.failure?.name).toBe("N".repeat(60));
+    const whole = await required(workerExecutor).execute(
+      `async () => { const error = new Error("m".repeat(1000)); error.name = "n".repeat(64); throw error; }`,
+      [],
+    );
+    expect(whole.error).toBe("m".repeat(1000));
+    expect(whole.failure?.name).toBe("n".repeat(64));
+    const text = await required(workerExecutor).execute(
+      `async () => { throw "y".repeat(995) + " " + "string-token-0123"; }`,
+      [],
+    );
+    expect(text.error).toBe("y".repeat(995));
   });
 
   it("INV-3: trusted-wrapper markers inside a direct guest body remain data", async () => {

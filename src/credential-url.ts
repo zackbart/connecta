@@ -15,7 +15,6 @@ export function percentDecoded(value: string): string {
       try {
         return decodeURIComponent(escaped);
       } catch {
-        // Replacement decoding preserves valid UTF-8 beside malformed bytes.
         const bytes = escaped.match(/%[0-9a-f]{2}/gi)!;
         return new TextDecoder().decode(Uint8Array.from(bytes, (byte) => parseInt(byte.slice(1), 16)));
       }
@@ -23,13 +22,11 @@ export function percentDecoded(value: string): string {
     if (next === value) return value;
     value = next;
   }
-  // Deeper nesting has no stable matching view within the normalization bound.
   if (/%[0-9a-f]{2}/i.test(value)) refused();
   return value;
 }
 
-/** RFC 3492 decoding, using no Node-only URL or punycode implementation. URL
- * has already validated the ASCII host. Bound arithmetic and Unicode scalars. */
+// Upstream: https://www.rfc-editor.org/rfc/rfc3492.html#section-6.2 the decoding procedure and adapt(), with the section 5 Punycode parameters
 function unicodeLabel(label: string): string {
   if (!label.startsWith("xn--")) return label;
   const input = label.slice(4);
@@ -46,6 +43,7 @@ function unicodeLabel(label: string): string {
       const code = input.charCodeAt(cursor++);
       const digit = code >= 97 && code <= 122 ? code - 97 : code >= 48 && code <= 57 ? code - 22 : 36;
       if (digit >= 36) refused();
+      // Upstream: https://www.rfc-editor.org/rfc/rfc3492.html#section-6.2 the decoder fails on overflow of i and of w
       i += digit * weight;
       if (!Number.isSafeInteger(i)) refused();
       const threshold = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;

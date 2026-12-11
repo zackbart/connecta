@@ -1,8 +1,3 @@
-// Credential reads through one request's memo (src/runtime/request-reads.ts).
-// The built-in vault registers a reader that shares its stored envelope, with
-// the base class's own read methods as their canonical identities. The memo
-// answers only for an instance whose read method is exactly that method; a
-// subclass or instance override is always called itself, as is any other vault.
 import type { CredentialBindings, CredentialVault } from "./credential-contract.js";
 import { ConnectorCallError } from "./errors.js";
 import type { RequestReads } from "./runtime/request-reads.js";
@@ -91,7 +86,6 @@ export async function readStoredCredential(
   }
 }
 
-/** A built-in vault's `getAll` override is read between two snapshots until both describe one save. */
 const OVERRIDE_READ_ATTEMPTS = 3;
 
 const candidates = new WeakMap<object, StoredCredential>();

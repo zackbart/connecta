@@ -34,6 +34,7 @@ describe("Registry construction", () => {
   it("rejects invalid connector ids", () => {
     const bad: Connector = { ...calcConnector, id: "Bad.Id" };
     expect(() => makeRegistry([bad])).toThrow(/Invalid connector id/);
+    expect(() => makeRegistry([{ ...calcConnector, id: "svc|owner" }])).toThrow(/Invalid connector id/);
   });
 
   it("rejects duplicate connector ids", () => {
