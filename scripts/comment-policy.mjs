@@ -564,7 +564,6 @@ export const PENDING = [
   "src/credentials.ts",
   "src/executors/quickjs-runtime.ts",
   "src/executors/quickjs.ts",
-  "src/github-skills.ts",
   "src/inbound-credential.ts",
   "src/provider.ts",
   "src/providers/forms/tools.ts",

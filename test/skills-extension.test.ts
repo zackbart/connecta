@@ -1,5 +1,5 @@
 import { Validator, type Schema } from "@cfworker/json-schema";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { callerOf } from "../src/connector-caller.js";
 import { api } from "../src/connectors/api.js";
@@ -3506,6 +3506,201 @@ it("refuses a fetched GitHub file holding the token in any form the output redac
       endGithubDeployment();
     }
   }
+});
+
+describe("GitHub skill source leases, record expiry and intake", () => {
+  afterEach(endGithubDeployment);
+
+  const DAY_MS = 86_400_000;
+  const readOnce = (t: Awaited<ReturnType<typeof githubDeployment>>, deadlineAt: number, registry = t.root) =>
+    Effect.runPromise(
+      Effect.result(
+        readSkillSource(registry.listSkillSources()[0]! as never, {
+          signal: new AbortController().signal,
+          deadlineAt,
+          secret: () => undefined,
+        }),
+      ),
+    );
+
+  it.each([
+    { deadlineIn: 60_000, claimedFor: 30_000 },
+    { deadlineIn: 28_000, claimedFor: 30_000 },
+    { deadlineIn: 26_000, claimedFor: 29_000 },
+    { deadlineIn: 20_000, claimedFor: 23_000 },
+  ])(
+    "claims a GitHub lease for $claimedFor ms with the deadline $deadlineIn ms away: 30 s, or 3 s past the deadline if sooner",
+    async ({ deadlineIn, claimedFor }) => {
+      const t = await githubDeployment();
+      await t.fixture.commit(monorepo());
+      const claims: { value: string | null; expiresAtMs: number | undefined }[] = [];
+      t.hooks.beforeCompareAndSet = async (key, expected, next, expiresAtMs) => {
+        if (key.endsWith(":lease") && expected === null && next !== null) claims.push({ value: next, expiresAtMs });
+      };
+      const start = Date.now();
+      expect((await readOnce(t, start + deadlineIn))._tag).toBe("Success");
+      expect(claims).toHaveLength(1);
+      expect(claims[0]!.expiresAtMs).toBe(start + claimedFor);
+      expect(claims[0]!.value!.endsWith(`:${start + claimedFor}`)).toBe(true);
+    },
+  );
+
+  it.each([
+    { elapsed: 27_999, publishes: true },
+    { elapsed: 28_000, publishes: false },
+  ])(
+    "publishes a GitHub renewal $elapsed ms into a 30 s lease only while 2 s of it remain: $publishes",
+    async ({ elapsed, publishes }) => {
+      const t = await githubDeployment();
+      await t.fixture.commit(monorepo());
+      expect(await t.names()).toEqual(TEAM);
+      t.advance(301);
+      const start = Date.now();
+      t.fixture.intercept((url) => {
+        if (url.pathname.endsWith("/commits/main")) vi.setSystemTime(start + elapsed);
+        return undefined;
+      });
+      const published: number[] = [];
+      t.hooks.committed = (key, next) => {
+        if (key.endsWith(":snapshot") && next !== null)
+          published.push((JSON.parse(next) as { checkedAt: number }).checkedAt);
+      };
+      const outcome = await readOnce(t, start + 120_000);
+      expect(outcome._tag).toBe("Success");
+      expect(t.fixture.paths()).toContain("commits/main");
+      if (publishes) {
+        expect(published).toEqual([start + elapsed]);
+        expect(t.warnings).toEqual([]);
+      } else {
+        expect(published).toEqual([]);
+        expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "deadline" }]]);
+      }
+    },
+  );
+
+  it("takes a GitHub sync over once the lease it waits on with nothing stored expires, within its budget", async () => {
+    const t = await githubDeployment();
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    const snapshot = (await t.storage.list("skill-source:v1:team:")).find((key) => key.endsWith(":snapshot"))!;
+    const prefix = snapshot.slice(0, -"snapshot".length);
+    for (const key of await t.storage.list(prefix)) await t.storage.delete(key);
+    const start = Date.now();
+    await t.storage.set(`${prefix}lease`, "another-process", { expiresAtMs: start + 1_000 });
+    let claimedAt: number | undefined;
+    const snapshotReads: number[] = [];
+    t.hooks.get = async (key) => {
+      if (key !== snapshot || claimedAt !== undefined) return;
+      vi.setSystemTime(Date.now() + 900);
+      snapshotReads.push(Date.now() - start);
+    };
+    t.hooks.committed = (key, next) => {
+      if (key === `${prefix}lease` && next !== null && claimedAt === undefined) claimedAt = Date.now() - start;
+    };
+    t.fixture.reset();
+    const outcome = await readOnce(t, start + 5_000, t.isolate());
+    expect(outcome._tag).toBe("Success");
+    expect(snapshotReads).toEqual([900, 1_800, 2_700]);
+    expect(claimedAt).toBe(2_700);
+    expect(t.fixture.paths().filter((path) => path === "commits/main")).toHaveLength(1);
+  });
+
+  it("never lets a renewed GitHub snapshot record outlive its oldest row's 30-day expiry", async () => {
+    const t = await githubDeployment();
+    const writtenFirst = Date.now();
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    t.advance(6 * 86_400);
+    expect(await t.names()).toEqual(TEAM);
+    t.advance(4 * 86_400);
+    await t.fixture.commit(monorepo({ [`${SKILLS_PATH}/review/references/checklist.md`]: "# Checklist v2\n" }));
+    expect(await t.read().text("review", "references/checklist.md")).toBe("# Checklist v2\n");
+    expect(
+      t.writes.some((write) => write.key.includes(":file:") && write.key.endsWith(`:${writtenFirst + 10 * DAY_MS}`)),
+    ).toBe(true);
+
+    t.fixture.intercept((url) =>
+      url.pathname.includes("/git/blobs/") ? new Response("{}", { status: 503 }) : undefined,
+    );
+    const expiries: number[] = [];
+    t.hooks.committed = (key, next, expiresAtMs) => {
+      if (key.endsWith(":snapshot") && next !== null && expiresAtMs !== undefined) expiries.push(expiresAtMs);
+    };
+    for (const [day, expiresOnDay] of [
+      [16, 23],
+      [22, 29],
+      [28, 30],
+    ] as const) {
+      vi.setSystemTime(writtenFirst + day * DAY_MS);
+      expiries.length = 0;
+      expect(await t.names(), `day ${day}`).toEqual(TEAM);
+      expect(expiries, `day ${day}`).toEqual([writtenFirst + expiresOnDay * DAY_MS]);
+    }
+    expect(writtenFirst + 30 * DAY_MS).toBe(writtenFirst + 30 * 24 * 60 * 60 * 1000);
+  });
+
+  it("checks a fetched GitHub file that is not UTF-8 for the token as the base64 blob a reader is served", async () => {
+    const bytes = new Uint8Array([0xff, 0xfe, 0x00, ...new TextEncoder().encode("Qz7Rw2Vn9Lp4Hx8Mc6Jd3Kb")]);
+    expect(() => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)).toThrow();
+    const base64 = btoa(String.fromCharCode(...bytes));
+    const path = `${SKILLS_PATH}/review/assets/raw.bin`;
+
+    const accepted = await githubDeployment();
+    await accepted.fixture.commit(monorepo({ [path]: bytes }));
+    expect(await accepted.names()).toEqual(TEAM);
+    const rows = await accepted.stored();
+    expect(rows.values.filter((_, index) => rows.keys[index]!.includes(":file:"))).toContain(base64);
+    expect(
+      (await accepted.read().read("skill://connecta/skills/team/review/assets/raw.bin")).contents[0],
+    ).toMatchObject({ blob: base64 });
+    endGithubDeployment();
+
+    const t = await githubDeployment({ token: base64 });
+    await t.fixture.commit(monorepo({ [path]: bytes }));
+    await expect(t.read().list()).rejects.toMatchObject({ code: "unavailable" });
+    expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "credential_in_file" }]]);
+    expect((await t.stored()).values).not.toContain(base64);
+  });
+
+  it("checks a fetched GitHub file that is UTF-8 for the token as the text a reader is served", async () => {
+    const text = "Wq5Tn8Rz2Lm7Vx4Hc9Pd3Jb6Gf";
+    const t = await githubDeployment({ token: btoa(text) });
+    await t.fixture.commit(monorepo({ [`${SKILLS_PATH}/review/references/plain.md`]: text }));
+    expect(await t.names()).toEqual(TEAM);
+    expect(t.warnings).toEqual([]);
+    expect(await t.read().text("review", "references/plain.md")).toBe(text);
+  });
+
+  it("refuses a GitHub manifest whose reused SKILL.md frontmatter holds a rotated token before storing it", async () => {
+    const rotated = "Rq7mVx2Lp9Wd4Hs8Kc1Nb6Tf3Gj5Zy0E";
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: "app-installation/skills" });
+    const release = skillDocument("release", `Publishes with ${rotated}.`);
+    await t.fixture.commit(monorepo({ [`${SKILLS_PATH}/release/SKILL.md`]: release }));
+    expect(await t.names()).toEqual(TEAM);
+    const before = await t.stored();
+    const snapshotKey = before.keys.find((key) => key.endsWith(":snapshot"))!;
+    const manifests = before.keys.filter((key) => key.includes(":manifest:"));
+
+    current = rotated;
+    await t.fixture.commit(
+      monorepo({
+        [`${SKILLS_PATH}/release/SKILL.md`]: release,
+        [`${SKILLS_PATH}/review/references/checklist.md`]: "# Checklist v2\n",
+      }),
+    );
+    t.advance(301);
+    t.fixture.reset();
+    expect(await t.names()).toEqual(TEAM);
+    expect(t.fixture.exchanges.every((exchange) => exchange.headers.get("authorization") === `Bearer ${rotated}`)).toBe(
+      true,
+    );
+    expect(t.blobs()).toBe(1);
+    expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "credential_in_file" }]]);
+    const after = await t.stored();
+    expect(after.keys.filter((key) => key.includes(":manifest:"))).toEqual(manifests);
+    expect(await t.storage.get(snapshotKey)).toBe(before.values[before.keys.indexOf(snapshotKey)]);
+  });
 });
 
 it("falls back to the GitHub partition a request started with when its token function fails", async () => {
