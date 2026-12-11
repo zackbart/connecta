@@ -2952,6 +2952,50 @@ describe("sent-secret match spans and replacement", () => {
     const text = prefix.repeat(16_385);
     expect(identifier(`${prefix}${"x".repeat(4_211_000)}`).text(text)).toBe(text);
   }, 60_000);
+
+  it("reads an indented header line, a space before its colon, a line after a carriage return and each sensitive name before replacement", () => {
+    const secrets = credential("Zq7Lm5Np3Rt8");
+    expect(
+      [
+        "  x-Zq7Lm5Np3Rt8-token: tail-value\nnext",
+        "\tx-Zq7Lm5Np3Rt8-token: tail-value\nnext",
+        "x-Zq7Lm5Np3Rt8-token : tail-value\nnext",
+        "note\rx-Zq7Lm5Np3Rt8-token: tail-value\rnext",
+      ].map((text) => secrets.text(text)),
+    ).toEqual([
+      "  x-[redacted]-token: [redacted]\nnext",
+      "\tx-[redacted]-token: [redacted]\nnext",
+      "x-[redacted]-token : [redacted]\nnext",
+      "note\rx-[redacted]-token: [redacted]\rnext",
+    ]);
+    const names = [
+      "cookie",
+      "set-cookie",
+      "x-api-key",
+      "x-access-token",
+      "client-secret",
+      "authorization",
+      "x-signature",
+      "session-id",
+    ];
+    expect(names.map((name) => credential(`${name.at(-1)}:Zq7Lm5Np3`).text(`${name}:Zq7Lm5Np3 tail\nnext`))).toEqual(
+      names.map((name) => `${name.slice(0, -1)}[redacted]\nnext`),
+    );
+  });
+
+  it("keeps the line after a sensitive header's value when that value starts on the next line", () => {
+    expect(credential("Zq7Lm5Np3Rt8").text("x-api-key:\nx-token:\nordinary words\nbody Zq7Lm5Np3Rt8")).toBe(
+      "x-api-key:\n[redacted]\nordinary words\nbody [redacted]",
+    );
+  });
+
+  it("spends no work on a token check when no form is fragment-indexed", () => {
+    const secrets = new SentSecrets();
+    secrets.arguments({ v: "wxyz" }, { type: "object", properties: { v: { writeOnly: true } } });
+    const lane = (units: number) => ({ a: `[${".".repeat(units - 1)}`, b: '["public-words"]' });
+    expect(secrets.redact(lane(67_108_734))).toEqual({ a: "[redacted]", b: '["public-words"]' });
+    expect(secrets.redact(lane(67_108_735))).toEqual({ a: "[redacted]", b: '["[redacted]"]' });
+  }, 60_000);
 });
 
 describe("INV-5: the sent-secret string checker", () => {
@@ -5276,9 +5320,9 @@ describe("the sent-secret set's methods and exported functions", () => {
   });
 
   it("refuses any later pass over an accepted catalog that does not return every tool name in place", async () => {
-    const { assertToolNamesKept } = await load();
+    const { assertToolsKept } = await load();
     const tools = [{ name: "read" }, { name: "write" }];
-    expect(() => assertToolNamesKept(tools, [{ name: "read", extra: 1 }, { name: "write" }])).not.toThrow();
+    expect(() => assertToolsKept(tools, [{ name: "read", extra: 1 }, { name: "write" }])).not.toThrow();
     for (const redacted of [
       { 0: { name: "read" }, 1: { name: "write" }, length: 2 },
       [{ name: "read" }],
@@ -5287,7 +5331,7 @@ describe("the sent-secret set's methods and exported functions", () => {
       [{ name: "read" }, null],
       [{ name: "read" }, { name: "[redacted]" }],
     ])
-      expect(() => assertToolNamesKept(tools, redacted), JSON.stringify(redacted)).toThrow(ConnectorCallError);
+      expect(() => assertToolsKept(tools, redacted), JSON.stringify(redacted)).toThrow(ConnectorCallError);
   });
 
   it("registers what a transport sends before the request leaves, and sends it unchanged", async () => {
