@@ -2645,6 +2645,42 @@ describe("the sent-secret set's methods and exported functions", () => {
     }
   });
 
+  it("checks a connector's result again under payload rules, keys included, at the api() boundary and the invocation", async () => {
+    const { sentSecretsForRequest } = await load();
+    const key = `k ${SHORT}`;
+    const scope = {};
+    sentSecretsForRequest(scope).arguments({ p0: SHORT }, writeOnly(1));
+    const boundary = api("crm", {
+      tools: [
+        {
+          name: "read",
+          description: "Read",
+          annotations: { readOnlyHint: true },
+          handler: async () => ({ [key]: `v ${SHORT}` }),
+        },
+      ],
+    });
+    expect(await boundary.callTool("read", {}, context(scope))).toEqual({ "k [redacted]": "v [redacted]" });
+    const raw: Connector = {
+      id: "crm",
+      kind: "api",
+      listTools: async () => [
+        {
+          name: "read",
+          inputSchema: { type: "object", properties: { pin: { type: "string", writeOnly: true } } },
+          annotations: { readOnlyHint: true },
+        },
+      ],
+      callTool: async () => ({ [key]: `v ${SHORT}` }),
+    };
+    const registry = makeRegistry([raw]);
+    const invocation = new InvocationService(registry, new CatalogService(registry, BASE), activitySink().activity);
+    const processed = vi.fn((value: unknown) => value);
+    await invocation.invoke("crm.read", { pin: SHORT }, { source: "call_tool", processResult: processed });
+    expect(processed).toHaveBeenCalledOnce();
+    expect(processed.mock.calls[0]![0]).toEqual({ "k [redacted]": "v [redacted]" });
+  });
+
   it("gives an upstream request one set, which takes in a set passed for it", async () => {
     const { sentSecretsForRequest } = await load();
     const scope = {};
