@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveInvocationAuthEffect } from "../src/invocation-auth.js";
 import { runEdge } from "../src/runtime/run.js";
 import { openRequest } from "../src/runtime/call.js";
+import { oauthPartitionFor, oauthPartitionIdle } from "../src/oauth-partition.js";
 import { api } from "../src/connectors/api.js";
 import { guardedFetch } from "../src/connectors/guarded-fetch.js";
 import { configureGuardedTransport } from "../src/guarded-transport.js";
@@ -2940,6 +2941,100 @@ describe("api() oauth ownership", () => {
     const values = await Promise.all((await storage.list!("")).map((k) => storage.get(k)));
     expect(values.join("\n")).not.toContain("access-alice");
     expect(await connector.callTool("whoami", {}, alice())).toMatchObject({ body: { owner: "alice" } });
+  });
+
+  function gatedStorage() {
+    const storage = memoryStorage();
+    let gate: { entered: ReturnType<typeof deferred<void>>; release: ReturnType<typeof deferred<void>> } | undefined;
+    const gated = new Proxy(storage, {
+      get(target, name, receiver) {
+        const value = Reflect.get(target, name, receiver) as unknown;
+        if (typeof value !== "function") return value;
+        return async (...args: unknown[]) => {
+          const held = gate;
+          if (held) {
+            gate = undefined;
+            held.entered.resolve();
+            await held.release.promise;
+          }
+          return (value as (...args: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    const arm = () => {
+      gate = { entered: deferred<void>(), release: deferred<void>() };
+      return gate;
+    };
+    return { storage: gated, arm };
+  }
+
+  type Hook = (
+    connector: Connector,
+    ctx: ConnectorContext,
+    pending: { state: string; code: string },
+  ) => Promise<unknown>;
+  const HOOKS: Array<[string, boolean, Hook]> = [
+    ["status", false, (connector, ctx) => connector.status!(ctx)],
+    ["startAuth", false, (connector, ctx) => connector.startAuth!(ctx, { force: true })],
+    ["disconnectAuth", false, (connector, ctx) => connector.disconnectAuth!(ctx)],
+    ["prepareCall", false, (connector, ctx) => connector.callTool("whoami", {}, ctx)],
+    ["verifyState", false, (connector, ctx, { state }) => connector.verifyState!(state, ctx)],
+    [
+      "finishAuth",
+      true,
+      (connector, ctx, { state, code }) => connector.finishAuth!(code, ctx, new URLSearchParams({ code, state })),
+    ],
+    ["consumeAuthError", true, (connector, ctx) => connector.consumeAuthError!(ctx)],
+  ];
+
+  it.each(HOOKS)("keeps its owner partition in use until %s settles", async (_hook, verified, hook) => {
+    const provider = fakeProvider();
+    install(provider);
+    const { storage, arm } = gatedStorage();
+    const connector = ccb();
+    const registry = makeRegistry([connector], { storage });
+    const ctx = () => registry.contextFor("ccb", BASE);
+    await authorize(connector, ctx, provider);
+    const started = new URL((await connector.startAuth!(ctx(), { force: true })).authorizationUrl!);
+    const pending = { state: started.searchParams.get("state")!, code: provider.consent(started.href) };
+    const hookCtx = ctx();
+    if (verified) expect(await connector.verifyState!(pending.state, hookCtx)).toBe(true);
+    const partition = oauthPartitionFor(hookCtx)!;
+    expect(partition).toBeDefined();
+    expect(oauthPartitionIdle(partition)).toBe(true);
+    const gate = arm();
+    const settled = hook(connector, hookCtx, pending).then(
+      () => "settled",
+      () => "settled",
+    );
+    await gate.entered.promise;
+    expect(oauthPartitionIdle(partition)).toBe(false);
+    gate.release.resolve();
+    expect(await settled).toBe("settled");
+    expect(oauthPartitionIdle(partition)).toBe(true);
+  });
+
+  it("keeps a personal registry whose OAuth hook is pending when the registry cap evicts", async () => {
+    const provider = fakeProvider();
+    install(provider);
+    const { storage, arm } = gatedStorage();
+    const connector = ccb({ authScope: "personal" });
+    const registry = makeRegistry([connector], { storage });
+    const pending = registry.personalRegistry("0");
+    const ctx = pending.contextFor("ccb", BASE);
+    const next = registry.personalRegistry("1");
+    for (let principal = 2; principal < 1_024; principal++) registry.personalRegistry(String(principal));
+    const gate = arm();
+    const status = connector.status!(ctx);
+    await gate.entered.promise;
+    registry.personalRegistry("overflow");
+    expect(registry.personalRegistry("0")).toBe(pending);
+    expect(registry.personalRegistry("1")).not.toBe(next);
+    gate.release.resolve();
+    expect(await status).toEqual({
+      state: "auth_required",
+      message: "Authorization required — open the URL to connect.",
+    });
   });
 });
 
