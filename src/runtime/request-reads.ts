@@ -133,7 +133,7 @@ export class RequestReads {
     const address = this.closed || !this.ref ? undefined : physicalStorageAddress(storage, prefix);
     const entries = address && this.stores.get(address.store);
     if (!entries) return;
-    for (const key of entries.values.keys()) if (key.startsWith(address.key)) this.changed(address.store, key);
+    for (const key of entries.started.keys()) if (key.startsWith(address.key)) this.changed(address.store, key);
   }
 
   /** A memoized answer, or how to record the value a storage read returns. */
