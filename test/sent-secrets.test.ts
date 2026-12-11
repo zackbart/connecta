@@ -2375,67 +2375,88 @@ describe("the sent-secret set and what registers in it", () => {
       return found;
     };
 
-    it("keeps the set off a call's context, its failure, every log level, its activity and its storage", async () => {
-      const storage = memoryStorage();
-      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
-      await vault.set("vaulted", VAULTED, "test-user");
-      const writes: string[] = [];
-      const set = storage.set.bind(storage);
-      vi.spyOn(storage, "set").mockImplementation(async (key, value, options) => {
-        writes.push(key, value);
-        return set(key, value, options);
+    const SCHEMA = { type: "object" as const, properties: { pin: { type: "string" as const, writeOnly: true } } };
+    const refusal = () =>
+      new ConnectorCallError("invalid_args", `Refused ${VAULTED} beside ${PIN}`, {
+        cause: new Error(`upstream ${VAULTED}`),
       });
-      const logs = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-      const contexts: ConnectorContext[] = [];
-      const connector: Connector = {
+    const connectors = (contexts: ConnectorContext[]): Connector[] => [
+      {
         id: "vaulted",
         kind: "api",
         credential: { label: "Key" },
         listTools: async () => [
-          {
-            name: "read",
-            description: "Read",
-            annotations: { readOnlyHint: true },
-            inputSchema: { type: "object", properties: { pin: { type: "string", writeOnly: true } } },
-          },
+          { name: "read", description: "Read", annotations: { readOnlyHint: true }, inputSchema: SCHEMA },
         ],
         callTool: async (_name, _args, ctx) => {
           contexts.push(ctx);
           await ctx.credential!.get();
-          throw new ConnectorCallError("invalid_args", `Refused ${VAULTED} beside ${PIN}`, {
-            cause: new Error(`upstream ${VAULTED}`),
-          });
+          throw refusal();
         },
-      };
-      const registry = makeRegistry([connector], { storage, credentialVault: vault, logger: logs });
-      const activity = activitySink();
-      const invocation = new InvocationService(registry, new CatalogService(registry, BASE), activity.activity);
-      const outcome = await invocation.invoke("vaulted.read", { pin: PIN }, { source: "call_tool" });
-      const providers = await buildSandboxProviders(registry, BASE, logs);
-      const host = providers.find((provider) => provider.name === "connecta")!;
-      const failure = await host.fns.call!("vaulted.read", { pin: PIN }).then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      expect(outcome).toMatchObject({ ok: false });
-      expect(failure).toBeInstanceOf(Error);
-      expect(contexts).toHaveLength(2);
-      for (const context of contexts) expect(sentSecretsFor(context).text(`<${VAULTED}>`)).toBe("<[redacted]>");
+      },
+      api("vaulted", {
+        credential: { label: "Key" },
+        tools: [
+          {
+            name: "read",
+            description: "Read",
+            annotations: { readOnlyHint: true },
+            inputSchema: SCHEMA,
+            handler: async (_args, ctx) => {
+              contexts.push(ctx);
+              await ctx.credential!.get();
+              throw refusal();
+            },
+          },
+        ],
+      }),
+    ];
 
-      const logged = Object.values(logs).flatMap((log) => log.mock.calls.flat());
-      const records = [outcome, failure, logged, activity.events, ...contexts.map(ownEntries)];
-      const sets = [...reachable(records)].filter((item) => item instanceof SentSecrets);
-      expect(sets).toEqual([]);
-      const errors = [...reachable([outcome, failure, logged])].filter((item) => item instanceof Error) as Error[];
-      expect(errors.length).toBeGreaterThan(0);
-      const read = [
-        ...texts(records),
-        ...writes,
-        ...errors.flatMap((error) => [error.message, error.stack ?? "", String(error.cause ?? "")]),
-      ].join("\n");
-      for (const secret of [VAULTED, PIN])
-        for (const view of views(secret)) expect(read.includes(view), `${secret} as ${view}`).toBe(false);
-    });
+    it.each([["a connector"], ["an api() connector"]])(
+      "keeps the set off %s's context, its failure, every log level, its activity and its storage",
+      async (name) => {
+        const storage = memoryStorage();
+        const vault = new CredentialVault(storage, TEST_VAULT_KEY);
+        await vault.set("vaulted", VAULTED, "test-user");
+        const writes: string[] = [];
+        const set = storage.set.bind(storage);
+        vi.spyOn(storage, "set").mockImplementation(async (key, value, options) => {
+          writes.push(key, value);
+          return set(key, value, options);
+        });
+        const logs = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+        const contexts: ConnectorContext[] = [];
+        const connector = connectors(contexts)[name === "a connector" ? 0 : 1]!;
+        const registry = makeRegistry([connector], { storage, credentialVault: vault, logger: logs });
+        const activity = activitySink();
+        const invocation = new InvocationService(registry, new CatalogService(registry, BASE), activity.activity);
+        const outcome = await invocation.invoke("vaulted.read", { pin: PIN }, { source: "call_tool" });
+        const providers = await buildSandboxProviders(registry, BASE, logs);
+        const host = providers.find((provider) => provider.name === "connecta")!;
+        const failure = await host.fns.call!("vaulted.read", { pin: PIN }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(outcome).toMatchObject({ ok: false });
+        expect(failure).toBeInstanceOf(Error);
+        expect(contexts).toHaveLength(2);
+        for (const context of contexts) expect(sentSecretsFor(context).text(`<${VAULTED}>`)).toBe("<[redacted]>");
+
+        const logged = Object.values(logs).flatMap((log) => log.mock.calls.flat());
+        const records = [outcome, failure, logged, activity.events, ...contexts.map(ownEntries)];
+        const sets = [...reachable(records)].filter((item) => item instanceof SentSecrets);
+        expect(sets).toEqual([]);
+        const errors = [...reachable([outcome, failure, logged])].filter((item) => item instanceof Error) as Error[];
+        expect(errors.length).toBeGreaterThan(0);
+        const read = [
+          ...texts(records),
+          ...writes,
+          ...errors.flatMap((error) => [error.message, error.stack ?? "", String(error.cause ?? "")]),
+        ].join("\n");
+        for (const secret of [VAULTED, PIN])
+          for (const view of views(secret)) expect(read.includes(view), `${secret} as ${view}`).toBe(false);
+      },
+    );
 
     it("reaches no Node-only global or module from its source", async () => {
       const ts = (await import("typescript")).default;
@@ -2694,7 +2715,10 @@ describe("the sent-secret set and what registers in it", () => {
       submittedFirst.header(`Bearer ${CRED}`);
       for (const secrets of [headerFirst, submittedFirst]) {
         expect(secrets.redact(framedRun)).toBe("<[redacted]>");
+        expect(secrets.filterCredentials({ note: framedRun }).changed).toBe(true);
+        submit(secrets, { other: "other-value-Ns5Ve8" });
         expect(secrets.redactCredentials({ note: framedRun })).toEqual({ note: "<[redacted]>" });
+        expect(secrets.redactCredentials({ note: "other-value-Ns5Ve8" })).toEqual({ note: "other-value-Ns5Ve8" });
       }
     });
 
@@ -2850,7 +2874,7 @@ describe("the sent-secret set and what registers in it", () => {
       );
       expect(secrets.redact(["pin-value-Hc4Nx7", "label-value-Qs8Wm3"])).toEqual(["[redacted]", "label-value-Qs8Wm3"]);
       const none = credential();
-      none.arguments({ pin: "pin-value-Hc4Nx7" }, undefined);
+      expect(() => none.arguments({ pin: "pin-value-Hc4Nx7" }, undefined)).not.toThrow();
       expect(none.redact("pin-value-Hc4Nx7")).toBe("pin-value-Hc4Nx7");
     });
   });
@@ -2904,6 +2928,10 @@ describe("the sent-secret set and what registers in it", () => {
       expect([secrets.contains(host), secrets.contains(host, true)]).toEqual([false, true]);
       expect(secrets.contains("KX7MQ2VR.example.com", true)).toBe(true);
       expect(secrets.contains("x.kx7mq2vr%2f9pl4wz8n.example.com", true)).toBe(true);
+      expect([secrets.contains("x.r%2f9pl4.example.com"), secrets.contains("x.r%2f9pl4.example.com", true)]).toEqual([
+        false,
+        true,
+      ]);
       expect(secrets.contains("client-identifier-0001", true)).toBe(true);
       expect(secrets.contains("client-identifier.example.com", true)).toBe(false);
       expect(secrets.contains("kx7mq2v.example.com", true)).toBe(false);
