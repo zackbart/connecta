@@ -1757,15 +1757,19 @@ describe("native tool surface", () => {
       required: ["id"],
       additionalProperties: false,
     };
+    const refused: JsonSchema[] = [
+      { type: "string" },
+      { type: "array", items: { type: "string" } },
+      { $ref: "#/missing" },
+      { $ref: "#/$defs/Text", $defs: { Text: { type: "string" } } },
+    ];
     for (const schema of [
       object,
       { properties: object.properties, required: object.required },
       { $ref: "#/$defs/Args", $defs: { Args: object } },
       { allOf: [object, { minProperties: 1 }] },
       { anyOf: [object, { type: "object", properties: { count: { type: "number" } } }] },
-      { type: "string" },
-      { type: "array", items: { type: "string" } },
-      { $ref: "#/missing" },
+      ...refused,
     ]) {
       const storage = memoryStorage();
       const sent: string[] = [];
@@ -1804,7 +1808,7 @@ describe("native tool surface", () => {
         const listing = await rpc(app, token, "native", "tools/list", {});
         const names = listing.result.tools.map((tool: { name: string }) => tool.name);
         expect(names).toContain("notes__get");
-        if (schema.type === "string" || schema.type === "array" || schema.$ref === "#/missing") {
+        if (refused.includes(schema)) {
           expect(names).not.toContain("crm__get");
           expect(names).not.toContain("crm__other");
           expect(warnings).toContainEqual([

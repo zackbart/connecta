@@ -686,6 +686,8 @@ describe("Node listen adapter", () => {
       [{ proto: "http" }, "http://connecta.example/mcp"],
       [{ proto: "HTTPS" }, "https://connecta.example/mcp"],
       [{ proto: "https", path: "/mcp/pool?x=1&y=/a?b" }, "https://connecta.example/mcp/pool?x=1&y=/a?b"],
+      [{ path: "//other.example/mcp" }, "http://connecta.example//other.example/mcp"],
+      [{ path: "/\\other.example/mcp" }, "http://connecta.example//other.example/mcp"],
     ])("forwards %j with the URL it names", async (options, url) => {
       await withServer(async (port, seen) => {
         expect((await send(port, options)).status).toBe(200);
