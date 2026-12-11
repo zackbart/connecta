@@ -12,7 +12,15 @@ import { endpointInstructions, nativeInstructions } from "../src/skills.js";
 import type { JsonSchema } from "../src/types.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { renderRoutesAsPrograms, routeDescription } from "../src/agent-routes.js";
+import {
+  declaresRouteDescriptions,
+  META_ROUTES,
+  renderRoutesAsPrograms,
+  routeDescription,
+  routeNames,
+  routePhrases,
+  routeToolInPlace,
+} from "../src/agent-routes.js";
 import { createConnecta, customExecutor } from "../src/index.js";
 import type { Connector } from "../src/types.js";
 import { createTestConnecta, silentLogger } from "./helpers.js";
@@ -2159,6 +2167,113 @@ describe("route names per surface", () => {
       `${docsText}call this tool directly and page with read_result.`,
       "Whole-result byte budget. Raise only when calling this tool directly.",
     ]);
+    await connecta.close();
+  });
+
+  it("keeps the eval code arm's recorded phrases word for word", () => {
+    const code = routePhrases(routeNames("code"));
+    expect({
+      ...code,
+      authorizeAndOpen: code.authorizeAndOpen("crm"),
+      authorizeAndFollow: code.authorizeAndFollow("crm"),
+      authorizeFor: code.authorizeFor("recovery options"),
+      authorizeCall: [code.authorizeCall("crm"), code.authorizeCall()],
+    }).toEqual({
+      program: "execute_code",
+      directOnly: "for a direct connecta.call inside execute_code only",
+      forDirect: "for a direct connecta.call inside execute_code",
+      onlyDirectRead: "only for a direct connecta.call inside execute_code read",
+      callDirectlyAndPage: "call directly (connecta.call inside execute_code, connecta.result to page)",
+      writeNeedsApproval: "Invoke it through connecta.call inside execute_code so the MCP host can request approval.",
+      authorizeAndOpen: 'call authorize_connector({ connector: "crm" }) and open the returned URL',
+      authorizeAndFollow: 'call authorize_connector({ connector: "crm" }) and follow the operator handoff it returns',
+      authorizeFor: "Call authorize_connector for recovery options",
+      authorizeCall: ['Call authorize_connector({ connector: "crm" }).', "Call authorize_connector."],
+      authorizeAgain: "call authorize_connector again",
+    });
+  });
+
+  it("words a names table Connecta did not build, or no table, as the meta surface", () => {
+    const meta = routePhrases(META_ROUTES);
+    expect(routePhrases(routeNames("native"))).not.toBe(meta);
+    expect(routePhrases(routeNames("native")).program).toBeUndefined();
+    expect(routePhrases({ ...routeNames("native") })).toBe(meta);
+    expect(routePhrases({ routes: { ...routeNames("code") } })).toBe(meta);
+    expect(routePhrases({ routes: routeNames("code") })).toBe(routePhrases(routeNames("code")));
+    expect(routePhrases({})).toBe(meta);
+    expect(routePhrases(undefined)).toBe(meta);
+  });
+
+  it("rewrites each tool's own declared descriptions, finding them again when a tool of that name moves them", () => {
+    const first = routeDescription((phrases) => `First note, ${phrases.forDirect}.`);
+    const second = routeDescription((phrases) => `Second note, ${phrases.forDirect}.`);
+    expect([first, second]).toEqual(["First note, for a direct call_tool.", "Second note, for a direct call_tool."]);
+    const tool = (name: string, properties: Record<string, { description: string }>) => ({
+      name,
+      inputSchema: { type: "object", properties },
+    });
+    const native = routeNames("native");
+    const words = (note: string) => `${note} note, when calling this tool directly.`;
+    const connector = {};
+    declaresRouteDescriptions(connector);
+    const a = tool("a", { x: { description: first } });
+    routeToolInPlace(connector, a, native);
+    expect(a.inputSchema.properties).toEqual({ x: { description: words("First") } });
+    const b = tool("b", { x: { description: first }, y: { description: second } });
+    routeToolInPlace(connector, b, native);
+    expect(b.inputSchema.properties).toEqual({
+      x: { description: words("First") },
+      y: { description: words("Second") },
+    });
+    const moved = tool("a", { z: { description: second } });
+    routeToolInPlace(connector, moved, native);
+    expect(moved.inputSchema.properties).toEqual({ z: { description: words("Second") } });
+    for (const [owner, routes] of [
+      [connector, META_ROUTES],
+      [{}, native],
+      [undefined, native],
+    ] as const) {
+      const given = tool("a", { x: { description: first } });
+      routeToolInPlace(owner, given, routes);
+      expect(given.inputSchema.properties).toEqual({ x: { description: first } });
+    }
+  });
+
+  it("serves a downstream catalog and result to a native pool exactly as the downstream wrote them", async () => {
+    const storage = memoryStorage();
+    const note = "Raise it only for a direct call_tool read.";
+    const said = 'Then call authorize_connector({ connector: "service" }) and open the returned URL, or call_tool.';
+    const downstream: Connector = {
+      id: "service",
+      kind: "api",
+      listTools: async () => [
+        {
+          name: "read",
+          description: said,
+          inputSchema: { type: "object", properties: { maxBytes: { type: "integer", description: note } } },
+          annotations: { readOnlyHint: true },
+        },
+      ],
+      callTool: async () => ({ said }),
+    };
+    const connecta = createTestConnecta({
+      connectors: [downstream],
+      agents: ["assistant"],
+      pools: { native: { tools: ["service"], members: ["agent:assistant"], surface: "native", executeCode: false } },
+      publicUrl: BASE,
+      logger: silentLogger,
+      storage,
+      accessTokens: accessTokens(storage),
+    });
+    const token = await issueAgentToken(storage, "assistant");
+    const listed = (await rpc(connecta, token, "native", "tools/list", {})).result.tools as Array<{
+      name: string;
+      inputSchema: { properties: { maxBytes: { description: string } } };
+    }>;
+    const read = listed.find((tool) => tool.name === "service__read")!;
+    expect(read.inputSchema.properties.maxBytes.description).toBe(note);
+    const called = await rpc(connecta, token, "native", "tools/call", { name: "service__read", arguments: {} });
+    expect(JSON.parse(called.result.content[0].text)).toEqual({ said });
     await connecta.close();
   });
 

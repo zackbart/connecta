@@ -7,6 +7,7 @@ import {
   type ProviderContext,
   type ProviderOptions,
 } from "../src/index.js";
+import { tagCallerIdentity, usesCallerIdentity } from "../src/connector-caller.js";
 import { CALL_ADMISSION } from "../src/provider.js";
 import type { Connector } from "../src/types.js";
 
@@ -213,6 +214,18 @@ describe("defineProvider()", () => {
       expect(() => factory("crm", options as never)).toThrow(message);
     }
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it("keeps a connector's caller identity when construction inherits from it rather than restamping it", () => {
+    const frozen = Object.freeze(tagCallerIdentity(stub("crm")));
+    const built = sample(vi.fn(() => frozen)).factory("crm", { purpose: "Sales" });
+    expect(built).not.toBe(frozen);
+    expect(Object.getPrototypeOf(built)).toBe(frozen);
+    expect(usesCallerIdentity(built)).toBe(true);
+    const untagged = Object.freeze(stub("crm"));
+    const plain = sample(vi.fn(() => untagged)).factory("crm", { purpose: "Sales" });
+    expect(Object.getPrototypeOf(plain)).toBe(untagged);
+    expect(usesCallerIdentity(plain)).toBe(false);
   });
 
   it("refuses a create that returns a connector under another id", () => {

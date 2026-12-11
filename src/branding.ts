@@ -41,12 +41,6 @@ interface ResolvedBranding {
 const DEFAULT_FAVICON_HREF = "/favicon.svg";
 const DEFAULT_PRODUCT_NAME = "Connecta";
 
-/**
- * Branding arrives from operator config, which is untyped at a JS call site, so
- * every field is treated as `unknown`: a non-string is read as unset rather than
- * throwing on `.trim()`. Rendering must degrade to defaults for a malformed
- * value, never fail — `createConnecta` calls this during construction.
- */
 function trimmedString(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim() || undefined : undefined;
 }
@@ -54,9 +48,6 @@ function trimmedString(value: unknown): string | undefined {
 export function resolveBranding(branding?: ConnectaBranding): ResolvedBranding {
   const productName = trimmedString(branding?.productName) ?? DEFAULT_PRODUCT_NAME;
   const ownerName = trimmedString(branding?.ownerName);
-  // Operator branding URLs become masthead/callback hrefs, so a non-http(s)
-  // scheme (javascript:, data:) is dropped the same as an unset URL — the
-  // callers already render a <span> instead of an <a> when it is absent.
   const productUrl = trimmedString(branding?.productUrl);
   const ownerUrl = trimmedString(branding?.ownerUrl);
   const faviconHref = trimmedString(branding?.favicon?.href);
@@ -75,29 +66,12 @@ export function resolveBranding(branding?: ConnectaBranding): ResolvedBranding {
   };
 }
 
-/**
- * Hex colors only: `#rgb`, `#rrggbb`, `#rrggbbaa`. A hex value cannot carry a
- * `url()`, a `var()`, or a closing brace into the `:root` block it is written
- * into, which is the whole reason the gate is this narrow.
- */
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
-/** A single non-negative CSS length, or a bare number the caller reads as px. */
 const CSS_LENGTH = /^(?:0|[0-9]{1,3}(?:\.[0-9]{1,3})?)(px|rem|em)?$/;
 
-/**
- * One family name: bare, or wrapped in matching quotes. Names are letters,
- * digits and combining marks in any script (`Söhne`, `思源黑体`), plus the
- * ASCII space, `.`, `_` and `-`. The character class therefore excludes
- * everything CSS needs to end a declaration or open a function (`;`, `{`, `}`,
- * `(`, `)`, backslash, `<`, `>`, `@`, `*`, `/`, `:`), every other space,
- * control or format character (a newline, a zero-width joiner), and matched
- * quotes mean the value cannot leave an open string that swallows the CSS
- * after it.
- */
 const FONT_NAME = /^(?:"[\p{L}\p{M}\p{N} ._-]+"|'[\p{L}\p{M}\p{N} ._-]+'|\p{L}[\p{L}\p{M}\p{N} ._-]*)$/u;
 
-/** A font-family list: comma-separated names and nothing else. */
 function isFontStack(value: string): boolean {
   if (value.length > 200) return false;
   const names = value.split(",");
@@ -106,12 +80,6 @@ function isFontStack(value: string): boolean {
 
 const COLOR_SCHEMES = ["system", "light", "dark"] as const;
 
-/**
- * Read a theme the way branding URLs are read: gate every field, drop what
- * fails, never throw. This runs during `createConnecta`, so a malformed value
- * has to fall back to the stylesheet default instead of refusing to serve the
- * page. `droppedThemeTokens` names the drops for the startup warning.
- */
 function resolveTheme(theme?: ConnectaTheme): ResolvedTheme {
   const accent = trimmedString(theme?.accent);
   const fontFamily = trimmedString(theme?.fontFamily);
@@ -129,11 +97,6 @@ function resolveTheme(theme?: ConnectaTheme): ResolvedTheme {
   };
 }
 
-/**
- * `radius` accepts a number as well as a string, since a config file is more
- * likely to say `10` than `"10px"`. A bare number means pixels; a string must
- * carry its own unit or be zero.
- */
 function radiusLength(radius: unknown): string | undefined {
   if (typeof radius === "number") {
     return Number.isFinite(radius) && radius >= 0 && radius <= 999 ? `${radius}px` : undefined;
@@ -162,8 +125,6 @@ export function droppedThemeTokens(theme?: ConnectaTheme): string[] {
   if (isSetValue(theme.monoFamily) && !resolved.monoFamily) {
     dropped.push("monoFamily");
   }
-  // Compared against the trimmed value the resolver reads, so `" dark "` is
-  // not reported as dropped when it was applied.
   if (isSetValue(theme.colorScheme) && trimmedString(theme.colorScheme) !== resolved.colorScheme) {
     dropped.push("colorScheme");
   }
@@ -172,7 +133,6 @@ export function droppedThemeTokens(theme?: ConnectaTheme): string[] {
 
 function rgbOf(hex: string): [number, number, number] {
   const digits = hex.slice(1);
-  // `#rgb` and `#rgba` double each digit; alpha never affects contrast here.
   const short = digits.length <= 4;
   const pairs = [0, 1, 2].map((i) => (short ? digits[i]!.repeat(2) : digits.slice(i * 2, i * 2 + 2)));
   return pairs.map((pair) => parseInt(pair, 16)) as [number, number, number];
@@ -193,15 +153,8 @@ function contrast(a: [number, number, number], b: [number, number, number]): num
 
 const hexOf = (rgb: number[]) => `#${rgb.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("")}`;
 
-/** The dark palette's lightest surface that carries accent text (`--hover`). */
 const DARK_TEXT_GROUND: [number, number, number] = [0x24, 0x22, 0x1e];
 
-/**
- * A configured accent's two derived colors. Text on its fill is white or
- * near-black, whichever reads better; accent text on dark surfaces mixes the
- * accent with white until it reaches 4.5:1, starting from the built-in
- * accent's 80% so a light accent keeps its color.
- */
 function accentTokens(accent: string): { onAccent: string; darkText: string } {
   const rgb = rgbOf(accent);
   const ink: [number, number, number] = [0x0f, 0x0e, 0x1f];
@@ -215,12 +168,6 @@ function accentTokens(accent: string): { onAccent: string; darkText: string } {
   return { onAccent, darkText };
 }
 
-/**
- * The resolved theme as a `:root` block, or "" when a deployment configured
- * nothing. It is emitted after the stylesheet so it overrides the defaults.
- * There is no escaping here: every value has already passed a gate above, and
- * anything that would need escaping is dropped rather than rewritten.
- */
 function themeCss(theme: ResolvedTheme): string {
   const derived = theme.accent ? accentTokens(theme.accent) : undefined;
   const declarations = [
@@ -233,11 +180,6 @@ function themeCss(theme: ResolvedTheme): string {
   return declarations.length ? `:root{${declarations.join(";")}}` : "";
 }
 
-/**
- * The resolved scheme as the root element's attribute. The dark palette keys
- * off `html[data-scheme]`, so "system" leaves it off and the media query
- * decides.
- */
 function schemeAttribute(theme: ResolvedTheme): string {
   return theme.colorScheme === "system" ? "" : ` data-scheme="${theme.colorScheme}"`;
 }
@@ -247,14 +189,8 @@ export function escapeHtml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-/**
- * The top bar's `--bg` in each palette, for the browser chrome a
- * `theme-color` paints. A configured `themeColor` wins; without one a dark
- * page should not sit under a white status bar.
- */
 const SURFACE = { light: "#f6f4ef", dark: "#12110f" } as const;
 
-/** The operator's own `themeColor`, read the one way both callers read it. */
 function configuredThemeColor(branding: ConnectaBranding | undefined): string | undefined {
   return trimmedString(branding?.themeColor);
 }
@@ -319,9 +255,6 @@ export interface PageLayout {
  */
 export function renderPage(branding: ConnectaBranding | undefined, layout: PageLayout): string {
   const brand = resolveBranding(branding);
-  // Top-left corner. With an owner set it reads "<owner> <product>"; without
-  // one the product label stands alone. Either half links out when the
-  // matching URL is configured.
   const label = (className: string, text: string, href?: string) =>
     href
       ? `<a class="${className} navlink" href="${escapeHtml(href)}">${escapeHtml(text)}</a>`
@@ -332,8 +265,6 @@ export function renderPage(branding: ConnectaBranding | undefined, layout: PageL
   const product = brand.ownerName ? label("product", brand.productName, brand.productUrl) : "";
   const customIcon = brand.faviconHref !== DEFAULT_FAVICON_HREF;
   const mark = brandMarkHtml(brandMark(branding, layout.uiMounted));
-  // `isSafeIconHref` already limited a relative href to one leading slash, so
-  // resolving it can only land on `iconOrigin` itself.
   const iconHref = (href: string) =>
     layout.iconOrigin && href.startsWith("/") ? new URL(href, layout.iconOrigin).toString() : href;
   const icons = [
@@ -345,9 +276,6 @@ export function renderPage(branding: ConnectaBranding | undefined, layout: PageL
   const skip = layout.skipTo
     ? `<a class="skip-link" href="#${escapeHtml(layout.skipTo.id)}">${escapeHtml(layout.skipTo.label)}</a>\n`
     : "";
-  // The operator bundle declares its own fonts. Other pages link the same
-  // files only where the UI module serves them, root-relative so the page's
-  // own origin serves them; elsewhere the stacks fall back to system fonts.
   const fonts = layout.uiMounted
     ? PAGE_FONTS.map(
         (font) =>
@@ -418,11 +346,6 @@ export const STATUS_ICONS = {
     '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="9" r="4.5"/><path d="M12.4 12.4L16 16"/></svg>',
 } as const;
 
-/**
- * A request a person's browser made for a page, as opposed to a client asking
- * for data: navigations send `text/html` in `Accept`, `fetch()` and MCP
- * clients do not.
- */
 function wantsHtml(request: Request): boolean {
   return /\btext\/html\b/i.test(request.headers.get("Accept") ?? "");
 }
@@ -465,8 +388,6 @@ export function notFoundResponse(
     renderPage(opts.ui?.branding, {
       title: `Page not found · ${brand.pageTitle}`,
       uiMounted,
-      // Same bytes on either host: the icons, like the home link, come from
-      // the public origin.
       iconOrigin: opts.publicUrl,
       body,
     }),
@@ -477,14 +398,6 @@ export function notFoundResponse(
   );
 }
 
-/**
- * Whether the operator meant to supply a value here — the question every
- * dropped-value warning asks before naming a field, and one definition so the
- * branding and `uiAuth` warnings cannot answer it differently. A non-string
- * counts as set: the intent was there and is exactly what the warning reports
- * on. A blank or whitespace-only string does not; that is indistinguishable
- * from leaving the field alone, and both take the default silently.
- */
 function isSetValue(value: unknown): boolean {
   return typeof value === "string" ? trimmedString(value) !== undefined : value !== undefined && value !== null;
 }
@@ -506,11 +419,6 @@ export function droppedBrandingUrls(branding?: ConnectaBranding): string[] {
   ];
 }
 
-/**
- * True only for absolute `http:`/`https:` URLs. Downstream connectors control
- * their `authorizationUrl`, so a hostile/misconfigured one could hand back a
- * `javascript:` (or other) scheme; gate it before it can become an href.
- */
 function safeUrl(url: unknown, schemes: string[]): boolean {
   if (typeof url !== "string") return false;
   try {
@@ -524,16 +432,8 @@ export function isSafeHttpUrl(url: unknown): boolean {
   return safeUrl(url, ["http:", "https:"]);
 }
 
-/**
- * Only the second check's base; any origin works because the check is whether
- * the href stays on whatever origin it is resolved against. It is deliberately
- * never the sole gate: a value whose own authority equals this host (say
- * `//connecta.invalid/x`) would resolve to this exact origin and pass, so the
- * structural check below runs first and is what actually rejects `//host`.
- */
 const SAME_ORIGIN_PROBE = "https://connecta.invalid";
 
-/** Removed anywhere in a URL by the parser, so a gate must ignore them too. */
 const URL_STRIPPED_CHARS = /[\t\n\r]/g;
 
 /**
