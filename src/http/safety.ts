@@ -1,16 +1,3 @@
-// Provider kit. Unreachable from src/index.ts.
-//
-// The one value-safety boundary of a kit connection. `connect` requires it,
-// and `Send` hands a provider nothing it has not passed: a named tool, a
-// hatch, a paging strategy, and a projection all read an answer only after
-// the vendor's reviewed redaction and the deployment's sensitive-field
-// choice ran on it. Nothing upstream of it reaches a cursor or a result.
-//
-// The same boundary answers, per operation and before any detail is
-// extracted, whether a failure may quote the vendor's text. A stored secret
-// a request never sent can still sit in a vendor's error prose, so
-// sent-secret redaction cannot stand in for it.
-
 import { Effect } from "effect";
 import { ConnectorCallError } from "../errors.js";
 import type { OperationIndex } from "../providers/_shared/rest/operation-index.js";

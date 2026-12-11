@@ -1,36 +1,3 @@
-// Internal HTTP failure contract. Unreachable from src/index.ts.
-//
-// Every way a kit request can fail, as a tagged error, and the one mapping
-// from those to the wire `ConnectorCallError`. A provider supplies meaning
-// only where meaning differs by vendor: what 401, 403, and 404 say (required,
-// because the same 403 is an ungranted capability at one vendor and a token
-// scope at another), which machine-readable facts its error bodies and
-// headers carry, rules that cut across statuses, and its wording.
-//
-// Classification and wording are two steps. A vendor's `facts` reads a copy
-// of the error body that keeps only tokens, finite numbers, and booleans.
-// Declared public fact values and parsed numeric sources are captured before sent-secret redaction;
-// wording reads a separate extraction from the redacted body. The vendor's
-// rules read those facts and the reviewed `headers` allowlist, nothing
-// else, and return a `Verdict`: a code and retry advice. Only after that does
-// the kit build the vendor's detail line, and the verdict's `words` render
-// the message from it. A rule's input has no prose to read, and when a rule
-// runs, this failure's prose does not exist yet.
-//
-// This file decides no write's outcome. The core does (src/write-outcome.ts):
-// the transport records every request in the core ledger as it leaves, and
-// `api()`'s boundary hands the call's failure to `providerCallFailure`, which
-// reads that ledger over the whole logical call (INV-9). What the kit adds is
-// provenance, recorded where it was observed: a failure that is its own
-// request's served answer is marked as that request's (`vendorRefusal`), so a
-// refusing status counts only for the request that received it. Advice to
-// send a call again is a segment of its own (`resendAdvice`), never part of
-// the message, so output composes it only where the outcome allows.
-// Q8 policy is decided once by the core's `settleWrite`, from the
-// ledger entries this kit forwards its matched proof and renewals to. A
-// write answered 401 stays unknown; only renewal removes its handoff, and
-// only a reviewed authentication-before-execution declaration proves refusal.
-
 import { routesOf } from "../agent-routes.js";
 import type { AgentRouteNames } from "../types.js";
 import { Data } from "effect";
@@ -116,7 +83,6 @@ export type HttpFailure =
   | UnreadableBody
   | Refusal;
 
-// One completeness-checked vocabulary for the typed client boundary.
 const TAGS = {
   RequestRefused: true,
   TransportFailure: true,
@@ -320,8 +286,6 @@ export function validateVendorErrors(vendor: VendorErrors<any>): void {
   }
 }
 
-// No 409 default: only a vendor that documents its meaning may name a conflict.
-// The core decides refusal from the served answer's provenance, never this code.
 const DEFAULTS: Readonly<Record<number, StatusRule>> = {
   400: () => ({ code: "invalid_args" }),
   422: () => ({ code: "invalid_args" }),
@@ -333,7 +297,6 @@ const serverErrorDefault: StatusRule = ({ retryAfterMs: wait }) => ({ code: "una
 const otherwiseDefault: StatusRule = () => ({ code: "connector_call_failed", retryable: false });
 
 const TOKEN = /^[A-Za-z0-9_.:[\]-]{1,128}$/;
-/** How many entries of a list the detail line sees. Classification sees them all. */
 const DISPLAYED = 8;
 const MAX_HEADER = 128;
 const MAX_REVIEWED_HEADER = 1024;
@@ -349,7 +312,6 @@ const errorReviews = new WeakMap<
     bodyFailures?: NonNullable<VendorErrors["bodyFailures"]>;
   }
 >();
-/** Metadata snapshots contain no request data, promises or services. */
 function captureErrorReviews(vendor: VendorErrors<any>) {
   const previous = errorReviews.get(vendor);
   if (previous) return previous;
@@ -441,11 +403,6 @@ function captureErrorReviews(vendor: VendorErrors<any>) {
   return captured;
 }
 
-/**
- * The body as a vendor's `facts` may read it: tokens, finite numbers,
- * booleans, and null, under keys that are tokens. Prose, URLs, and anything
- * deeper than 32 levels are gone before any vendor code runs.
- */
 function tokensOf(value: unknown, depth = 0): unknown {
   if (typeof value === "string") return TOKEN.test(value) ? value : undefined;
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
@@ -463,7 +420,6 @@ function boundedFact(value: unknown): Fact | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
-/** Keep tokens, finite numbers, and booleans, in complete lists; anything else is dropped. */
 function bounded<F extends Facts>(facts: F): F {
   return Object.fromEntries(
     Object.entries(facts)
@@ -517,7 +473,6 @@ export function captureClassifierFacts(
   };
 }
 
-/** Reject coercions and unbounded text; only parsed integers or bounded wait windows leave this function. */
 function numericValue(value: unknown, format: NumericFormat): number | undefined {
   if (typeof value === "string") {
     if (value.length > MAX_HEADER) return undefined;
@@ -561,7 +516,6 @@ export function withClassifierFacts(
   return failure;
 }
 
-/** The detail line gets eight list entries by default; reviewed recovery fields retain their fixed bound. */
 function displayed<F extends Facts>(facts: F, vendor: VendorErrors<any>): F {
   const { display } = captureErrorReviews(vendor);
   return Object.fromEntries(
@@ -606,15 +560,12 @@ export interface MapOptions {
 export function withheldDefect(
   defect: unknown,
   options: Pick<MapOptions, "dispatches"> & { readonly withholds: (operation: OperationRef) => boolean },
-  // Custom probe programs may send outside this ledger, so always withhold their defects.
   always = false,
 ): unknown {
   try {
     if (!always && !options.dispatches.some(({ operation }) => operation && options.withholds(operation)))
       return defect;
-  } catch {
-    // A broken visibility hook cannot authorize exposing a defect's text.
-  }
+  } catch {}
   return new Error("A provider hook withholding vendor text failed.");
 }
 
@@ -633,19 +584,11 @@ export function toConnectorCallError(
   options: MapOptions,
 ): ConnectorCallError {
   if (options.classification === "write") recordUnauthorized(vendor, options);
-  // A served read can still issue a physical write (POST or a method override).
-  // A blocked resend always reports that reservation's original attempt.
   return failure._tag === "ResendRefused"
     ? resent(failure.first, vendor, options)
     : answered(failure, verdict(failure, vendor, options), options.dispatches);
 }
 
-/**
- * Provenance (b), recorded where it was observed: `error` is its own
- * request's answer, so it carries that request's core ledger entry. The core
- * counts a refusal only for a refusing status on that entry, and only when it
- * is the one request the whole logical call sent.
- */
 function answered(failure: HttpFailure, error: ConnectorCallError, dispatches: ReadonlyArray<Dispatch>) {
   const own = dispatches.find((dispatch) => dispatch.failure === failure);
   return own?.request ? vendorRefusal(error, own.request) : error;
@@ -653,12 +596,6 @@ function answered(failure: HttpFailure, error: ConnectorCallError, dispatches: R
 
 const RESEND = "A second attempt to send it was stopped before it left: connecta sends a write once.";
 
-/**
- * The transport stopped a second dispatch of a write. The call reports what
- * the first attempt was answered, with that attempt's provenance, so the
- * core keeps a sole served refusal known and anything else that left unknown.
- * A first attempt that never left reports its own failure.
- */
 function resent(first: Dispatch, vendor: VendorErrors<any>, options: MapOptions): ConnectorCallError {
   const own = first.failure ?? (first.state === "answered" && !ok(first.status) ? answerOf(first) : undefined);
   if (own === undefined) {
@@ -703,14 +640,12 @@ export function recordUnauthorized(
   }
 }
 
-/** Use a parsed body only when it belongs to this recorded status; ceilings and later failures cannot supply its code. */
 function recordedAnswer(dispatch: Dispatch): StatusFailure {
   return dispatch.failure?._tag === "StatusFailure" && dispatch.failure.status === dispatch.status
     ? dispatch.failure
     : answerOf(dispatch);
 }
 
-/** A recorded answer as the failure it was, from the facts the ledger kept (its body is gone). */
 function answerOf(dispatch: Dispatch): StatusFailure {
   return new StatusFailure({
     status: dispatch.status ?? 0,
@@ -754,8 +689,6 @@ function verdict(
         dispatch?.status !== undefined &&
         captureErrorReviews(vendor).bodyFailures?.statusOnly.includes(dispatch.status)
       ) {
-        // The ceiling discarded the body, not the answered status. Only opted-in
-        // statuses use the vendor's status-only rules; 401/Q8 stays unchanged.
         const mapped = statusVerdict(
           new StatusFailure({
             status: dispatch.status,
@@ -829,10 +762,7 @@ function statusVerdict(
 ): ConnectorCallError {
   const input = classificationInput(failure, vendor, withheld);
   const { headers, presence } = input;
-  // Classification first, over facts and headers only.
   const decided = classified(input, vendor);
-  // The transport already applied the core's positive-read method/header rule.
-  // A 421 advises an explicit retry only for that request; no resend happens here.
   const {
     code,
     retryable,
@@ -841,8 +771,6 @@ function statusVerdict(
     words,
     advice,
   } = failure.status === 421 && read ? { ...decided, code: "unavailable" as const, retryable: true } : decided;
-  // Then the wording. The body reaches `detail` only when this operation's
-  // value-safety review lets its vendor text through.
   const detail = vendor.detail({
     status: failure.status,
     facts: displayed(bounded(vendor.facts(tokensOf(failure.body))), vendor),
@@ -861,7 +789,6 @@ function statusVerdict(
   return advice === undefined ? error : resendAdvice(error, advice);
 }
 
-/** Only membership and whitespace are examined; no text is copied into classification. */
 function structuralPresence(body: unknown, reviews: PresenceReview | undefined): Presence {
   return Object.fromEntries(
     Object.entries(reviews ?? {}).map(([name, review]) => {

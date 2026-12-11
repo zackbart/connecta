@@ -8,7 +8,7 @@ import { ConnectorCallError } from "../src/errors.js";
 import { attachCallClassification } from "../src/call-classification.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { guardedClient } from "../src/http/client.js";
-import { RequestRefused, type VendorErrors } from "../src/http/errors.js";
+import { RequestRefused, StatusFailure, toConnectorCallError, type VendorErrors } from "../src/http/errors.js";
 import { DETAILS_BUDGET_BYTES, hatch, SEARCH_BUDGET } from "../src/http/hatch.js";
 import { boundWarnings, fieldsMisses, WARNING_BUDGET } from "../src/http/fields.js";
 import {
@@ -22,6 +22,7 @@ import {
   vercelPage,
   type HatchPageAdapter,
 } from "../src/http/hatch-paging.js";
+import { responseContract } from "../src/http/hatch-response.js";
 import { boundCursor } from "../src/http/paging.js";
 import { ContinuationBinding, ContinuationStorage } from "../src/runtime/call.js";
 import { Registry } from "../src/registry.js";
@@ -36,6 +37,8 @@ import { OperationIndex, type OpenApiData } from "../src/providers/_shared/rest/
 import { valueSafety } from "../src/providers/_shared/rest/value-safety.js";
 import { connectorContext } from "./fixtures/misc.js";
 import { cloudflareIndex } from "../src/providers/cloudflare/api.js";
+import { fixture as breezeFixture } from "../src/providers/breeze/fixtures.js";
+import { fixture as ccbFixture } from "../src/providers/ccb/fixtures.js";
 import { fixture as cloudflareFixture } from "../src/providers/cloudflare/fixtures.js";
 import { fixture as stripeFixture } from "../src/providers/stripe/fixtures.js";
 import { fixture as overflowFixture } from "../src/providers/overflow/fixtures.js";
@@ -535,6 +538,344 @@ it(
     ).rejects.toThrow(/\/fields\/0: expected a path beginning with a property of/);
   },
 );
+
+it(
+  "INV-5: vendor error text an operation's index does not resolve is withheld, though no request sent the secret in it",
+  NODE,
+  () => {
+    const index = new OperationIndex(DATA, { vendor: "items", title: "Items" });
+    const reviewed = valueSafety(
+      {
+        title: "Items",
+        operations: {
+          "GET /items": { verdict: "safe", reason: "Only item metadata is returned.", errors: "vendor" },
+        },
+      },
+      () => index,
+    );
+    const safety = resultSafety({
+      reviewed: restSafety(reviewed, index),
+      sensitiveFields: { names: [], choice: "drop" },
+    });
+    expect(safety.withholdsErrors({ method: "GET", template: "/items" })).toBe(false);
+    expect(safety.withholdsErrors({ method: "GET", template: "/unindexed" })).toBe(true);
+    expect(safety.withholdsErrors({ method: "PATCH", template: "/items" })).toBe(true);
+    const quoting: VendorErrors = {
+      ...ERRORS,
+      detail: ({ body }) => (body === undefined ? "No vendor text." : JSON.stringify(body)),
+    };
+    const message = (template: string) =>
+      toConnectorCallError(
+        new StatusFailure({
+          status: 403,
+          headers: new Headers(),
+          body: { error: "stored webhook secret whsec-alice-unsent" },
+          operation: { method: "GET", template },
+        }),
+        quoting,
+        { classification: "read", dispatches: [], withholds: safety.withholdsErrors },
+      ).message;
+    expect(message("/items")).toContain("whsec-alice-unsent");
+    expect(message("/unindexed")).toBe("No vendor text.");
+  },
+);
+
+it("INV-10: the withheld hint matches a reviewed list-item rule against a list body's items only", NODE, () => {
+  const contract = (paths: readonly string[]) => {
+    const index = new OperationIndex(
+      { ...DATA, fields: [paths.map((path) => ({ in: "response" as const, path }))] },
+      { vendor: "items", title: "Items" },
+    );
+    const reviewed = valueSafety(
+      {
+        title: "Items",
+        operations: {
+          "GET /items": { verdict: "redact", reason: "Each item's private value is withheld.", paths: ["[].private"] },
+        },
+      },
+      () => index,
+    );
+    const safety = resultSafety({
+      reviewed: restSafety(reviewed, index),
+      sensitiveFields: { names: [], choice: "drop" },
+    });
+    return responseContract(index, index.operation("GET", "/items")!, safety);
+  };
+  expect(contract(["[].id", "[].private"])).toEqual({
+    anchor: "data[]",
+    fields: ["id", "private"],
+    withheld: ["private"],
+  });
+  expect(contract(["id", "private"])).toEqual({ anchor: "data", fields: ["id", "private"] });
+});
+
+it("INV-1: a hatch offering one write method or one read method states it as a plain enum", NODE, () => {
+  const schemas = (verdicts: Parameters<typeof hatch>[0]["verdicts"]) =>
+    Object.fromEntries(
+      setup({ verdicts }).tools.map((tool) => [tool.name, (tool.inputSchema as any).properties.method]),
+    );
+  const single = schemas({ "GET /items": "read", "POST /query": "read", "POST /items": "write" });
+  expect(single["items_api_write"]).toMatchObject({ type: "string", enum: ["POST"] });
+  expect(single["items_api_write"]).not.toHaveProperty("anyOf");
+  const postRead = schemas({ "POST /query": "read", "POST /items": "write" });
+  expect(postRead["items_api_read"]).toMatchObject({ type: "string", enum: ["POST"] });
+  expect(postRead["items_api_read"]).not.toHaveProperty("anyOf");
+});
+
+it(
+  "INV-1: a read hatch takes path, method, body, query and fields in that order, and drops method when GET is its one read",
+  NODE,
+  () => {
+    const readKeys = (verdicts: Parameters<typeof hatch>[0]["verdicts"]) =>
+      Object.keys(
+        (setup({ verdicts }).tools.find((tool) => tool.name === "items_api_read")!.inputSchema as any).properties,
+      );
+    expect(readKeys({ "GET /items": "read", "POST /query": "read" })).toEqual([
+      "path",
+      "method",
+      "body",
+      "query",
+      "fields",
+    ]);
+    expect(readKeys({ "GET /items": "read", "POST /items": "write" })).toEqual(["path", "query", "fields"]);
+    expect(readKeys({ "HEAD /items/{item}": "read" })).toEqual(["path", "method", "query", "fields"]);
+  },
+);
+
+it("INV-1: a verdict table changed after construction cannot widen a served hatch", NODE, async () => {
+  const verdicts: Record<string, string> = { ...VERDICTS };
+  const { call, authenticate } = setup({ verdicts: verdicts as Parameters<typeof hatch>[0]["verdicts"] });
+  verdicts["GET /touch"] = "read";
+  verdicts["GET /blocked"] = "read";
+  for (const path of ["/touch", "/blocked"])
+    await expect(call("read", { path })).rejects.toMatchObject({ code: "invalid_args" });
+  expect(sent).toEqual([]);
+  expect(authenticate).not.toHaveBeenCalled();
+});
+
+it("the fields example names the configured root, else id, else the first root a read declares", NODE, () => {
+  const data = {
+    ...DATA,
+    fields: [["label", "email.address", "id_hint"].map((path) => ({ in: "response" as const, path }))],
+  };
+  const example = (fieldsRoot?: string) =>
+    (
+      setup({ data, ...(fieldsRoot ? { fieldsRoot } : {}) }).tools.find((tool) => tool.name === "items_api_read")!
+        .inputSchema as any
+    ).properties.fields.description;
+  expect(example()).toContain('e.g. ["label"]');
+  expect(example("email")).toContain('e.g. ["email"]');
+  expect(
+    (setup().tools.find((tool) => tool.name === "items_api_read")!.inputSchema as any).properties.fields.description,
+  ).toContain('e.g. ["id"]');
+});
+
+it(
+  "details never lists a response path longer than a fields entry may be, and counts it as omitted",
+  NODE,
+  async () => {
+    const long = `nested.${"x".repeat(194)}`;
+    const { call } = setup({
+      data: { ...DATA, fields: [["id", "nested", long].map((path) => ({ in: "response" as const, path }))] },
+    });
+    expect(((await call("details", { method: "GET", path: "/items" })) as any).response).toEqual({
+      anchor: "data",
+      fields: ["id", "nested"],
+      omitted: 1,
+    });
+  },
+);
+
+it("details chunks of a long astral text are each well-formed UTF-16 and survive UTF-8 transport", NATIVE, async () => {
+  const reason = "😀".repeat(30_000);
+  const { call } = setup({
+    verdicts: { "GET /items": "refuse" },
+    binding: { review: "Astral refusal fixture.", refusal: () => reason, send: () => Effect.die("Must not send") },
+  });
+  const chunks: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = (await call("details", { method: "GET", path: "/items", ...(cursor ? { cursor } : {}) })) as any;
+    if (page.chunk?.of === "refusal") chunks.push(page.chunk.text);
+    cursor = page.page?.nextCursor;
+  } while (cursor);
+  expect(chunks.length).toBeGreaterThan(2);
+  const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (const text of chunks) expect(loneSurrogate.test(text), JSON.stringify(text.slice(-2))).toBe(false);
+  const transported = chunks.map((text) => new TextDecoder().decode(new TextEncoder().encode(text)));
+  expect(JSON.parse(transported.join(""))).toBe(reason);
+});
+
+const FIELD_SEARCH = (() => {
+  const ops: OpenApiData["ops"] = [
+    ["POST", "/accounts", "CreateAccount", "Create account", 0],
+    ["GET", "/accounts", "ListAccounts", "List accounts", 0],
+    ["GET", "/zones", "ListZones", "List zones", 0],
+    ["GET", "/users", "ListUsers", "List users", 0],
+    ["GET", "/campus", "ShowCampus", "Show one", 0],
+    ["GET", "/categories", "ListCategories", "Show all", 0],
+    ["GET", `/zones/${"z".repeat(2100)}`, "LongZone", "Zone with a long path", 0],
+  ];
+  const response = (...paths: string[]) => ["id", ...paths].map((path) => ({ in: "response" as const, path }));
+  const data: OpenApiData = {
+    ...DATA,
+    ops,
+    details: JSON.stringify({ d: [], o: ops.map(() => 0) }),
+    fields: [
+      response("region"),
+      response("owner.region"),
+      response("region"),
+      response("profile.country"),
+      response(),
+      response(),
+      response(),
+    ],
+  };
+  const verdicts = Object.fromEntries(
+    ops.map(([method, path]) => [`${method} ${path}`, method === "GET" ? ("read" as const) : ("write" as const)]),
+  );
+  return { data, verdicts };
+})();
+
+it(
+  "INV-10: search finds operations by declared field names, weighing rare words over common ones and reads, then shallow fields, first",
+  NODE,
+  async () => {
+    const { call } = setup({ ...FIELD_SEARCH, named: { "GET /zones": "list_zones" } });
+    const search = async (query: string) =>
+      ((await call("search", { query, limit: 8 })) as any).operations.map((op: any) =>
+        [op.method, op.path, op.matched, op.named && `@${op.named}`].filter(Boolean).join(" "),
+      );
+    expect(await search("region")).toEqual([
+      "GET /zones response field region",
+      "GET /accounts response field owner.region",
+      "POST /accounts response field region",
+    ]);
+    expect((await search("region country"))[0]).toBe("GET /users response field profile.country");
+    expect(await search("country")).toEqual(["GET /users response field profile.country"]);
+    expect(await search("id")).toEqual([]);
+    expect(await search("update region")).toContain("POST /accounts response field region");
+    expect(await search("campuses")).toEqual(["GET /campus"]);
+    expect(await search("category")).toEqual(["GET /categories"]);
+    expect(await search("zones")).toEqual(["GET /zones @list_zones"]);
+    expect(sent).toEqual([]);
+  },
+);
+
+it(
+  "INV-10: a search answer stays within its byte budget with its page cursor counted, and what it cuts follows by cursor",
+  NODE,
+  async () => {
+    const ops: OpenApiData["ops"] = Array.from(
+      { length: 9 },
+      (_, at) => ["GET", `/reports/r${at}/${"x".repeat(1930)}`, `Report${at}`, "Report", 0] as const,
+    );
+    const { call } = setup({
+      data: { ...DATA, ops, details: JSON.stringify({ d: [], o: ops.map(() => 0) }), fields: [] },
+      verdicts: Object.fromEntries(ops.map(([method, path]) => [`${method} ${path}`, "read"])),
+    });
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = (await call("search", { query: "reports", limit: 8, ...(cursor ? { cursor } : {}) })) as any;
+      expect(new TextEncoder().encode(JSON.stringify(page)).length).toBeLessThanOrEqual(SEARCH_BUDGET.bytes);
+      seen.push(...page.operations.map((op: any) => op.path));
+      cursor = page.page.nextCursor;
+    } while (cursor);
+    expect(seen).toEqual(ops.map(([, path]) => path));
+  },
+);
+
+it.each([
+  ["ccb", "process", "GET /processes"],
+  ["ccb", "family", "GET /families"],
+  ["ccb", "change name to bob", "PUT /individuals/{id}"],
+  ["ccb", "set domain to example.com", "GET /church/custom_fields"],
+  ["ccb", "invoice line items", "GET /needs/{id}/items"],
+  ["breeze", "change name to bob", "GET /people/add"],
+  ["cloudflare", "delete file", "DELETE /accounts/{account_id}/gateway/pacfiles/{pacfile_id}"],
+] as const)("INV-10: a %s search for %j leads with %s", NODE, async (vendorName, query, expected) => {
+  const fixture = { ccb: ccbFixture, breeze: breezeFixture, cloudflare: cloudflareFixture }[vendorName];
+  const result = (await fixture
+    .create()
+    .callTool(`${vendorName}_api_search`, { query, limit: 8 }, connectorContext(storage))) as any;
+  expect(`${result.operations[0]?.method} ${result.operations[0]?.path}`).toBe(expected);
+});
+
+it("INV-11: a hatch reviews a repeated method and path as the index's first operation for it", NODE, () => {
+  const details = JSON.parse(DATA.details);
+  details.o.push(0);
+  const index = new OperationIndex(
+    {
+      ...DATA,
+      ops: [...DATA.ops, ["GET", "/items", "ListItemsAgain", "List items again", 0]],
+      details: JSON.stringify(details),
+    },
+    { vendor: "items", title: "Items" },
+  );
+  expect(index.operation("GET", "/items")?.operationId).toBe("ListItems");
+  const declared = (param: string) => () =>
+    hatch({
+      name: "items",
+      index,
+      verdicts: VERDICTS,
+      pages: { "GET /items": { param, in: "query", decode: (cursor) => cursor, next: () => null } },
+      connection: setup().connection,
+    });
+  expect(declared("link")).not.toThrow();
+  expect(declared("undeclared")).toThrow(/must name a declared query parameter/);
+});
+
+it(
+  "INV-5: a hatch hook's typed refusal reaches the caller while its unexpected failure text does not",
+  NODE,
+  async () => {
+    const failing = (failure: Error) =>
+      setup({
+        pages: {
+          "GET /items": {
+            param: "link",
+            in: "query",
+            decode: (cursor) => cursor,
+            next: () => {
+              throw failure;
+            },
+          },
+        },
+      }).call("read", { path: "/items" });
+    await expect(failing(new ConnectorCallError("invalid_args", "Pass a narrower tag."))).rejects.toMatchObject({
+      code: "invalid_args",
+      message: "Pass a narrower tag.",
+    });
+    const defect = await failing(new Error("adapter internals hold tok-alice-123456789")).catch(
+      (error: unknown) => error,
+    );
+    expect(defect).toBeInstanceOf(Error);
+    expect(defect).not.toBeInstanceOf(ConnectorCallError);
+    expect(String((defect as Error).message)).not.toContain("tok-alice");
+  },
+);
+
+it("INV-5: a hatch paging adapter reads only the answer value safety has already redacted", NODE, async () => {
+  const seen: unknown[] = [];
+  const { call } = setup({
+    pages: {
+      "GET /items": {
+        param: "link",
+        in: "query",
+        decode: (cursor) => cursor,
+        next: (data) => {
+          seen.push(structuredClone(data));
+          return null;
+        },
+      },
+    },
+  });
+  response = () =>
+    Response.json({ id: "i1", email: "alice@example.com", label: "Widget", nested: { email: "bob@example.com" } });
+  expect(await call("read", { path: "/items" })).toMatchObject({ data: { id: "i1", label: "Widget" } });
+  expect(seen).toEqual([{ id: "i1", label: "Widget", nested: {} }]);
+});
 
 it(
   "INV-3 INV-4 INV-10: binds discovery pages to callers and contracts while delivering large descriptions without IO",

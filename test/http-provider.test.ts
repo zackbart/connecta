@@ -10,7 +10,11 @@ import { defineProvider } from "../src/provider.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { Refusal, type VendorErrors } from "../src/http/errors.js";
 import { bearer } from "../src/http/oauth.js";
-import { defineApiProvider } from "../src/http/provider.js";
+import { constructOnGrant, defineApiProvider } from "../src/http/provider.js";
+import { sharedOAuthGrant } from "../src/auth/static-oauth.js";
+import { fixture as ccbFixture } from "../src/providers/ccb/fixtures.js";
+import { fixture as tithelyFixture } from "../src/providers/tithely/fixtures.js";
+import type { ApiOAuthConfig } from "../src/connectors/api-connector.js";
 import { Budget, Caller, Classification, Credentials, Signal } from "../src/http/services.js";
 import { read, write } from "../src/http/tools.js";
 import { get, vendor } from "../src/http/vendor.js";
@@ -536,6 +540,58 @@ it("INV-11: refuses a connection whose options select both a machine grant and s
       }),
   });
   expect(() => both("tickets", { purpose: "Support" })).toThrow(/selects both a machine grant and static OAuth/);
+});
+
+it(
+  "INV-11: a connection joins a shared OAuth grant only with its client, endpoints and a subset of its scopes",
+  NODE,
+  () => {
+    const { credential: _credential, ...withoutCredential } = definition;
+    const granted: ApiOAuthConfig = {
+      authorizationEndpoint: "https://tickets.example/auth",
+      tokenEndpoint: "https://tickets.example/token",
+      issuer: "https://tickets.example",
+      clientId: "fixture",
+      clientSecret: "fixture-secret",
+      tokenEndpointAuthMethod: "client_secret_post",
+      scope: "tickets.read tickets.write",
+      apiOrigins: ["https://tickets.example"],
+    };
+    const onGrant = (own: ApiOAuthConfig) => () =>
+      constructOnGrant(sharedOAuthGrant("account"), granted, () =>
+        defineApiProvider({ ...withoutCredential, authenticate: bearer, oauth: () => own })("tickets", {
+          purpose: "Support",
+          authScope: "shared",
+        }),
+      );
+    const refused = /cannot use a shared OAuth grant whose client, endpoints or scopes differ/;
+    expect(onGrant({ ...granted, scope: "tickets.read" })).not.toThrow();
+    expect(onGrant({ ...granted, scope: "tickets.read tickets.admin" })).toThrow(refused);
+    for (const [key, value] of [
+      ["authorizationEndpoint", "https://other.example/auth"],
+      ["tokenEndpoint", "https://other.example/token"],
+      ["issuer", "https://other.example"],
+      ["clientId", "other"],
+      ["clientSecret", "other-secret"],
+      ["tokenEndpointAuthMethod", "client_secret_basic"],
+    ] as const)
+      expect(onGrant({ ...granted, [key]: value }), key).toThrow(refused);
+  },
+);
+
+it("INV-11: a provider hatch takes its notes and write availability from each connection's own options", NODE, () => {
+  const toolsOf = (connector: { staticTools?: readonly { name: string; description?: string }[] }) =>
+    Object.fromEntries((connector.staticTools ?? []).map((tool) => [tool.name, tool.description ?? ""]));
+  const dropped = toolsOf(tithelyFixture.create("tithely"));
+  const returned = toolsOf(tithelyFixture.create("tithely", { sensitiveFields: "return" }));
+  expect(dropped["tithely_api_read"]).toContain("Organization bank and legal details are dropped.");
+  expect(dropped["tithely_api_read"]).not.toContain("are returned.");
+  expect(returned["tithely_api_read"]).toContain("Organization bank and legal details are returned.");
+  expect(returned["tithely_api_read"]).not.toContain("are dropped.");
+  expect(Object.keys(toolsOf(ccbFixture.create("ccb")))).toContain("ccb_api_write");
+  const readOnly = toolsOf(ccbFixture.create("ccb", { mode: "identity", access: "read" }));
+  expect(Object.keys(readOnly)).toContain("ccb_api_read");
+  expect(Object.keys(readOnly)).not.toContain("ccb_api_write");
 });
 
 it("INV-7 INV-9: binds OAuth to each call and refreshes reads while sending writes once", WORKERS, async () => {

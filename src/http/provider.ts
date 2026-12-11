@@ -1,4 +1,3 @@
-// Internal provider kit. Unreachable from src/index.ts.
 import { carryGuideParts } from "../guide-parts.js";
 import { routePhrases, routesOf } from "../agent-routes.js";
 import { credentialFailureClass } from "../credential-verification.js";
@@ -174,7 +173,6 @@ interface ApiProviderDefinition<O extends ProviderOptions> extends Omit<Provider
   readonly tagConnector?: (connector: Connector, options: Readonly<O>) => void;
 }
 
-/** A declared hatch for one connection: its notes resolved from that connection's options. */
 function hatchDeclaration<O extends ProviderOptions>(
   declared: NonNullable<ApiProviderDefinition<O>["hatch"]>,
   options: Readonly<O>,
@@ -194,7 +192,6 @@ function hatchDeclaration<O extends ProviderOptions>(
  * grant. Exported for a provider's secondary connection to the same API.
  */
 export const callGrant = Effect.gen(function* () {
-  // Operation is bridge metadata, not a service a provider program supplies.
   const operation = yield* Effect.serviceOption(Operation);
   const oauth = Option.isSome(operation) ? (operation.value as ApiHandlerContext | undefined)?.oauth : undefined;
   return oauth ? grantFromOAuth(oauth) : missingGrant;
@@ -225,8 +222,7 @@ export function oauthGrantRenewal(id: string): NonNullable<Parameters<typeof ref
           ? undefined
           : renewal._tag === "Failed"
             ? renewal.failure
-            : // Configured with the connection, worded during the call it refuses.
-              new ConnectorCallError(
+            : new ConnectorCallError(
                 "downstream_oauth_required",
                 `Connector "${id}" requires authorization — ${routePhrases(routes).authorizeAndOpen(id)}.`,
               ),
@@ -249,7 +245,6 @@ export function apiUsingGrant(id: string, opts: ApiOptions, grant: SharedOAuthGr
   return hooks.account ? tagAccountRestriction(connector, hooks.account) : connector;
 }
 
-/** The grant a construction shares, and the OAuth settings its consent requested. */
 interface ConstructionGrant {
   readonly grant: SharedOAuthGrant;
   readonly oauth: ApiOAuthConfig;
@@ -272,7 +267,6 @@ export function constructOnGrant<A>(grant: SharedOAuthGrant, oauth: ApiOAuthConf
   }
 }
 
-/** A product's own OAuth settings on the shared grant: same client and endpoints, the grant's whole scope. */
 function onSharedGrant(id: string, own: ApiOAuthConfig, shared: ApiOAuthConfig): ApiOAuthConfig {
   const same: readonly (keyof ApiOAuthConfig)[] = [
     "authorizationEndpoint",
@@ -410,7 +404,6 @@ export function defineApiProvider<O extends ProviderOptions>(definition: ApiProv
       const configured = transport?.(options);
       const machineGrant = grant?.(options);
       const connectionBaseUrl = baseUrl(options);
-      // Each connection selects one authentication; the options decide which.
       const oauthConfig = oauth?.(options);
       if (machineGrant && oauthConfig)
         throw new Error(
@@ -463,8 +456,7 @@ export function defineApiProvider<O extends ProviderOptions>(definition: ApiProv
         sendPath: (...args) => authorize(connected.sendPath(...args)),
         sendItem: (...args) => authorize(connected.sendItem(...args)),
       };
-      // Construct programs outside every caller context; only execution receives candidate services.
-      const probeProgram = probe.run
+      const probeBuiltOutsideCalls = probe.run
         ? probe.run(connection, options)
         : connection
             .send(
@@ -477,8 +469,6 @@ export function defineApiProvider<O extends ProviderOptions>(definition: ApiProv
       const test = (values: ConnectorCredentialValues, ctx: ConnectorContext): Promise<CredentialTestResult> => {
         const problem = probe.check?.(values, options);
         if (problem !== undefined) return Promise.resolve({ ok: false, message: problem });
-        // api() has already installed anonymous, uncharged candidate services.
-        // Bridge those services directly; never copy the supplied context.
         const lease = fromConnectorContext(ctx, "read");
         const signal = Context.get(lease.services, Signal);
         const map = {
@@ -489,7 +479,7 @@ export function defineApiProvider<O extends ProviderOptions>(definition: ApiProv
           routes: routesOf(ctx),
         };
         return runEdge(
-          probeProgram.pipe(
+          probeBuiltOutsideCalls.pipe(
             Effect.provideService(WriteCapacity, new Map()),
             Effect.flatMap((data) =>
               Effect.try({
@@ -508,8 +498,6 @@ export function defineApiProvider<O extends ProviderOptions>(definition: ApiProv
               Effect.sync(() => {
                 const error = toConnectorCallError(failure, vendorErrors, map);
                 const described = probe.failure?.(error, options);
-                // A provider's own verdict wins; a failure it leaves
-                // unclassified takes the class of the typed error behind it.
                 if (described?.ok || described?.failure) return described;
                 return {
                   ok: false,
@@ -537,7 +525,6 @@ export function defineApiProvider<O extends ProviderOptions>(definition: ApiProv
       const hatchTools = hatchOptions
         ? hatch({ ...hatchDeclaration(hatchOptions, options, connection), connection })
         : [];
-      // The declared fact the Writes convention states must match what the write builders send.
       if (idempotencyKey !== undefined && [...builtTools, ...hatchTools].some(takesIdempotencyKey) !== idempotencyKey)
         throw new Error(
           `${metadata.title} declares idempotencyKey: ${idempotencyKey}, but its write tools ${idempotencyKey ? "send no" : "send an"} idempotency key.`,
