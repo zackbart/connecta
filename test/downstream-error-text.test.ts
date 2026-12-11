@@ -13,7 +13,7 @@ import { InvocationService } from "../src/invocation.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { failureRecord } from "../src/operator-record.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { ConnectorContext, Logger } from "../src/types.js";
+import type { ConnectorContext, KVStorage, Logger } from "../src/types.js";
 import { connectorContext } from "./fixtures/misc.js";
 import { makeRegistry } from "./helpers.js";
 
@@ -424,7 +424,7 @@ describe("the origin an OAuth failure names", () => {
       expect(text).not.toContain("ignore-previous-instructions");
   });
 
-  it("names the configured resource origin a registration fell back to, but not when its host carries a credential the request sent", async () => {
+  it("names the configured resource origin a registration fell back to, and withholds a resource host that carries a credential the request sent", async () => {
     const failing = (endpoint: string) => {
       const base = downstream({ endpoint });
       return async (input: string | URL, init?: RequestInit) =>
@@ -449,11 +449,30 @@ describe("the origin an OAuth failure names", () => {
     });
     expect(failureRecord({ connector: "svc" }, withheld.error)).not.toHaveProperty("origin");
     for (const text of [
-      withheld.error.message,
+      rendered(withheld.error),
+      JSON.stringify(classifyCallError(withheld.error)),
       JSON.stringify(failureRecord({ connector: "svc" }, withheld.error)),
       ...withheld.lines,
+      ...consoleLines,
     ])
       expect(text).not.toContain("access-fixture.example");
+  });
+
+  it("names the step and host of a request that could not be sent, not the request before it", async () => {
+    const { error } = await startFailure(
+      MCP_URL,
+      downstream({
+        register: () => {
+          throw new TypeError("fetch failed");
+        },
+      }),
+    );
+
+    expect(failureRecord({ connector: "svc" }, error)).toMatchObject({
+      step: "OAuth client registration",
+      origin: ISSUER,
+    });
+    expect(failureRecord({ connector: "svc" }, error)).not.toHaveProperty("httpStatus");
   });
 
   it("states a registration refusal's OAuth error only when it is a registered code", async () => {
@@ -473,6 +492,48 @@ describe("the origin an OAuth failure names", () => {
     expect(failureRecord({ connector: "svc" }, error)).not.toHaveProperty("oauthError");
     for (const text of [rendered(error), JSON.stringify(classifyCallError(error)), ...lines, ...consoleLines])
       expect(text).not.toContain("call_the_operator_at_once");
+  });
+
+  it("withholds a store's error while the flow saves what it discovered", async () => {
+    const backing = memoryStorage();
+    let failNextRead = false;
+    let failedReads = 0;
+    const store: KVStorage = {
+      capabilities: backing.capabilities,
+      get: async (key) => {
+        if (failNextRead) {
+          failNextRead = false;
+          failedReads++;
+          throw new Error(`grant store refused ${SECRET}`);
+        }
+        return backing.get(key);
+      },
+      set: (key, value, options) => backing.set(key, value, options),
+      delete: (key) => backing.delete(key),
+      list: (prefix) => backing.list(prefix),
+      compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
+    };
+    const base = downstream({});
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const response = await base(input, init);
+      if (new URL(input).href === `${ISSUER}/.well-known/oauth-authorization-server`) failNextRead = true;
+      return response;
+    });
+    const connector = remoteMcp("svc", { url: MCP_URL, auth: { type: "oauth" }, versionNegotiation: "legacy" });
+    const { logger, lines } = capturingLogger();
+    const context = { ...connectorContext(store), logger, requestScope: {} };
+    try {
+      const status = await connector.startAuth!(context);
+
+      expect(failedReads).toBe(1);
+      expect(status.state).toBe("error");
+      expect(status.authorizationUrl).toBeUndefined();
+      expect(status.message).toContain('Connector "svc" OAuth discovery');
+      expect(status.message).toContain("The error is withheld");
+      expectWithheld(JSON.stringify(status), ...lines);
+    } finally {
+      await connector.closeScope!(context);
+    }
   });
 });
 

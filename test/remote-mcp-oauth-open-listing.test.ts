@@ -260,6 +260,33 @@ describe("remoteMcp() OAuth when the downstream lists without authorization, as 
     expect(await storage.list(oauthFlowKeys.prefix)).toEqual([]);
   });
 
+  it("fails an unchallenged start whose resource metadata answer passes its bound, sending nothing more", async () => {
+    const server = openListing();
+    const storage = memoryStorage();
+    const c = connector();
+    const ctx = scope(storage);
+    onTestFinished(() => c.closeScope?.(ctx));
+    const served = globalThis.fetch;
+    const sent: string[] = [];
+    let oversizedAt: number | undefined;
+    vi.stubGlobal("fetch", (async (input, init) => {
+      const href = new URL(input instanceof Request ? input.url : String(input)).href;
+      sent.push(href);
+      if (href !== resourceMetadataUrl) return served(input, init);
+      oversizedAt = sent.length;
+      return new Response("{}", { headers: { "content-type": "application/json", "content-length": "131073" } });
+    }) satisfies FetchLike);
+
+    const started = await c.startAuth!(ctx);
+
+    expect(started.state).toBe("error");
+    expect(started.authorizationUrl).toBeUndefined();
+    expect(started.message).toContain('Connector "svc" OAuth discovery answered with more than 131072 bytes');
+    expect(sent.slice(required(oversizedAt))).toEqual([]);
+    expect(server.counts).toEqual({ register: 0, token: 0, refresh: 0 });
+    expect(await storage.list(oauthFlowKeys.prefix)).toEqual([]);
+  });
+
   it("keeps status passive after startAuth in the same request scope (#1120)", async () => {
     const server = openListing();
     const storage = memoryStorage();

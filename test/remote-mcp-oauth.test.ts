@@ -1,4 +1,4 @@
-import { auth, UnauthorizedError } from "@modelcontextprotocol/client";
+import { auth, ProtocolError, UnauthorizedError } from "@modelcontextprotocol/client";
 import type { FetchLike, OAuthDiscoveryState, Transport } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1365,11 +1365,12 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     expect(over.message).toContain(`Connector "svc" OAuth ${named} answered with more than 131072 bytes`);
   });
 
-  it("exchanges a code against a token answer of exactly 65536 bytes and refuses one of 65537", async () => {
-    for (const [bytes, fits] of [
-      [65_536, true],
-      [65_537, false],
-    ] as const) {
+  it.each([
+    [65_536, true],
+    [65_537, false],
+  ] as const)(
+    "exchanges a code against a token answer of exactly 65536 bytes and refuses one of 65537: %i",
+    async (bytes, fits) => {
       const storage = memoryStorage();
       const c = connector();
       downstream();
@@ -1390,8 +1391,8 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
         );
         expect((await storedGrant(storage))?.body?.tokens).toBeUndefined();
       }
-    }
-  });
+    },
+  );
 
   it("fails a start whose cached discovery swallows an oversized resource metadata answer, sending nothing more", async () => {
     const storage = memoryStorage();
@@ -1523,6 +1524,46 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
 });
 
 describe("remoteMcp() finishAuth", () => {
+  it.each([
+    ["passes its own reason as written", new Error("operator left")],
+    ["withholds a reason carrying an SDK payload", new ProtocolError(-32603, "operator left", { payload: "planted" })],
+  ] as const)("ends a code exchange its caller abandons once the answer arrives: %s", async (_label, reason) => {
+    const server = authorizationServer();
+    vi.stubGlobal("fetch", server.fetchStub);
+    const storage = memoryStorage();
+    const c = connector();
+    const started = await c.startAuth!(scope(storage), { force: true });
+    const controller = new AbortController();
+    vi.stubGlobal("fetch", (async (input, init) => {
+      const response = await server.fetchStub(input, init);
+      if (new URL(String(input)).href === `${issuer}/token`) controller.abort(reason);
+      return response;
+    }) satisfies FetchLike);
+    const callback = { ...scope(storage), signal: controller.signal };
+    onTestFinished(() => c.closeScope?.(callback));
+
+    const error = await c.finishAuth!(
+      "code",
+      callback,
+      new URLSearchParams({ code: "code", state: stateOf(started.authorizationUrl) }),
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+
+    expect(server.counts.token).toBe(1);
+    if (reason instanceof ProtocolError) {
+      expect(error).not.toBe(reason);
+      expect(error).toBeInstanceOf(Error);
+      for (let current: unknown = error; current instanceof Error; current = current.cause)
+        expect(`${current.stack} ${JSON.stringify({ ...current })}`).not.toContain("planted");
+      expect(JSON.stringify(classifyCallError(error))).not.toContain("planted");
+    } else {
+      expect(error).toBe(reason);
+    }
+    expect((await storedGrant(storage))?.body?.tokens).toBeUndefined();
+  });
+
   it("refuses a callback whose state matches no pending consent, exchanging nothing", async () => {
     const storage = memoryStorage();
     await seedConsent(storage, `${issuer}/authorize?client_id=client-1`, "the-real-state");
@@ -1550,6 +1591,98 @@ describe("remoteMcp() finishAuth", () => {
       message: 'Connector "svc" authorization callback matches no pending consent; nothing was exchanged.',
     });
     expect(builds).toBe(0);
+  });
+
+  async function seedIssuerBoundConsent(storage: KVStorage): Promise<string> {
+    const provider = new KvOAuthProvider("svc", storage, REDIRECT);
+    await provider.beginFlow();
+    await provider.saveDiscoveryState({
+      authorizationServerUrl: issuer,
+      authorizationServerMetadata: {
+        issuer,
+        authorization_endpoint: `${issuer}/authorize`,
+        token_endpoint: `${issuer}/token`,
+        response_types_supported: ["code"],
+        authorization_response_iss_parameter_supported: true,
+      },
+    });
+    return seedConsent(storage, `${issuer}/authorize?client_id=client-1`, "issuer-bound-state");
+  }
+
+  function exchangeCountingConnector() {
+    const exchanged = { builds: 0, finished: 0 };
+    const connector = remoteMcp("svc", {
+      url: "https://unused.example/mcp",
+      auth: { type: "oauth" },
+      _transportFactory: () => {
+        exchanged.builds++;
+        return {
+          finishAuth: async () => {
+            exchanged.finished++;
+          },
+          async close() {},
+        } as unknown as Transport;
+      },
+    });
+    return { connector, exchanged };
+  }
+
+  it.each([
+    ["a foreign issuer", "https://elsewhere.example"],
+    ["no issuer where its consent required one", null],
+  ] as const)(
+    "refuses a callback naming %s before building a transport, then exchanges the consent's own callback",
+    async (_label, iss) => {
+      const storage = memoryStorage();
+      await seedIssuerBoundConsent(storage);
+      const { connector, exchanged } = exchangeCountingConnector();
+      const params = (named: string | null) =>
+        new URLSearchParams({
+          code: "code123",
+          state: "issuer-bound-state",
+          ...(named === null ? {} : { iss: named }),
+        });
+
+      const error = await connector.finishAuth!("code123", ctx(storage), params(iss)).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+
+      expect(classifyCallError(error)).toMatchObject({
+        code: "connector_call_failed",
+        message: 'Connector "svc" authorization callback issuer does not match its consent; nothing was exchanged.',
+      });
+      expect(exchanged).toEqual({ builds: 0, finished: 0 });
+
+      await connector.finishAuth!("code123", ctx(storage), params(issuer));
+
+      expect(exchanged).toEqual({ builds: 1, finished: 1 });
+    },
+  );
+
+  it("answers a callback's issuer check true only for the issuer its consent bound", async () => {
+    const storage = memoryStorage();
+    await seedIssuerBoundConsent(storage);
+    const { connector, exchanged } = exchangeCountingConnector();
+    const callback = ctx(storage);
+    expect(await connector.verifyState!("issuer-bound-state", callback)).toBe(true);
+
+    const foreign = await connector.verifyCallbackIssuer!("https://elsewhere.example", callback).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    const missing = await connector.verifyCallbackIssuer!(null, callback).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+
+    for (const error of [foreign, missing])
+      expect(classifyCallError(error)).toMatchObject({
+        code: "connector_call_failed",
+        message: 'Connector "svc" authorization callback issuer does not match its consent; nothing was exchanged.',
+      });
+    expect(await connector.verifyCallbackIssuer!(issuer, callback)).toBe(true);
+    expect(exchanged).toEqual({ builds: 0, finished: 0 });
   });
 });
 
@@ -2656,6 +2789,25 @@ describe("remoteMcp() early renewal before dispatch", () => {
       "token",
       "tools/call Bearer access-new-2",
     ]);
+  });
+
+  it("a refused renewal on a reused connection latches it: the next write in the scope sends nothing", async () => {
+    const storage = await savedGrant(30);
+    const server = downstream();
+    server.answer.lifetime = 0;
+    const c = connector();
+    const s = scope(storage);
+    onTestFinished(() => c.closeScope?.(s));
+    await c.callTool("write", {}, s);
+    await c.callTool("write", {}, s);
+    server.answer.current = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+
+    const refused = await failureOf(c.callTool("write", {}, s));
+    const latched = await failureOf(c.callTool("write", {}, s));
+
+    expect(refused).toMatchObject({ code: "downstream_oauth_required" });
+    expect(latched).toMatchObject({ code: "downstream_oauth_required" });
+    expect(server.sent).toEqual(["token", "tools/call Bearer access-new", "tools/call Bearer access-new", "token"]);
   });
 
   it.each(layouts)("keeps renewal on a 401 for a %s grant stored without an expiry", async (layout) => {
