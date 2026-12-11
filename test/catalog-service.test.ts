@@ -1982,3 +1982,161 @@ describe("discovery on one clock", () => {
     expect((await page).entries).toHaveLength(1);
   });
 });
+
+describe("stale listing from a connector's own cache", () => {
+  const BASE = "https://connecta.test";
+  const cached = (listing: () => Promise<ToolDef[]>) => ({
+    ...connectorWith({ id: "crm", tools: listing }),
+    peekCatalog: async () => ({
+      tools: [{ name: "read_crm", annotations: { readOnlyHint: true } }],
+      fetchedAt: Date.now() - 2_000,
+      expiresAt: Date.now() - 1_000,
+    }),
+  });
+  const failing = (failure: Error) => cached(async () => Promise.reject(failure));
+  const searched = (connector: Connector, storage: KVStorage = memoryStorage()) =>
+    new CatalogService(makeRegistry([connector], { storage }), BASE, { requestScope: {} }).search({ query: "read" });
+
+  it.each([
+    {
+      code: "unavailable",
+      failure: new ConnectorCallError("unavailable", "Down.", { retryable: true, retryAfterMs: 30_000 }),
+      advice: 'Wait 30000 ms before searching with connector "crm".',
+    },
+    {
+      code: "unavailable",
+      failure: new ConnectorCallError("unavailable", "Down.", { retryable: true }),
+      advice: 'Search with connector "crm" to try it now.',
+    },
+    {
+      code: "not_found",
+      failure: new ConnectorCallError("not_found", "Gone.", { retryable: true }),
+      advice: undefined,
+    },
+    { code: "catalog_lookup_failed", failure: new Error("Broken."), advice: undefined },
+  ])(
+    "lists an expired cached catalog only when the listing fails transiently: $code",
+    async ({ code, failure, advice }) => {
+      const page = await searched(failing(failure));
+      if (advice) {
+        expect(page.entries.map((entry) => entry.tool.name)).toEqual(["read_crm"]);
+        expect(page.catalogErrors).toEqual([
+          expect.objectContaining({
+            connector: "crm",
+            code,
+            message: `Connector "crm" did not answer discovery (${code}), so its tools are listed from its last complete catalog. Calls still check the live catalog. ${advice}`,
+            stale: true,
+          }),
+        ]);
+      } else {
+        expect(page.entries).toEqual([]);
+        expect(page.catalogErrors).toEqual([
+          expect.objectContaining({
+            connector: "crm",
+            code,
+            message: `Connector "crm" catalog lookup failed (${code}).`,
+          }),
+        ]);
+        expect(page.catalogErrors[0]?.stale).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([
+    { concurrency: 6, refreshed: ["c2", "c4", "c5", "c1"] },
+    { concurrency: 3, refreshed: ["c2", "c4", "c5"] },
+  ])(
+    "refreshes at most four expired catalogs a search listed, oldest first, then in connector order, within its concurrency ($concurrency)",
+    async ({ concurrency, refreshed }) => {
+      const listings: string[] = [];
+      const listedAt = Date.now();
+      const ages = [5_000, 9_000, 1_000, 9_000, 7_000, 3_000];
+      const prefix = `refresh${concurrency}_`;
+      const connectors = ages.map((ageMs, index) => {
+        const id = `${prefix}c${index + 1}`;
+        const tools: ToolDef[] = [{ name: `read_${id}`, annotations: { readOnlyHint: true } }];
+        return {
+          ...connectorWith({
+            id,
+            tools: async () => {
+              listings.push(id);
+              return tools;
+            },
+          }),
+          peekCatalog: async () => ({ tools, fetchedAt: listedAt - ageMs, expiresAt: listedAt - ageMs + 500 }),
+        };
+      });
+      const tails: Array<Promise<unknown>> = [];
+      const requestScope = {};
+      const service = new CatalogService(makeRegistry(connectors, { storage: memoryStorage() }), BASE, {
+        requestScope,
+        defer: (work) => void tails.push(work),
+        concurrency,
+      });
+      const page = await service.search({ query: "read" });
+      expect(page.entries).toHaveLength(6);
+      expect(page.catalogErrors.map((error) => [error.connector, error.code, error.stale])).toEqual(
+        connectors.map(({ id }) => [id, "not_asked", true]),
+      );
+      expect(listings).toEqual([]);
+      openRequest(requestScope).close();
+      await Promise.all(tails);
+      expect(listings).toEqual(refreshed.map((id) => `${prefix}${id}`));
+    },
+  );
+
+  it.each([
+    { variant: "an unscoped search with a tail and a request", asks: false },
+    { variant: "a search with no tail", asks: true },
+    { variant: "a search with no request to close", asks: true },
+    { variant: "a native listing", asks: true },
+  ])("asks a connector with an expired cached catalog unless it is $variant", async ({ variant, asks }) => {
+    let listings = 0;
+    const tools: ToolDef[] = [{ name: "read_crm", annotations: { readOnlyHint: true } }];
+    const connector = {
+      ...connectorWith({
+        id: "expired_crm",
+        tools: async () => {
+          listings++;
+          return tools;
+        },
+      }),
+      peekCatalog: async () => ({ tools, fetchedAt: Date.now() - 5_000, expiresAt: Date.now() - 4_000 }),
+    };
+    const requestScope = {};
+    const service = new CatalogService(makeRegistry([connector], { storage: memoryStorage() }), BASE, {
+      ...(variant === "a search with no request to close" ? {} : { requestScope }),
+      ...(variant === "a search with no tail" ? {} : { defer: () => {} }),
+    });
+    try {
+      if (variant === "a native listing") {
+        const [entry] = await service.listCatalogs(undefined, true);
+        expect(entry && "tools" in entry ? entry.tools.map((tool) => tool.name) : entry).toEqual(["read_crm"]);
+      } else {
+        const page = await service.search({ query: "read" });
+        expect(page.entries.map((entry) => entry.tool.name)).toEqual(["read_crm"]);
+        expect(page.catalogErrors).toEqual(asks ? [] : [expect.objectContaining({ code: "not_asked", stale: true })]);
+      }
+      expect(listings).toBe(asks ? 1 : 0);
+    } finally {
+      openRequest(service.requestScope).close();
+    }
+  });
+
+  it("lists a connector skipped after a retryable call failure from its cached catalog", async () => {
+    const storage = memoryStorage();
+    let listings = 0;
+    const connector = cached(async () => {
+      listings++;
+      throw new ConnectorCallError("connector_call_failed", "Busy.", { retryable: true, retryAfterMs: 5_000 });
+    });
+    await searched(connector, storage);
+    expect(listings).toBe(1);
+    const skipped = await searched(connector, storage);
+    expect(listings).toBe(1);
+    expect(skipped.entries.map((entry) => entry.tool.name)).toEqual(["read_crm"]);
+    expect(skipped.catalogErrors).toEqual([
+      expect.objectContaining({ connector: "crm", code: "connector_call_failed", stale: true }),
+    ]);
+  });
+});
