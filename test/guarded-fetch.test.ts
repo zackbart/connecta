@@ -411,6 +411,34 @@ describe("guardedFetch() after its call or request ends", () => {
     expect(error.message).toContain("Example request belongs to a request that has already ended");
   });
 
+  it("INV-7: sends nothing through a provider call nested in a call that already ended", async () => {
+    const sent: string[] = [];
+    const send = transport({ fetch: async (input) => (sent.push(String(input)), json({ ok: true })) });
+    const outer = providerCallContext(context(), "read");
+    await expect(send({ method: "GET", path: "/self" }, providerCallContext(outer, "read"), asJson)).resolves.toEqual({
+      ok: true,
+    });
+    expect(sent).toEqual([`${BASE}/self`]);
+    closeProviderCall(outer);
+    const error = await failure(send({ method: "GET", path: "/self" }, providerCallContext(outer, "read"), asJson));
+    expect(error.message).toContain("already ended");
+    expect(sent).toEqual([`${BASE}/self`]);
+  });
+
+  it("refuses a request in the provider's words when its call ends mid-flight while its caller stays", async () => {
+    const caller = new AbortController();
+    const ctx = providerCallContext(context({ signal: caller.signal }), "read");
+    const send = transport({
+      fetch: () => {
+        closeProviderCall(ctx);
+        return new Promise<Response>(() => {});
+      },
+    });
+    const error = await failure(send({ method: "GET", path: "/self" }, ctx, asJson));
+    expect(error.message).toContain("Example request belongs to a call that has already ended");
+    expect(caller.signal.aborted).toBe(false);
+  });
+
   it("rejects with the caller's own abort reason, not a network failure", async () => {
     const controller = new AbortController();
     const reason = new Error("caller left");
