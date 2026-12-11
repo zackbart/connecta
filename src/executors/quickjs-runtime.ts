@@ -249,9 +249,9 @@ function installBridge(
 }
 
 /**
- * ExecuteResult plus a structural wall-expiry marker. Guest errors flow through
- * formatGuestError verbatim, so the timeout message text is forgeable; this
- * flag is set only by the return sites below and never from guest values.
+ * ExecuteResult plus a structural wall-expiry marker. A guest can throw the
+ * timeout's message text itself, so `timedOut` is set only when the runtime
+ * finds its own wall deadline passed, never from a guest value.
  */
 export interface QuickJsExecutionResult extends ExecuteResult {
   timedOut?: boolean;
@@ -261,8 +261,9 @@ export interface QuickJsExecutionResult extends ExecuteResult {
 
 /**
  * Execute one program inside the child. Wall time includes host waits; guest
- * CPU accumulates only while evalCode/executePendingJobs is synchronously
- * driving QuickJS, so a slow downstream does not consume the short CPU budget.
+ * CPU accrues only while the runtime synchronously drives QuickJS (evaluating
+ * code, running pending jobs, calling a guest function or dumping a guest
+ * value), so a slow downstream does not consume the short CPU budget.
  */
 export async function executeQuickJs(
   code: string,
