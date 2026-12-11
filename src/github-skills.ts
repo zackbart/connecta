@@ -38,8 +38,9 @@ export { MAX_GITHUB_SKILL_FILE_BYTES };
 /**
  * A GitHub token, or a function that returns one. The source calls the function on every read that finds no fresh
  * snapshot under the last token the function returned in this process, or under `tokenIdentity` when one is set and
- * the snapshot was not checked against that token, including reads that then serve a stored snapshot without
- * contacting GitHub. The function receives a signal that aborts when the check's deadline passes.
+ * the snapshot was not checked against that token, and on every read before the function has returned a token in
+ * this process, including reads that then serve a stored snapshot without contacting GitHub. The function receives a
+ * signal that aborts when the check's deadline passes.
  */
 export type GitHubSkillsToken = string | ((context: { signal: AbortSignal }) => string | Promise<string>);
 
@@ -59,8 +60,9 @@ export interface GitHubSkillsOptions {
   /**
    * With a token function whose tokens rotate but always read the same contents, such as GitHub App installation
    * tokens: a stable name the snapshots are stored under instead of each token, 1 to 128 printable ASCII
-   * characters without spaces. A new token revalidates the stored snapshot rather than syncing it again, after checking every
-   * stored file of it for that token, and a process that has not resolved a token yet serves it when the function fails.
+   * characters without spaces. A new token revalidates the stored snapshot rather than syncing it again, once a token has
+   * checked every stored file of it, and a process that has not resolved a token yet calls the function first and serves
+   * the snapshot, once a token has checked it, only when the function fails.
    */
   readonly tokenIdentity?: string;
   /**
@@ -104,6 +106,7 @@ const ROW_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RESTORE_AGE_MS = 15 * 24 * 60 * 60 * 1000;
 const MAX_REPAIR_BLOBS = 64;
 const MAX_CHECKED_TOKENS = 8;
+const MAX_PASSED_CHECKS = 64;
 const TOKEN_MARK = /^[0-9a-f]{32}$/;
 
 const WARNING_CODES = [
@@ -614,6 +617,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
       digests: Map<string, string>;
       remembered: { token: string; prefix: string; guard: TokenGuard | undefined } | undefined;
       identityPrefix: string | undefined;
+      passed: Set<string>;
     }
   >();
   let memo: { prefix: string; digest: string; manifest: Manifest } | undefined;
@@ -633,9 +637,12 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
         if (!binding)
           bindings.set(
             ctx.digestSecret,
-            (binding = { digests: new Map(), remembered: undefined, identityPrefix: undefined }),
+            (binding = { digests: new Map(), remembered: undefined, identityPrefix: undefined, passed: new Set() }),
           );
-        const { digests } = binding;
+        const { digests, passed } = binding;
+        const passedCheck = (prefix: string, pointer: Pointer, mark: string) => `${prefix}${pointer.digest}:${mark}`;
+        const checkedUnder = (prefix: string, pointer: Pointer, mark: string) =>
+          pointer.checked?.includes(mark) === true || passed.has(passedCheck(prefix, pointer, mark));
         const io = <A>(effect: Effect.Effect<A, unknown, Storage>): Effect.Effect<A, SyncFailure> =>
           effect.pipe(
             Effect.provideService(Storage, ctx.storage),
@@ -713,9 +720,9 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
         const vouches = (pointer: Pointer) =>
           tokenIdentity === undefined ||
           (startedWith?.guard
-            ? pointer.checked?.includes(startedWith.guard.mark) === true
+            ? checkedUnder(startedWith.prefix, pointer, startedWith.guard.mark)
             : pointer.checked !== undefined);
-        if (startedWith) {
+        if (startedWith && (tokenIdentity === undefined || startedWith.guard)) {
           if (startedWith.token !== undefined) ctx.secret(startedWith.token);
           const fresh = yield* freshSnapshot(startedWith.prefix, vouches);
           if (fresh) return fresh;
@@ -772,7 +779,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
         }
 
         function vet(prefix: string, pointer: Pointer, guard: TokenGuard): Effect.Effect<Pointer, SyncFailure> {
-          if (pointer.checked?.includes(guard.mark)) return Effect.succeed(pointer);
+          if (checkedUnder(prefix, pointer, guard.mark)) return Effect.succeed(checkedFor(pointer, guard.mark));
           return Effect.gen(function* () {
             const keys = keysFor(prefix);
             const manifest = yield* loadManifest(prefix, pointer).pipe(
@@ -818,6 +825,8 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               return yield* Effect.fail(failure("credential_in_file"));
             }
             if (broken.size > 0) return yield* Effect.fail(failure("snapshot_unreadable"));
+            if (passed.size >= MAX_PASSED_CHECKS) passed.clear();
+            passed.add(passedCheck(prefix, pointer, guard.mark));
             return checkedFor(pointer, guard.mark);
           });
         }
@@ -840,7 +849,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           pointer: Pointer,
           guard: TokenGuard | undefined,
         ): Effect.Effect<SkillSourceSnapshot, SyncFailure> {
-          if (!guard || pointer.checked?.includes(guard.mark)) return serve(prefix, pointer);
+          if (!guard || checkedUnder(prefix, pointer, guard.mark)) return serve(prefix, pointer);
           return vet(prefix, pointer, guard).pipe(
             Effect.tap(() => recordChecked(prefix, pointer, guard.mark)),
             Effect.flatMap((checked) => serve(prefix, checked)),
@@ -1279,7 +1288,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
                     for (const skill of memo.manifest.skills)
                       for (const file of skill.files) cleared.add(keys.file(file.blob, file.digest, file.writtenAt));
                 }
-                if (revision === pointer.revision) {
+                if (revision === pointer.revision && Result.isSuccess(checked)) {
                   const renewed = yield* renew(carried);
                   raw = JSON.stringify(renewed);
                 }
