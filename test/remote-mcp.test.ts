@@ -1457,6 +1457,45 @@ describe("downstream session termination", () => {
     expect(terminations).toBe(1);
   });
 
+  it("INV-7: a listing whose scope closes during the handshake ends with that abandonment, not with the closed transport", async () => {
+    const { server, clientTransport } = await connectServer();
+    closer = () => server.close();
+    const initializing = deferred<void>();
+    const sent: string[] = [];
+    const unanswered = {
+      start: () => clientTransport.start(),
+      send: async (message: Parameters<Transport["send"]>[0]) => {
+        sent.push("method" in message ? message.method : "response");
+        if ("method" in message && message.method === "initialize") initializing.resolve();
+        else await clientTransport.send(message);
+      },
+      close: () => clientTransport.close(),
+    } as Transport;
+    for (const key of ["onclose", "onerror", "onmessage"] as const) {
+      Object.defineProperty(unanswered, key, {
+        get: () => clientTransport[key],
+        set: (value) => {
+          clientTransport[key] = value as never;
+        },
+      });
+    }
+    const connector = remoteMcp("down", {
+      url: "https://unused.example/mcp",
+      versionNegotiation: "legacy",
+      _transportFactory: () => unanswered,
+    });
+    const context = { ...ctx(), requestScope: {} };
+    const listing = connector.listTools(context).catch((error: unknown) => error);
+    await initializing.promise;
+    await connector.closeScope!(context);
+    expect(await listing).toMatchObject({
+      name: "ConnectorCallError",
+      code: "timeout",
+      message: expect.stringContaining("This operation was aborted"),
+    });
+    expect(sent).toEqual(["initialize"]);
+  });
+
   it("INV-7: a scope close waits for a session acquired after it began while its own release is still running", async () => {
     const { server, clientTransport } = await connectServer();
     closer = () => server.close();
