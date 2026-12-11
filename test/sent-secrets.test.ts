@@ -2548,6 +2548,22 @@ describe("INV-5: the sent-secret string checker", () => {
     expect(secrets.redact([nine, eight])).toEqual(["[redacted]", "[redacted]"]);
   });
 
+  it("withholds a bounded read whole once a layer of it is escaped deeper than eight layers", () => {
+    const secrets = credential("31415926");
+    expect(secrets.redactOpenTail(`public ${escaped('p"u"b"l"i"c', 9)}`)).toBe("[redacted]");
+    expect(secrets.redactOpenTail(`public ${escaped('p"u"b"l"i"c', 8)}`)).toBe(`public ${escaped('p"u"b"l"i"c', 8)}`);
+  });
+
+  it("withholds a part whose base64, or the base64 inside it, the work budget cannot decode", () => {
+    const run = btoa("public words here!");
+    const fits = submitted(["qq"]).redact([`[${".".repeat(67_108_860)}`, run]);
+    expect(sizes(fits)).toEqual([67_108_861, run]);
+    expect(sizes(submitted(["qq"]).redact([`[${".".repeat(67_108_861)}`, run]))).toEqual([67_108_862, "[redacted]"]);
+    const outer = btoa(btoa("public words here"));
+    expect(sizes(submitted(["qq"]).redact([`[${".".repeat(67_108_856)}`, outer]))).toEqual([67_108_857, outer]);
+    expect(sizes(submitted(["qq"]).redact([`[${".".repeat(67_108_857)}`, outer]))).toEqual([67_108_858, "[redacted]"]);
+  }, 120_000);
+
   it("withholds a part whose text views the work budget cannot pay for", () => {
     const secrets = privateBudget();
     const fits = `+${".".repeat(31_580_640)}`;
@@ -2572,6 +2588,32 @@ describe("INV-5: the sent-secret string checker", () => {
     expect(credential(CREDENTIAL).redact([CREDENTIAL, "Zq9w-more"])).toEqual(["[redacted]", "Zq9w-more"]);
   });
 
+  it("keeps a declared field that already holds the placeholder when a later round matches across it", () => {
+    const secrets = submitted(["acted][red"], credential(CREDENTIAL));
+    expect(secrets.redact({ uri: "file:///a", blob: "[redacted]", note: CREDENTIAL })).toEqual({
+      uri: "file:///a",
+      blob: "[redacted]",
+      note: "[redacted]",
+    });
+  });
+
+  it("withholds short parts whose replacements lengthen a run past what the set cannot check", () => {
+    const unchecked = new SentSecrets();
+    for (let index = 0; index < 97; index++)
+      unchecked.identifier(`${"~".repeat(250)}${String(index).padStart(8, "0")}`);
+    for (const units of [8, 11, 14, 17, 23])
+      unchecked.identifier(`q${String(units).padStart(3, "0")}${"~".repeat(units - 4)}`);
+    unchecked.add("31415926");
+    const kept = ["public words", "more public text", "a few more"];
+    expect(unchecked.redact(kept)).toEqual(kept);
+    expect(unchecked.redact(["3141", 5926, "public words", "more public text"])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+    ]);
+  });
+
   it("withholds every part a round reads once the work budget cannot pay for the round", () => {
     const secrets = submitted(["g".repeat(524_289)]);
     expect(sizes(secrets.redact(["ab", `[${".".repeat(67_108_861)}`]))).toEqual(["ab", "[redacted]"]);
@@ -2579,6 +2621,14 @@ describe("INV-5: the sent-secret string checker", () => {
       "[redacted]",
       "[redacted]",
     ]);
+    const declared = (units: number) =>
+      submitted(["g".repeat(524_289)]).redact({
+        a: "ab",
+        b: { uri: "u", blob: "QUJD" },
+        c: `[${".".repeat(units - 1)}`,
+      });
+    expect(declared(67_108_859)).toEqual({ a: "ab", b: { uri: "u", blob: "QUJD" }, c: "[redacted]" });
+    expect(declared(67_108_860)).toEqual({ a: "[redacted]", b: { uri: "[redacted]", blob: "" }, c: "[redacted]" });
   }, 120_000);
 
   it("withholds a number a retry kept when another part of the retry could not be checked", () => {
@@ -2607,6 +2657,18 @@ describe("INV-5: the sent-secret string checker", () => {
     ).toEqual(["xx[redacted]", "[redacted]", "[redacted]yy", "public words", "[redacted]"]);
     const numbers = submitted(["qq"], credential("31415926"));
     expect(sizes(numbers.redact([huge, "3141", 5926]))).toEqual(["[redacted]", "[redacted]", 5926]);
+  }, 120_000);
+
+  it("withholds kept leaves whose seam the work budget cannot check, and a leaf escaped too deep checked alone", () => {
+    const half = ".".repeat(16_777_000);
+    expect(sizes(privateBudget().redact([half, half, ".".repeat(500)]))).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+    ]);
+    const huge = ".".repeat(33_554_433);
+    expect(sizes(privateBudget().redact([escaped('p"u"b"l"i"c', 9), huge]))).toEqual(["[redacted]", "[redacted]"]);
+    expect(sizes(privateBudget().redact(["public words", huge]))).toEqual(["public words", "[redacted]"]);
   }, 120_000);
 
   it("rechecks only the parts a round changed and their seams, keeping a neighbour that would not fit again", () => {
