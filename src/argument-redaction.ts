@@ -315,7 +315,7 @@ function applied(args: unknown, plan: Plan, visit: (value: unknown) => void): bo
  * that echo redaction cannot place makes every argument value private once one of its
  * subschemas holds a `writeOnly` other than `false` or a reference that cannot be
  * followed; argument names join them unless every schema applying to the arguments
- * object itself can be placed and the schema opens no nested `$id` resource. A schema
+ * object itself can be placed and the schema opens no nested `$id` or `id` resource. A schema
  * object's answer is remembered, never anything derived from the arguments. */
 export function visitPrivateCallArguments(args: unknown, schema: JsonSchema, visit: (value: unknown) => void): void {
   if (schema === null || typeof schema !== "object") return;
