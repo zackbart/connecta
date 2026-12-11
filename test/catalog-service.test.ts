@@ -1217,6 +1217,12 @@ describe("discovery on one clock", () => {
       vi
         .spyOn(subtle, "importKey")
         .mockImplementation(((...args: unknown[]) => tracked(importKey(...args))) as typeof subtle.importKey),
+      ...(["digest", "verify", "encrypt", "decrypt", "deriveBits", "deriveKey"] as const).map((method) => {
+        const original = (subtle[method] as (...args: unknown[]) => Promise<unknown>).bind(subtle);
+        return vi
+          .spyOn(subtle, method)
+          .mockImplementation(((...args: unknown[]) => tracked(original(...args))) as never);
+      }),
     ];
     onTestFinished(() => {
       for (const spy of spies) spy.mockRestore();
@@ -1228,6 +1234,10 @@ describe("discovery on one clock", () => {
     const events: string[] = [];
     const seen = new Map<string, number>();
     const waiting: Array<{ label: string; count: number; resolve: () => void }> = [];
+    let ended = false;
+    onTestFinished(() => {
+      ended = true;
+    });
     const note = (label: string) => {
       events.push(`${label} @${Date.now() - T0}`);
       seen.set(label, (seen.get(label) ?? 0) + 1);
@@ -1235,10 +1245,26 @@ describe("discovery on one clock", () => {
         if ((seen.get(waiter.label) ?? 0) >= waiter.count) waiter.resolve();
         else waiting.push(waiter);
     };
+    const stalls = async (label: string, count: number) => {
+      let progress = { events: events.length, now: Date.now(), at: performance.now(), idle: 0 };
+      while (!ended && (seen.get(label) ?? 0) < count) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (webCryptoInFlight > 0 || events.length !== progress.events || Date.now() !== progress.now)
+          progress = { events: events.length, now: Date.now(), at: performance.now(), idle: 0 };
+        else if (++progress.idle >= 1_000 && performance.now() - progress.at >= 1_000)
+          expect(
+            seen.get(label) ?? 0,
+            `the scripted timeline ended before "${label}" #${count}: ${events.join(", ")}`,
+          ).toBeGreaterThanOrEqual(count);
+      }
+    };
     const reached = (label: string, count = 1) =>
       (seen.get(label) ?? 0) >= count
         ? Promise.resolve()
-        : new Promise<void>((resolve) => waiting.push({ label, count, resolve }));
+        : new Promise<void>((resolve, reject) => {
+            waiting.push({ label, count, resolve });
+            stalls(label, count).catch(reject);
+          });
     const next = (label: string) => reached(label, (seen.get(label) ?? 0) + 1);
     return { events, note, reached, next };
   }
