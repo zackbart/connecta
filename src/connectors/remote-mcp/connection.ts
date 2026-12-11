@@ -27,6 +27,7 @@ import {
   type ListingBinding,
 } from "../../catalog-cache.js";
 import { ConnectorCallError, isAccessRefusal, resendAdvice } from "../../errors.js";
+import { deriveContext } from "../../derived-context.js";
 import { carryFailureFacts, failureRecord, logFailure } from "../../operator-record.js";
 import { CONNECTA_VERSION } from "../../version.js";
 import { oauthSealerFor } from "../../oauth-sealing.js";
@@ -112,7 +113,7 @@ export function remoteMcpConnection(
   | "cachedCatalog"
   | "peekCatalog"
   | "cacheOwner"
-  | "reset"
+  | "retire"
   | "states"
 > {
   const {
@@ -228,7 +229,7 @@ export function remoteMcpConnection(
       const owned = state;
       owner.own(() => {
         void closeConnectionScope(owned);
-        reset(owned);
+        retire(owned);
       });
     }
     return state;
@@ -294,7 +295,7 @@ export function remoteMcpConnection(
         resourceOrigin: destination.origin,
       },
     );
-    if (state) state.provider = provider;
+    if (state && !isClosed(state)) state.provider = provider;
     return provider;
   };
 
@@ -309,6 +310,11 @@ export function remoteMcpConnection(
     state.connectedGeneration = null;
     state.admittedEpoch = null;
     state.credentialDigest = null;
+  };
+
+  const retire = (state: ConnectionState) => {
+    reset(state);
+    state.attemptProvider = null;
   };
 
   const closeHalf = (state: ConnectionState): void => {
@@ -645,11 +651,12 @@ export function remoteMcpConnection(
     negotiation: Preread["negotiation"],
     observed: ObservedGrant | undefined,
   ): Effect.Effect<Client, unknown> => {
+    const handshakeAbort = new AbortController();
+    ctx = deriveContext(ctx, { signal: handshakeAbort.signal });
     const owned = () => state.connecting === attempt && !isClosed(state);
     return Effect.gen(function* () {
       const connectionAbort = new AbortController();
       const lease = Scope.forkUnsafe(state.scope);
-      const handshakeAbort = new AbortController();
       const held: { client: Client | null; transport: Transport | null } = {
         client: null,
         transport: null,
@@ -840,7 +847,7 @@ export function remoteMcpConnection(
               rt.withoutCredential(ctx, err, credentialValue, credentialFramed),
               "MCP handshake",
               t,
-              [ctx.signal, connectionAbort.signal, handshakeAbort.signal],
+              [connectionAbort.signal, handshakeAbort.signal],
             ),
           ),
           Effect.tapError((error) =>
@@ -920,7 +927,7 @@ export function remoteMcpConnection(
     cachedCatalog,
     peekCatalog,
     cacheOwner,
-    reset,
+    retire,
     states,
   };
 }

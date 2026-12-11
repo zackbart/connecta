@@ -81,6 +81,58 @@ const NAMED_SCHEMA_MAPS = new Set(["properties", "$defs", "definitions", ...SCHE
 const COMPILED_KEYWORD_SET = new Set(COMPILED_KEYWORDS);
 const IN_PLACE_SUBSCHEMA_KEYWORDS = ["not", "if", "then", "else", "propertyNames"];
 
+const SCHEMA_EXAMPLE_KEYWORDS = new Set(["examples", "default"]);
+const SCHEMA_NAME_KEYWORDS = new Set([
+  "required",
+  "dependentRequired",
+  "$ref",
+  "$dynamicRef",
+  "$id",
+  "$anchor",
+  "$dynamicAnchor",
+  "enum",
+  "const",
+  "x-mcp-header",
+]);
+type NamePlace = "schema" | "names" | "verbatim";
+
+function namePlace(place: NamePlace, key: string, child: unknown): NamePlace {
+  if (place === "verbatim") return "verbatim";
+  if (place === "names") return Array.isArray(child) ? "verbatim" : "schema";
+  if (SCHEMA_NAME_KEYWORDS.has(key)) return "verbatim";
+  return NAMED_SCHEMA_MAPS.has(key) ? "names" : "schema";
+}
+
+/** Whether `served` keeps every name of `listed` that a caller sends back or a reference
+ * resolves: each object key outside `examples` and `default` values, and every `required`,
+ * `dependentRequired` and `dependencies` entry, `$ref`, `$dynamicRef`, `$id`, `$anchor`,
+ * `$dynamicAnchor`, `enum`, `const` and `x-mcp-header` value. Other strings, such as
+ * `description`, `title` and `pattern`, are not names. */
+export function schemaNamesKept(listed: unknown, served: unknown): boolean {
+  const pending: [unknown, unknown, NamePlace][] = [[listed, served, "schema"]];
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const [left, right, place] = next;
+    if (Object.is(left, right)) continue;
+    if (!isObject(left) || !isObject(right)) {
+      if (place === "verbatim" || isObject(left) || isObject(right)) return false;
+      continue;
+    }
+    const keys = Object.keys(left);
+    const servedKeys = Object.keys(right);
+    if (keys.some((key, index) => key !== servedKeys[index])) return false;
+    for (const key of keys) {
+      if (place === "schema" && SCHEMA_EXAMPLE_KEYWORDS.has(key)) continue;
+      const child = (left as Record<string, unknown>)[key];
+      pending.push([child, (right as Record<string, unknown>)[key], namePlace(place, key, child)]);
+    }
+  }
+  return true;
+}
+
+function isObject(value: unknown): value is object {
+  return value !== null && typeof value === "object";
+}
+
 type Position = "schema" | "map" | "dependencies" | "resource";
 interface PrivateSchema {
   plan: Plan | undefined;
