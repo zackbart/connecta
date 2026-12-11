@@ -2752,6 +2752,58 @@ describe("api() oauth access boundaries", () => {
     expect(cancelled).toBe(true);
   });
 
+  it("INV-6: hands a redirect back unfollowed, and reads every answer's text and JSON as bytes", async () => {
+    const provider = fakeProvider();
+    install(provider);
+    const connector = api("ccb", {
+      oauth: OAUTH,
+      tools: [
+        {
+          name: "read",
+          description: "Read an answer as text and as JSON",
+          annotations: { readOnlyHint: true },
+          handler: async (_args, ctx) => {
+            const moved = await ctx.oauth!.fetch(`${API}/moved`);
+            const answer = await ctx.oauth!.fetch(`${API}/me`);
+            return {
+              moved: moved.status,
+              location: moved.headers.get("location"),
+              text: await answer.clone().text(),
+              json: await answer.json(),
+            };
+          },
+        },
+      ],
+    });
+    const registry = makeRegistry([connector]);
+    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+    const redirects: Array<RequestRedirect | undefined> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+        redirects.push(init.redirect);
+        if (String(input) === `${API}/moved`)
+          return new Response(null, { status: 302, headers: { location: "https://elsewhere.test/me" } });
+        return new Response('{"owner":"alice"}', { headers: { "content-type": "application/x-planted; note=quoted" } });
+      }),
+    );
+    const text = vi.spyOn(Response.prototype, "text");
+    const json = vi.spyOn(Response.prototype, "json");
+    onTestFinished(() => {
+      text.mockRestore();
+      json.mockRestore();
+    });
+    expect(await connector.callTool("read", {}, registry.contextFor("ccb", BASE))).toEqual({
+      moved: 302,
+      location: "https://elsewhere.test/me",
+      text: '{"owner":"alice"}',
+      json: { owner: "alice" },
+    });
+    expect(redirects).toEqual(["manual", "manual"]);
+    expect(text).not.toHaveBeenCalled();
+    expect(json).not.toHaveBeenCalled();
+  });
+
   it("INV-3 INV-5: plain ctx.fetch carries no grant, even to an API origin, and its sent credentials are redacted", async () => {
     const provider = fakeProvider();
     const elsewhere: Array<string | null> = [];
