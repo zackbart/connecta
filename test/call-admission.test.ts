@@ -1,7 +1,11 @@
 import { recordToolActivity } from "../src/activity.js";
 import { describe, expect, it, vi } from "vitest";
 import { connectorWith } from "./fixtures/connectors.js";
-import { CallAdmissionError, ConnectorCallAdmissionController, type CallAdmissionPermit } from "../src/call-admission.js";
+import {
+  CallAdmissionError,
+  ConnectorCallAdmissionController,
+  type CallAdmissionPermit,
+} from "../src/call-admission.js";
 import { chargeConnectorCall } from "../src/call-admission-context.js";
 import { buildSandboxProviders } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";

@@ -262,7 +262,9 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
 
   it("INV-6: returns the guest module's startup SyntaxError as the program's result instead of throwing it", async () => {
     const guest = await harness({
-      failLoad: new Error("Failed to start Worker:\nUncaught SyntaxError: Unexpected token '}'\n    at connecta-guest.js:5:3"),
+      failLoad: new Error(
+        "Failed to start Worker:\nUncaught SyntaxError: Unexpected token '}'\n    at connecta-guest.js:5:3",
+      ),
     });
     expect(await guest.executor.execute("async () => 1", []).catch((error: unknown) => error)).toEqual({
       result: undefined,
