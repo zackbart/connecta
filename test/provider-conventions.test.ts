@@ -72,7 +72,8 @@ const HAND_WRITTEN: Readonly<Record<HandWrittenId, Convention>> = {
     fix: "Declare the input schema as a closed object with its required list, and keep it to keywords the validator evaluates.",
     decided: {
       in: "this suite",
-      reviewOnly: "Nested closedness, nested property descriptions, enums and explicit bounds.",
+      reviewOnly:
+        "An accurate required list, nested closedness, nested property descriptions, enums and explicit bounds.",
     },
   },
   H6: {
@@ -109,7 +110,11 @@ const HAND_WRITTEN: Readonly<Record<HandWrittenId, Convention>> = {
     statement:
       "One pagination convention per connector: an explicit page argument, an opaque cursor passed back verbatim, a default page size below the provider maximum, and exactly one branchable hasMore-shaped signal. Continuation is stated in the schema where the agent acts, never in the guide, so no guide line names a tool an excluded product removed. Only a hatch can report more data it cannot continue. An endpoint that paginates differently says so in schema and guide.",
     fix: "Describe continuation on the cursor argument and the page output, and drop the guide's paging section.",
-    decided: { in: "this suite" },
+    decided: {
+      in: "this suite",
+      reviewOnly:
+        "A default page size below the provider maximum, and the guide line for an endpoint that paginates differently.",
+    },
   },
   H11: {
     statement:
@@ -124,7 +129,11 @@ const HAND_WRITTEN: Readonly<Record<HandWrittenId, Convention>> = {
     statement:
       "One operator credential slot with a labeled field per secret, and a testCredential or testCredentials that makes the cheapest call proving the secret is live and reports the identity or workspace it reached. A delegated provider declares neither, and an OAuth provider authorizes through startAuth instead. Nothing probes a credential behind the operator's back.",
     fix: "Declare the credential slot and a testCredential, or for delegated or OAuth access declare no credential at all.",
-    decided: { in: "this suite" },
+    decided: {
+      in: "this suite",
+      reviewOnly:
+        "A labeled field per secret, a test that makes the cheapest proving call and reports what it reached, and no probe the operator did not ask for.",
+    },
   },
   H13: {
     statement:
@@ -277,12 +286,18 @@ function fixedLastPage(hasMore: any): boolean {
 }
 
 const CHECKS = {
-  H2: ({ tools, conventions }: Audited) =>
-    tools.flatMap((tool) => {
+  H2: ({ tools, conventions }: Audited) => {
+    const hatchPrefixes = new Set(
+      tools.filter((tool) => HATCH_NAME.test(tool.name)).map((tool) => tool.name.split("_api_")[0]!),
+    );
+    return tools.flatMap((tool) => {
       if (!SNAKE_CASE.test(tool.name)) return [`${tool.name}: not snake_case`];
-      if (HATCH_NAME.test(tool.name) || conventions.verbs.includes(tool.name.split("_")[0]!)) return [];
-      return [`${tool.name}: opens with an unlisted verb`];
-    }),
+      if (HATCH_NAME.test(tool.name)) return [];
+      const verb = tool.name.split("_")[0]!;
+      if (hatchPrefixes.has(verb)) return [`${tool.name}: opens with its hatch prefix, not a verb`];
+      return conventions.verbs.includes(verb) ? [] : [`${tool.name}: opens with an unlisted verb`];
+    });
+  },
   H5: ({ tools }: Audited) =>
     tools.flatMap((tool) => {
       const schema = tool.inputSchema as Record<string, unknown>;
@@ -386,17 +401,29 @@ function proxiesAmong(kinds: Readonly<Record<string, string>>): string[] {
     .map(([name]) => name);
 }
 
+interface Excused {
+  readonly because: string;
+  readonly excuses: RegExp;
+}
+
 interface Exemption {
   readonly auditedAs: Conventions;
-  readonly exemptFrom: Readonly<Partial<Record<CheckedId, string>>>;
+  readonly exemptFrom: Readonly<Partial<Record<CheckedId, Excused>>>;
 }
 
 const UNAUDITED: Readonly<Record<string, Exemption>> = {
   github: {
     auditedAs: { verbs: [], auth: "credential" },
     exemptFrom: {
-      H2: "Its fixture lists no verbs for its names to open with.",
-      H12: "Its GitHub App credential has no testCredential or testCredentials for the operator's Test action to run.",
+      H2: {
+        because: "Its fixture lists no verbs for its names to open with.",
+        excuses: /^[a-z][a-z0-9_]*: opens with an unlisted verb$/,
+      },
+      H12: {
+        because:
+          "Its GitHub App credential has no testCredential or testCredentials for the operator's Test action to run.",
+        excuses: /^no testCredential or testCredentials$/,
+      },
     },
   },
 };
@@ -476,6 +503,16 @@ const VIOLATIONS: readonly [CheckedId, Audited, readonly unknown[]][] = [
   ["H2", auditing({ tools: [tool("listRecords")] }), ["listRecords: not snake_case"]],
   ["H2", auditing({ tools: [tool("fetch_records")] }), ["fetch_records: opens with an unlisted verb"]],
   ["H2", auditing({ tools: [tool("acme_api")] }), ["acme_api: opens with an unlisted verb"]],
+  ["H2", auditing({ tools: [tool("listing_records")] }), ["listing_records: opens with an unlisted verb"]],
+  ["H2", auditing({ tools: [tool("acme_api_read_all")] }), ["acme_api_read_all: opens with an unlisted verb"]],
+  [
+    "H2",
+    auditing({
+      tools: [tool("acme_api_read"), tool("acme_records")],
+      conventions: { verbs: ["list", "acme"], auth: "delegated" },
+    }),
+    ["acme_records: opens with its hatch prefix, not a verb"],
+  ],
   [
     "H5",
     auditing({ tools: [tool("list_rows", { inputSchema: { type: "array" } })] }),
@@ -587,8 +624,17 @@ const VIOLATIONS: readonly [CheckedId, Audited, readonly unknown[]][] = [
     auditing({ connector: {}, conventions: { verbs: [], auth: "credential" } }),
     ["no operator credential", "no testCredential or testCredentials"],
   ],
+  [
+    "H12",
+    auditing({
+      connector: { credential: { fields: [] } as never, testCredential: {} as never },
+      conventions: { verbs: [], auth: "credential" },
+    }),
+    ["no testCredential or testCredentials"],
+  ],
   ["H13", auditing({ connector: { usageGuide: "# Acme" } }), ["usageGuide is not structured"]],
   ["H13", auditing({ connector: {} }), ["usageGuide is not structured"]],
+  ["H13", auditing({ connector: { usageGuide: { content: "# Acme", summary: "" } } }), ["guide declares no summary"]],
   [
     "H13",
     auditing({ connector: { usageGuide: { content: "# Acme\n\nundefined" } } }),
@@ -649,7 +695,7 @@ describe("the convention table", () => {
   });
 
   it("audits hand-written api() providers only, so P1–P13 wait for a hosted-MCP proxy to ship", () => {
-    expect(proxiesAmong({ crm: "api", tickets: "hosted" })).toEqual(["tickets"]);
+    expect(proxiesAmong({ crm: "api", tickets: "hosted", relay: "mcp" })).toEqual(["tickets", "relay"]);
     expect(proxiesAmong(providerKinds), (Object.keys(PROXY) as ProxyId[]).map(breaks).join("\n")).toEqual([]);
   });
 
@@ -664,9 +710,16 @@ describe("the convention table", () => {
       const connector = providerFixtures.find((fixture) => fixture.name === name)!.create();
       const audited: Audited = { connector, tools: await connector.listTools(CONTEXT), conventions: auditedAs };
       for (const id of CHECKED) {
-        const reason = exemptFrom[id];
-        if (reason === undefined) expect(CHECKS[id](audited), `${name} ${breaks(id)}`).toEqual([]);
-        else expect(CHECKS[id](audited), `${name} no longer needs its ${id} exemption: ${reason}`).not.toEqual([]);
+        const found = CHECKS[id](audited);
+        const exemption = exemptFrom[id];
+        if (exemption === undefined) expect(found, `${name} ${breaks(id)}`).toEqual([]);
+        else {
+          expect(found, `${name} no longer needs its ${id} exemption: ${exemption.because}`).not.toEqual([]);
+          expect(
+            found.filter((finding) => !exemption.excuses.test(finding)),
+            `${name} ${breaks(id)} Exempt only because: ${exemption.because}`,
+          ).toEqual([]);
+        }
       }
     }
   });
@@ -830,7 +883,7 @@ describe("hatch details list selectable response fields, hint withheld ones, and
   const IN_BAND_ENVELOPES: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
     breeze: { success: true, errors: null },
     cloudflare: { success: true },
-    granola: { hasMore: false, cursor: null, id: "not_abcdefghij1234" },
+    granola: { hasMore: false, cursor: null, id: GRANOLA_NOTE_ID },
     overflow: { totalCount: 1 },
     stripe: { has_more: false },
     tithely: { status: "success" },
@@ -1000,7 +1053,7 @@ describe("hatch details list selectable response fields, hint withheld ones, and
       ),
     );
     expect(reduced.data.url).not.toContain("private-route");
-    expect(new URL(reduced.data.url).origin).toBe("https://hooks.example");
+    expect(reduced.data.url).toBe("https://hooks.example/[redacted]");
   });
 
   it.each([
