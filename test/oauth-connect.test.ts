@@ -751,6 +751,15 @@ describe("clerk OAuth connection", () => {
     revoked.revoke();
     expect((await revoked.callback("alice")).status).toBe(400);
     expect(revoked.finishAuth).not.toHaveBeenCalled();
+    const consumeAuthError = vi.fn(async () => {});
+    const denied = setup("clerk", "personal", { hooks: { consumeAuthError } });
+    const begun = await denied.browser((await denied.authorize()).authorizationUrl, "alice");
+    const state = new URL(begun.headers.get("Location")!).searchParams.get("state")!;
+    denied.revoke();
+    expect(
+      (await denied.browser(`${BASE}/oauth/callback/service?error=access_denied&state=${state}`, "alice")).status,
+    ).toBe(400);
+    expect(consumeAuthError).not.toHaveBeenCalled();
   });
 
   it("rejects tampered, expired, and cross-connector handoffs", async () => {
