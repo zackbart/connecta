@@ -78,6 +78,33 @@ describe("describeConfig", () => {
     expect(JSON.stringify(custom.describeConfig())).not.toContain("SENTINEL");
     await custom.close();
   });
+  it("returns the one description built at construction on every call", async () => {
+    const app = createConnecta({ readOnly: false, connectors: [], executor, logger: "silent" });
+    try {
+      expect(app.describeConfig()).toBe(app.describeConfig());
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("names a custom executor by its own class even after Connecta wraps it in code admission", async () => {
+    class SandboxRunner {
+      async execute() {
+        return { result: null };
+      }
+    }
+    const app = createConnecta({
+      readOnly: false,
+      connectors: [],
+      executor: customExecutor(new SandboxRunner(), { lifecycle: "self-managed" }),
+      logger: "silent",
+    });
+    try {
+      expect(app.describeConfig().executor.name).toBe("SandboxRunner");
+    } finally {
+      await app.close();
+    }
+  });
 
   it("reports provenance from what code set, never from a store's or connector's unchecked claims", async () => {
     const db = { prepare: () => ({ bind: () => ({}) }), batch: async () => [] } as never;

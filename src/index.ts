@@ -73,15 +73,6 @@ export interface Connecta {
   close: () => Promise<void>;
 }
 
-/**
- * Validate declared pools against the connector set and the members against
- * auth and agents. Everything checkable at construction throws here: a
- * malformed name, an unparseable grant, an unknown connector id, a tool
- * address on an `api()` connector whose static catalog lacks it, and an empty,
- * ambiguous, unknown, or repeated member. Remote catalogs load lazily, so
- * their addresses are checked at catalog load instead and stay unreachable
- * until they match.
- */
 function resolvePools(
   pools: ResolvedConfig["pools"],
   inherited: { readOnly: boolean; authElicitation: boolean },
@@ -90,9 +81,6 @@ function resolvePools(
 ): Map<string, ResolvedPool> {
   const resolved = new Map<string, ResolvedPool>();
   if (!pools) return resolved;
-  // The schema has already refused a pool that is not an object, a missing or
-  // non-array `tools` or `members`, and a misspelled key; the retired `grant`
-  // is refused there with its replacement named.
   for (const [name, pool] of Object.entries(pools)) {
     if (!POOL_NAME_RE.test(name)) {
       throw new Error(`ConnectaConfig.pools: pool name "${name}" must match [a-z0-9_-]+`);
@@ -138,7 +126,6 @@ function resolvePools(
         `ConnectaConfig.pools.${name}.executeCode needs surface: "native"; the meta surface always includes execute_code.`,
       );
     }
-    // A pool inherits the deployment value unless it sets its own, either way.
     resolved.set(
       name,
       Object.freeze({
@@ -223,14 +210,6 @@ function resolvePoolSkills(name: string, value: readonly unknown[], registry: Re
   return Object.freeze(ids);
 }
 
-/**
- * Connector `members` (#1377) must not leak the connector or strand its auth.
- * A self-hosted client metadata document is public at a path named by the
- * connector id, so a restricted connector registers its OAuth client
- * statically or by a document hosted elsewhere. A restricted shared OAuth
- * connector needs some maintainer able to connect it: one it lists, who sees
- * it at plain `/mcp`, or the operator UI, which administers every connector.
- */
 function assertConnectorMembersManageable(
   config: ResolvedConfig,
   connectorMembers: ReadonlyMap<string, readonly Member[]>,
@@ -254,14 +233,11 @@ function assertConnectorMembersManageable(
   }
 }
 
-/** Construction warnings for valid but usually unintended deployment choices. */
 function warnInsecureConfig(config: ResolvedConfig): void {
   const { auth: inboundAuth, logger } = config;
   const oauthConnectors = config.connectors.filter((c) => c.finishAuth);
   const hasCredentialConnector = config.connectors.some((c) => c.credential);
 
-  // Static API headers can carry secrets without declaring credential hooks.
-  // Any configured connector warrants the open-deployment warning.
   if (inboundAuth.length === 0 && config.connectors.length > 0) {
     logger.warn(
       "[connecta] running with no inbound authentication: any caller can " +
@@ -273,9 +249,6 @@ function warnInsecureConfig(config: ResolvedConfig): void {
     );
   }
 
-  // Unset publicUrl: everything built from the deployment's own URL follows the
-  // inbound request, whose Host (and X-Forwarded-Proto on Node) the caller
-  // chooses. Clerk without any publicUrl has already refused construction.
   if (!config.publicUrl && (oauthConnectors.length > 0 || inboundAuth.length > 0)) {
     logger.warn(
       "[connecta] publicUrl is unset: the URLs this deployment hands out, including " +
@@ -287,9 +260,6 @@ function warnInsecureConfig(config: ResolvedConfig): void {
     );
   }
 
-  // Branding URLs that failed their scheme gate. Rendering silently falls back
-  // (a bad URL must not take the page down), so this warning is the only way an
-  // operator learns their value never reached the page.
   const dropped = droppedBrandingUrls(config.ui?.branding);
   if (dropped.length > 0) {
     logger.warn(
@@ -299,10 +269,6 @@ function warnInsecureConfig(config: ResolvedConfig): void {
     );
   }
 
-  // Theme tokens are written into a `:root` block, so each is gated
-  // syntactically and a rejected value takes the stylesheet's default. Same
-  // reason as the branding URLs above: the page still renders, so without this
-  // line the only evidence is that the operator's color never showed up.
   const droppedTheme = droppedThemeTokens(config.ui?.branding?.theme);
   if (droppedTheme.length > 0) {
     logger.warn(
@@ -313,16 +279,6 @@ function warnInsecureConfig(config: ResolvedConfig): void {
     );
   }
 
-  // Operator shells render exactly one provider's browser sign-in config — the
-  // first that offers one, matching the server route's `find` — and that
-  // provider's URLs reach the browser: frontendApiUrl as the loader's
-  // `<script src>`, signInUrl/signUpUrl as the addresses ClerkJS navigates to.
-  // Gate-or-drop like a branding href: rendering drops a rejected value and the
-  // operator page then reports that Clerk could not load or quietly signs in
-  // through Clerk's defaults — both confusing symptoms without this line naming
-  // the cause. Checking only the rendered provider keeps the claim true — a
-  // later provider's uiAuth never reaches the page, so there is nothing there
-  // to warn about.
   const uiAuthProvider = inboundAuth.find((provider) => provider.uiAuth);
   const droppedUiAuth = droppedUiAuthUrls(uiAuthProvider?.uiAuth);
   if (uiAuthProvider && droppedUiAuth.length > 0) {
@@ -337,11 +293,6 @@ function warnInsecureConfig(config: ResolvedConfig): void {
     );
   }
 
-  // A credential test hook that cannot test the declared credential shape.
-  // The shape picks the hook (see `credentialTestRule`) and the other one is
-  // never substituted, so the connection offers no Test action in the operator
-  // UI and the route answers 400. Without this line the only way to discover
-  // the mistake is to click a button that isn't there.
   for (const connector of config.connectors) {
     const { mismatch } = credentialTestRule(connector);
     if (!mismatch) continue;
@@ -353,10 +304,6 @@ function warnInsecureConfig(config: ResolvedConfig): void {
     );
   }
 
-  // OAuth connectors whose callback cannot perform a state/CSRF check. The
-  // public route refuses every callback for these connectors rather than hand
-  // an unverified code to finishAuth, so this warning explains why auth cannot
-  // complete instead of describing a vulnerability the server permits.
   for (const connector of oauthConnectors) {
     if (!connector.verifyState) {
       logger.warn(
@@ -370,8 +317,6 @@ function warnInsecureConfig(config: ResolvedConfig): void {
 }
 
 export function createConnecta(config: ConnectaConfig): Connecta {
-  // Every structural check runs here, before any work: what comes back is the
-  // configuration the deployment runs with, defaults applied once.
   const { input, resolved } = readConfig(config);
   const routes = deploymentRoutes(config);
   const { logger } = resolved;
@@ -440,8 +385,6 @@ export function createConnecta(config: ConnectaConfig): Connecta {
         "above it if your MCP clients allow requests that long.",
     );
   }
-  // Read the identity off the configured executor, before any wrapper hides
-  // it behind an anonymous object literal.
   const configuredExecutorName = executorName(executor);
   const executorAdmits = isAdmittingExecutor(executor);
   if (!executorAdmits) {
@@ -454,7 +397,6 @@ export function createConnecta(config: ConnectaConfig): Connecta {
         "executor's concurrency and queue options instead.",
     );
   }
-  // Built once, from values construction already validated; never per call.
   const description = describeConfig({
     registry,
     raw: input,
@@ -515,9 +457,6 @@ export type {
 } from "./provider.js";
 export { ConnectorCallError } from "./errors.js";
 export type { ConnectorCallErrorCode, CallErrorDetails } from "./errors.js";
-// The same argument validation api() performs, usable by connectors that
-// implement the Connector interface directly. Returns the error rather than
-// throwing so the caller decides what to do with it.
 export { validateToolInput } from "./validate.js";
 export type { ValidateToolInputOptions } from "./validate.js";
 export { memoryStorage } from "./storage/memory.js";
@@ -530,9 +469,6 @@ export type {
   GuestBlock,
   GuestNativeBlock,
 } from "./guest-types.js";
-// Registry is reachable through `Connecta.registry`, so its type is public;
-// the class itself, the credential vault, and the meta-tool/sandbox factories
-// are internal factoring and are deliberately not part of the API surface.
 export type { Registry } from "./registry.js";
 
 export type {

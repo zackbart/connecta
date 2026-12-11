@@ -91,6 +91,7 @@ describe("ConnectaConfig boundary", () => {
     wrapped.admissionSnapshot?.();
     const app = createConnecta({ readOnly: false, connectors: [], executor: wrapped, logger: "silent" });
     await app.close();
+    await Promise.all([app.close(), app.close()]);
     expect(events).toEqual(["acquire private false", "release", "snapshot private", "close private"]);
   });
 
@@ -535,6 +536,25 @@ describe("construction warnings", () => {
     ).toBe(false);
   });
 
+  it("names an unset publicUrl for inbound auth alone, and stays silent when nothing derives a URL from the request", () => {
+    const storage = memoryStorage();
+    const plain: Connector = { id: "notes", listTools: async () => [], callTool: async () => null };
+    const unset = (config: Record<string, unknown>) =>
+      warnings(config).some((line) => line.includes("publicUrl is unset"));
+    expect(unset({ connectors: [plain], accessTokens: accessTokens(storage), agents: ["assistant"], storage })).toBe(
+      true,
+    );
+    expect(unset({ connectors: [plain] })).toBe(false);
+  });
+
+  it("warns that a deployment with no inbound auth is open even when no connector declares a credential", () => {
+    const plain: Connector = { id: "notes", listTools: async () => [], callTool: async () => null };
+    const open = warnings({ connectors: [plain] }).filter((line) => line.includes("no inbound authentication"));
+    expect(open).toHaveLength(1);
+    expect(open[0]).not.toContain("Configured credentials and downstream OAuth grants are exposed");
+    expect(warnings({ connectors: [] }).some((line) => line.includes("no inbound authentication"))).toBe(false);
+  });
+
   it("names an OAuth callback with no verifyState, which the route refuses", () => {
     expect(warnings({ connectors: [oauth] }).some((line) => line.includes('"crm" has an OAuth callback with no'))).toBe(
       true,
@@ -576,6 +596,12 @@ describe("construction warnings", () => {
       }).some((line) => line.includes("uiAuth.frontendApiUrl"));
     expect(uiAuthDropped([clerk("http://clerk.example.com")])).toBe(true);
     expect(uiAuthDropped([clerk("https://clerk.example.com"), clerk("http://clerk.example.com")])).toBe(false);
+    const signedOut: InboundAuth = {
+      kind: "custom",
+      activityActorNamespace: "custom",
+      authorize: () => ({ ok: false, response: new Response(null, { status: 401 }) }),
+    };
+    expect(uiAuthDropped([signedOut, clerk("http://clerk.example.com")])).toBe(true);
   });
 });
 
