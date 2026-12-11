@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { routeNames } from "../src/agent-routes.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { buildSandboxProviders, createExecuteTool } from "../src/execute.js";
+import { GUEST_FUNCTIONS } from "../src/guest-functions.js";
 import { AdmissionController, withExecutorAdmission } from "../src/executor-admission.js";
 import { InvocationFailure } from "../src/invocation.js";
 import {
@@ -1805,15 +1806,51 @@ describe("connecta.budget (L9)", () => {
     expect(body.calls.map(({ outcome }) => outcome)).toEqual(["success", "refused"]);
   });
 
-  it("has no attempt cap: a thousand checks spend no host call and end nothing", async () => {
+  it("has no attempt cap: one more check than emit's 128 attempts spends no host call and ends nothing", async () => {
     let checks = 0;
     const out = await run({}, async (fns) => {
-      for (; checks < 1_000; checks++) await required(fns.budget)();
+      for (; checks < 129; checks++) await required(fns.budget)();
       return "done";
     });
     expect(out.isError).toBeFalsy();
-    expect(checks).toBe(1_000);
+    expect(checks).toBe(129);
     expect(required(out.structuredContent).hostCalls).toEqual({ attempted: 0, admitted: 0, succeeded: 0, failed: 0 });
+  });
+
+  it("reaches no connector and spends no host call through any guest function outside the host-call class", async () => {
+    const touched: string[] = [];
+    const recorder: Connector = {
+      id: "rec",
+      kind: "api",
+      async listTools() {
+        touched.push("list");
+        return [{ name: "read", annotations: { readOnlyHint: true } }];
+      },
+      async callTool(name) {
+        touched.push(`call ${name}`);
+        return "x";
+      },
+    };
+    const fresh = async () => {
+      const hostCalls = { attempted: 0, admitted: 0, succeeded: 0, failed: 0 };
+      const providers = await buildSandboxProviders(makeRegistry([recorder]), BASE, silentLogger, undefined, {
+        hostCalls,
+      });
+      return { fns: connectaProvider(providers).fns, hostCalls };
+    };
+    const searched = await fresh();
+    await required(searched.fns.search)({ query: "read" });
+    const called = await fresh();
+    await required(called.fns.call)("rec.read", {});
+    expect(touched).toEqual(["list", "list", "call read"]);
+    expect([searched.hostCalls.attempted, called.hostCalls.attempted]).toEqual([1, 1]);
+    for (const fn of GUEST_FUNCTIONS.filter((entry) => entry.budget !== "hostCall")) {
+      touched.length = 0;
+      const { fns, hostCalls } = await fresh();
+      await Promise.resolve(required(fns[fn.name])("rec.read", {})).catch(() => {});
+      expect(touched, fn.name).toEqual([]);
+      expect(hostCalls, fn.name).toEqual({ attempted: 0, admitted: 0, succeeded: 0, failed: 0 });
+    }
   });
 
   it("counts a write its gate admitted that fails unsent, never one refused before the gate", async () => {

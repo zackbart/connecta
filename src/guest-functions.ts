@@ -11,34 +11,29 @@
 export const GUEST_FUNCTIONS = [
   {
     name: "search",
-    purpose: "Searches the catalog and returns one flat page of `{ tools }`.",
     budget: "hostCall",
     declaration:
       'search(args?: { query?: string; connector?: string; limit?: number; offset?: number; includeSchemas?: Schemas; fullDescriptions?: boolean; safety?: "readOnly" | "approvalRequired" | "all"; includeSchemaKeys?: boolean }): Promise<{ tools: (Tool & { classification?: "read" | "write" | undefined })[]; catalogErrors: { connector: string; code: string; message: string; stale?: true }[]; absence?: { message: string }; readyCalls?: { address: string; args: { path: string } }[]; hasMore: boolean; nextOffset?: number }>;',
   },
   {
     name: "describe",
-    purpose: "Describes exact addresses, one entry per address in order.",
     budget: "hostCall",
     declaration:
       "describe(args?: { address?: string; addresses?: string[]; format?: Schemas; fullDescriptions?: boolean }): Promise<{ tools: (Tool & { error?: string })[] }>;",
   },
   {
     name: "call",
-    purpose: "Calls one tool and inlines transfer pages and native content.",
     budget: "hostCall",
     wrapped: true,
     declaration: "call(address: string, args?: unknown, options?: { timeoutMs?: number }): Promise<Result>;",
   },
   {
     name: "read",
-    purpose: "Reads one advertised resource URI.",
     budget: "hostCall",
     declaration: "read(uri: string): Promise<{ contents: { uri: string; text?: string; blob?: string }[] }>;",
   },
   {
     name: "result",
-    purpose: "Reads a retained result whole, or pages it by page or UTF-8 byte offset.",
     budget: "hostCall",
     wrapped: true,
     deadline: "result storage",
@@ -47,7 +42,6 @@ export const GUEST_FUNCTIONS = [
   },
   {
     name: "skill",
-    purpose: "Fetches a skill's text by exact name, or one file it lists by relative path.",
     budget: "hostCall",
     deadline: "skill lookup",
     alias: { name: "skills", note: "models write connecta.skills, the top-level tool's name." },
@@ -55,19 +49,16 @@ export const GUEST_FUNCTIONS = [
   },
   {
     name: "budget",
-    purpose: "Reports the run's remaining host calls, writes, and time to send calls.",
     budget: "none",
     declaration: "budget(): Promise<{ hostCallsLeft: number; writesLeft: number; msLeft?: number }>;",
   },
   {
     name: "emit",
-    purpose: "Forwards a content block to the client; needs no await.",
     budget: "emission",
     declaration: "emit(block: Block | Native | (Data & { content: Native[] })): PromiseLike<void>;",
   },
   {
     name: "unawaited",
-    purpose: "Tells the host a program read a result field off an unawaited call.",
     budget: "once",
     label: "missing-await notice",
   },
@@ -96,7 +87,6 @@ type GuestFunction =
 
 interface GuestFunctionBase {
   name: string;
-  purpose: string;
 }
 
 export type GuestFunctionSpec = (typeof GUEST_FUNCTIONS)[number];

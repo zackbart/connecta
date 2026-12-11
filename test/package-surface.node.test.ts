@@ -540,10 +540,6 @@ export const missing: [Exclude<keyof GuestApi, keyof Compact>] extends [never] ?
     60_000,
   );
 
-  it("gives every guest function a one-line purpose", () => {
-    for (const fn of GUEST_FUNCTIONS) expect(fn.purpose, fn.name).toMatch(/^[^\r\n]*\S[^\r\n]*$/);
-  });
-
   it("refuses an authored block the host would reject", () => {
     const program = (block: string) => `${GUEST_API_DECLARATION}\nconnecta.emit(${block});`;
     expect(diagnostics(program('{ type: "image", data: "aGk=", mimeType: "image/png" }'))).toEqual([]);

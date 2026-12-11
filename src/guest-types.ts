@@ -3,10 +3,14 @@ import type { CallErrorDetails } from "./errors.js";
 
 /** TypeScript notation for the JavaScript guest global; programs receive no arguments. */
 export interface GuestApi {
+  /** Searches the catalog and returns one flat page of `{ tools }`. */
   search(args?: CatalogSearchArgs): Promise<CatalogSearchResult>;
+  /** Describes exact addresses, one entry per address in order. */
   describe(args?: CatalogDescribeArgs): Promise<{ tools: CatalogDescription[] }>;
+  /** Calls one tool and inlines transfer pages and native content. */
   call(address: string, args?: unknown, options?: { timeoutMs?: number }): Promise<GuestResult>;
   call(request: { address: string; args?: unknown; timeoutMs?: number }): Promise<GuestResult>;
+  /** Reads one advertised resource URI. */
   read(uri: string): Promise<GuestResourceResult>;
   /** Reads a retained result whole, for one host call; a larger one throws `result_too_large`. */
   result(id: string | GuestResultHandle, options: { all: true }): Promise<Exclude<GuestResult, GuestResultHandle>>;
