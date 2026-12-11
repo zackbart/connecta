@@ -560,7 +560,6 @@ export const PENDING = [
   "src/call-admission.ts",
   "src/call-recovery.ts",
   "src/catalog-service.ts",
-  "src/config-defaults.ts",
   "src/connector-caller.ts",
   "src/connector-health.ts",
   "src/connector-scope.ts",
