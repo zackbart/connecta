@@ -2,16 +2,19 @@
 import { fork } from "node:child_process";
 import type { EventEmitter } from "node:events";
 import { fileURLToPath, URL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { promiseHooks } from "node:v8";
+import { QuickJSContext } from "quickjs-emscripten";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
-import { quickJsExecutor } from "../src/executors/quickjs.js";
+import { normalizeCode, quickJsExecutor } from "../src/executors/quickjs.js";
+import { executeQuickJs } from "../src/executors/quickjs-runtime.js";
 import { InvocationFailure } from "../src/invocation.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { sentSecretsFor } from "../src/sent-secrets.js";
-import type { AdmittingExecutor, Connector } from "../src/types.js";
+import type { AdmittingExecutor, Connector, ExecutorProvider } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { calcConnector, makeRegistry, silentLogger } from "./helpers.js";
@@ -129,6 +132,53 @@ describe("quickJsExecutor", () => {
       { name: "connecta", fns: { call: async () => "x".repeat(300 * 1024) } },
     ]);
     expect(out.error).toBe(`Host result from ${label} exceeds the 262144-byte serialized bridge limit.`);
+  });
+
+  it("names the called address when a host result cannot be serialized", async () => {
+    const out = await executor.execute(`async () => connecta.call("tickets.list")`, [
+      { name: "connecta", fns: { call: async () => 1n } },
+    ]);
+    expect(out.error).toBe(
+      "Host result from tickets.list could not be serialized: Do not know how to serialize a BigInt",
+    );
+  });
+
+  it("fails a guest call to a member the provider does not own closed at the parent", async () => {
+    const out = await executor.execute(
+      `async () => {
+        const seen = [];
+        for (const name of ["constructor", "toString", "hasOwnProperty", "valueOf", "__proto__"]) {
+          try { seen.push([name, await host[name](1)]); } catch (error) { seen.push([name, error.message]); }
+        }
+        return seen;
+      }`,
+      [{ name: "host", fns: { get: async () => 1 } }],
+    );
+    expect(out.result).toEqual([
+      ["constructor", "Unknown function host.constructor"],
+      ["toString", "Unknown function host.toString"],
+      ["hasOwnProperty", "Unknown function host.hasOwnProperty"],
+      ["valueOf", "Unknown function host.valueOf"],
+      ["__proto__", "Unknown function host.__proto__"],
+    ]);
+  });
+
+  it("[X5] runs guest local time in UTC whatever zone the host process is in", async () => {
+    vi.stubEnv("TZ", "America/New_York");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    expect(new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()).toBe(300);
+    const zoned = quickJsExecutor({ cpuTimeMs: 5_000 });
+    onTestFinished(() => zoned.close?.());
+    const out = await zoned.execute(
+      `async () => {
+        const noon = new Date(Date.UTC(2026, 0, 1, 12));
+        return [noon.getTimezoneOffset(), noon.getHours(), noon.getDate()];
+      }`,
+      [],
+    );
+    expect(out).toEqual({ result: [0, 12, 1] });
   });
 
   it("measures the bridge limit in UTF-8 bytes, not UTF-16 code units", async () => {
@@ -796,5 +846,375 @@ describe("the QuickJS child process", () => {
     expect(messages.filter((message) => message.type === "log").map((message) => message.payloadJson)).toEqual([
       JSON.stringify("small"),
     ]);
+  });
+});
+
+describe("the QuickJS runtime inside the child", () => {
+  const OPTIONS = { timeoutMs: 30_000, cpuTimeMs: 5_000, memoryLimitBytes: 64 << 20, maxStackSizeBytes: 1 << 20 };
+  const run = (code: string, providers: ExecutorProvider[] = [], options: Partial<typeof OPTIONS> = {}) =>
+    executeQuickJs(code, providers, { ...OPTIONS, ...options });
+  const finished = async (code: string, providers: ExecutorProvider[] = [], options: Partial<typeof OPTIONS> = {}) => {
+    const { tornDown, ...outcome } = await run(code, providers, options);
+    expect(await tornDown).toBe(true);
+    return outcome;
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    [199, []],
+    [200, []],
+    [201, ["[log truncated after 200 entries]"]],
+    [202, ["[log truncated after 200 entries]"]],
+  ])("keeps the first 200 of %i log entries", async (count, marker) => {
+    const outcome = await finished(
+      `async () => { for (let i = 0; i < ${count}; i++) console.log("e" + i); return 1; }`,
+    );
+    expect(outcome.logs).toEqual([...Array.from({ length: Math.min(count, 200) }, (_, i) => `e${i}`), ...marker]);
+  });
+
+  it.each([
+    ["an 8,000-character entry whole", `"a ".repeat(4000)`, `${"a ".repeat(4_000)}`],
+    [
+      "an 8,001-character entry at its last finished token",
+      `"a ".repeat(4000) + "b"`,
+      `${"a ".repeat(3_999)}a…[entry truncated]`,
+    ],
+    [
+      "a 100,000-character entry at its last finished token",
+      `"a ".repeat(50000)`,
+      `${"a ".repeat(3_999)}a…[entry truncated]`,
+    ],
+  ])("keeps %s", async (_label, entry, kept) => {
+    const outcome = await finished(`async () => { console.log(${entry}); return 1; }`);
+    expect(outcome.logs).toEqual([kept]);
+  });
+
+  it.each([
+    ["at 256,000 characters, then marks the size budget spent", 32, 8_000, ["[log truncated: size budget exceeded]"]],
+    [
+      "one character short of 256,000, then the entry that reaches it",
+      31,
+      7_999,
+      ["b", "[log truncated: size budget exceeded]"],
+    ],
+  ])("keeps logs totalling %s", async (_label, full, last, tail) => {
+    const outcome = await finished(`async () => {
+      for (let i = 0; i < ${full}; i++) console.log("a".repeat(8000));
+      ${full === 31 ? `console.log("a".repeat(${last}));` : ""}
+      console.log("b");
+      console.log("c");
+      return 1;
+    }`);
+    const head = Array.from({ length: full }, () => "a".repeat(8_000));
+    if (full === 31) head.push("a".repeat(last));
+    expect(outcome.logs).toEqual([...head, ...tail]);
+  });
+
+  it.each([
+    ["exactly fills", "abcd"],
+    ["passes by one byte", "abcde"],
+  ])(
+    "measures logs twice JSON-encoded and keeps room for the marker: an entry that %s the transport budget",
+    async (_label, suffix) => {
+      const outcome = await finished(`async () => {
+        const one = String.fromCharCode(1);
+        for (let i = 0; i < 9; i++) console.log(one.repeat(8000));
+        console.log(one.repeat(2883) + ${JSON.stringify(suffix)});
+        console.log("x");
+        console.log("y");
+        return 1;
+      }`);
+      const head = Array.from({ length: 9 }, () => "\u0001".repeat(8_000));
+      const transport = (entry: string) => Buffer.byteLength(JSON.stringify(JSON.stringify(entry)));
+      expect(head.reduce((bytes, entry) => bytes + transport(entry), 0)).toBe(504_054);
+      expect(transport(`${"\u0001".repeat(2_883)}${suffix}`)).toBe(suffix === "abcd" ? 20_191 : 20_192);
+      expect(outcome.logs).toEqual(
+        suffix === "abcd"
+          ? [...head, `${"\u0001".repeat(2_883)}abcd`, "[log truncated: size budget exceeded]"]
+          : [...head, "[log truncated: size budget exceeded]"],
+      );
+    },
+  );
+
+  it.each([
+    ["host.get", "host", "get", `host.get()`],
+    ["the address a connecta.call names", "connecta", "call", `connecta.call("tickets.list")`],
+  ])(
+    "passes a host result of 262,144 serialized bytes and refuses one byte more, naming %s",
+    async (_label, name, fn, call) => {
+      const label = name === "connecta" ? "tickets.list" : "host.get";
+      const size = (padding: number) => ({ name, fns: { [fn]: async () => "x".repeat(padding) } });
+      expect(JSON.stringify({ ok: true, value: "x".repeat(262_122) })).toHaveLength(262_144);
+      expect(await finished(`async () => (await ${call}).length`, [size(262_122)])).toEqual({ result: 262_122 });
+      const refused = await finished(`async () => (await ${call}).length`, [size(262_123)]);
+      expect(refused.error).toBe(`Host result from ${label} exceeds the 262144-byte serialized bridge limit.`);
+    },
+  );
+
+  it.each([
+    ["passes", 262_144],
+    ["refuses", 262_145],
+  ])("%s a host result of %i serialized UTF-8 bytes written in fewer UTF-16 units", async (verdict, bytes) => {
+    const room = bytes - JSON.stringify({ ok: true, value: "" }).length;
+    const text = "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2);
+    const json = JSON.stringify({ ok: true, value: text });
+    expect(Buffer.byteLength(json)).toBe(bytes);
+    expect(json.length).toBeLessThan(262_144);
+    const outcome = await finished(`async () => (await host.get()).length`, [
+      { name: "host", fns: { get: async () => text } },
+    ]);
+    if (verdict === "passes") expect(outcome).toEqual({ result: text.length });
+    else {
+      expect(outcome).toMatchObject({
+        result: undefined,
+        error: "Host result from host.get exceeds the 262144-byte serialized bridge limit.",
+      });
+    }
+  });
+
+  it("names the called address when a host result cannot be serialized", async () => {
+    const outcome = await finished(`async () => host.get()`, [{ name: "host", fns: { get: async () => 1n } }]);
+    expect(outcome.error).toBe(
+      "Host result from host.get could not be serialized: Do not know how to serialize a BigInt",
+    );
+  });
+
+  it("bridges values with the JSON codec captured before guest code runs", async () => {
+    const outcome = await finished(
+      `async () => {
+        const seen = [];
+        JSON.parse = () => { seen.push("parse"); return { value: "forged" }; };
+        JSON.stringify = () => { seen.push("stringify"); return '["forged"]'; };
+        const value = await host.echo("sent", { n: 1 });
+        console.log("logged", { n: 2 });
+        return seen.join(",") + "|" + value;
+      }`,
+      [{ name: "host", fns: { echo: async (...args: unknown[]) => `echo ${JSON.stringify(args)}` } }],
+    );
+    expect(outcome).toEqual({ result: '|echo ["sent",{"n":1}]', logs: ['logged {"n":2}'] });
+  });
+
+  it("hides the host bridge from every global and prototype the guest can reach", async () => {
+    const outcome = await finished(`async () => {
+      const names = [];
+      for (let target = globalThis; target; target = Object.getPrototypeOf(target)) {
+        names.push(...Object.getOwnPropertyNames(target), ...Object.getOwnPropertySymbols(target).map(String));
+      }
+      return {
+        console: names.includes("console"),
+        bridge: names.filter((name) => name === "__log" || name === "__call"),
+        log: typeof __log,
+        call: typeof __call,
+      };
+    }`);
+    expect(outcome.result).toEqual({ console: true, bridge: [], log: "undefined", call: "undefined" });
+  });
+
+  it("gives the guest no network, process, timer or module access", async () => {
+    const outcome = await finished(`async () => {
+      const names = ["console", "fetch", "XMLHttpRequest", "WebSocket", "require", "process", "std", "os", "Deno", "Bun",
+        "setTimeout", "setInterval", "setImmediate", "scriptArgs"];
+      let imported;
+      try { await import("node:fs"); imported = "loaded"; } catch (error) { imported = String(error); }
+      return { present: names.filter((name) => typeof globalThis[name] !== "undefined"), imported };
+    }`);
+    expect(outcome.result).toEqual({
+      present: ["console"],
+      imported: "ReferenceError: could not load module 'node:fs'",
+    });
+  });
+
+  it("gives each provider one frozen lazy namespace whose members fail closed at the host unless the provider owns them", async () => {
+    const outcome = await finished(
+      `async () => {
+        const outcomes = [];
+        for (const name of ["get", "nope", "constructor", "toString", "hasOwnProperty"]) {
+          try { outcomes.push([name, typeof host[name], await host[name](1)]); }
+          catch (error) { outcomes.push([name, typeof host[name], error.message]); }
+        }
+        return { keys: Reflect.ownKeys(host), frozen: Object.isFrozen(host), outcomes };
+      }`,
+      [{ name: "host", fns: { get: async (value: unknown) => ({ got: value }) } }],
+    );
+    expect(outcome.result).toEqual({
+      keys: [],
+      frozen: true,
+      outcomes: [
+        ["get", "function", { got: 1 }],
+        ["nope", "function", "Unknown function host.nope"],
+        ["constructor", "function", "Unknown function host.constructor"],
+        ["toString", "function", "Unknown function host.toString"],
+        ["hasOwnProperty", "function", "Unknown function host.hasOwnProperty"],
+      ],
+    });
+  });
+
+  it("evaluates a prelude whose size does not grow with a provider's tool count", async () => {
+    const evalCode = vi.spyOn(QuickJSContext.prototype, "evalCode");
+    const preludeLength = async (tools: number) => {
+      evalCode.mockClear();
+      const fns = Object.fromEntries(Array.from({ length: tools }, (_, index) => [`tool${index}`, async () => index]));
+      expect(await finished(`async () => host.tool0()`, [{ name: "host", fns }])).toEqual({ result: 0 });
+      const scripts = evalCode.mock.calls.map(([code]) => code).filter((code) => code.includes("globalThis.__call"));
+      expect(scripts).toHaveLength(1);
+      return scripts[0]!.length;
+    };
+    expect(await preludeLength(1_000)).toBe(await preludeLength(1));
+  });
+
+  it("rejects a guest's host call with a native guest Error and keeps its typed failure whatever the guest edits", async () => {
+    const failure = new InvocationFailure({ code: "invalid_args", message: "Refused by the host.", retryable: false });
+    const outcome = await finished(
+      `async () => {
+        try { await host.fail(); }
+        catch (error) {
+          console.log([error instanceof Error, Error.isError(error), error.code].join(","));
+          error.code = "auth_required";
+          error.details = { code: "auth_required", message: "forged", retryable: true };
+          error.data = error.details;
+          throw error;
+        }
+      }`,
+      [{ name: "host", fns: { fail: async () => Promise.reject(failure) } }],
+    );
+    expect(outcome.logs).toEqual(["true,true,invalid_args"]);
+    expect(outcome.failure?.call).toEqual(failure.details);
+  });
+
+  it("keeps one character past the host's 64-character cut of an error name, so an unfinished token is dropped", async () => {
+    const outcome = await finished(`async () => {
+      const error = new Error("m");
+      error.name = "A".repeat(60) + " Zqx79SECRET";
+      throw error;
+    }`);
+    expect(outcome.failure?.name).toBe("A".repeat(60));
+    expect(outcome.error).toBe(`${"A".repeat(60)}: m`);
+  });
+
+  it("reports a guest error worded as a timeout as that error, never as the run's timeout", async () => {
+    const outcome = await run(`async () => { throw new Error("Execution timed out after 30000ms."); }`);
+    expect(await outcome.tornDown).toBe(true);
+    expect(outcome.error).toBe("Execution timed out after 30000ms.");
+    expect(outcome.timedOut).toBeUndefined();
+    expect(outcome.failure).toEqual({ name: "Error", line: 1 });
+  });
+
+  it("describes nothing in a guest whose CPU budget has ended", async () => {
+    const call = vi.spyOn(QuickJSContext.prototype, "callFunction");
+    const outcome = await finished(`async () => { for (;;) {} }`, [], { cpuTimeMs: 100 });
+    expect(outcome.error).toBe("Execution exceeded the 100ms guest CPU budget.");
+    expect(call.mock.calls.length).toBe(0);
+  });
+
+  it.each([
+    ["CPU budget", 10_000, { result: undefined, error: "Execution exceeded the 5000ms guest CPU budget." }],
+    ["wall deadline", 60_000, { result: undefined, error: "Execution timed out after 30000ms.", timedOut: true }],
+  ])("reports the %s when it runs out while describing a thrown error", async (_label, jump, expected) => {
+    const now = Date.now.bind(Date);
+    let skipped = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now() + skipped);
+    const callFunction = QuickJSContext.prototype.callFunction;
+    vi.spyOn(QuickJSContext.prototype, "callFunction").mockImplementation(function (
+      this: QuickJSContext,
+      ...args: Parameters<QuickJSContext["callFunction"]>
+    ) {
+      skipped += jump;
+      return callFunction.apply(this, args);
+    });
+    const outcome = await finished(`async () => { throw new TypeError("boom"); }`);
+    expect(outcome).toMatchObject(expected);
+  });
+
+  it("reports a runtime it could not free, keeping the answer", async () => {
+    const dispose = QuickJSContext.prototype.dispose;
+    vi.spyOn(QuickJSContext.prototype, "dispose").mockImplementationOnce(function (this: QuickJSContext) {
+      dispose.call(this);
+      throw new Error("free failed");
+    });
+    const { tornDown, ...outcome } = await run(`async () => "answer"`);
+    expect(outcome).toEqual({ result: "answer" });
+    expect(await tornDown).toBe(false);
+  });
+
+  it.each(["resolves", "rejects with a typed failure"] as const)(
+    "frees the runtime only once a host call that %s after the run ended has settled",
+    async (ending) => {
+      let settle!: () => void;
+      const slow = () =>
+        new Promise<unknown>((resolve, reject) => {
+          settle = () =>
+            ending === "resolves"
+              ? resolve("late")
+              : reject(new InvocationFailure({ code: "invalid_args", message: "late", retryable: false }));
+        });
+      const { tornDown, ...outcome } = await run(`async () => { host.slow(); return "answer"; }`, [
+        { name: "host", fns: { slow } },
+      ]);
+      expect(outcome).toEqual({ result: "answer" });
+      let freed: boolean | undefined;
+      void tornDown!.then((value) => {
+        freed = value;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(freed).toBeUndefined();
+      settle();
+      expect(await tornDown).toBe(true);
+    },
+  );
+
+  it("sleeps between straggler settles instead of spinning the microtask queue", async () => {
+    const answers: Array<(value: unknown) => void> = [];
+    const turns = async () => {
+      for (let turn = 0; turn < 1_000; turn++) await Promise.resolve();
+    };
+    let created = 0;
+    const counting = () =>
+      promiseHooks.onInit(() => {
+        created++;
+      });
+    const stopControl = counting();
+    try {
+      await turns();
+    } finally {
+      stopControl();
+    }
+    const control = created;
+    const { tornDown, ...outcome } = await run(`async () => { host.slow(); host.slow(); return "answer"; }`, [
+      {
+        name: "host",
+        fns: { slow: () => new Promise<unknown>((resolve) => answers.push(resolve)) },
+      },
+    ]);
+    expect(outcome).toEqual({ result: "answer" });
+    expect(answers).toHaveLength(2);
+    let idle = 0;
+    let draining = 0;
+    created = 0;
+    const stop = counting();
+    try {
+      await turns();
+      idle = created;
+      answers[0]!("late");
+      created = 0;
+      await turns();
+      draining = created;
+    } finally {
+      stop();
+      answers[1]!("late");
+    }
+    expect(await tornDown).toBe(true);
+    expect(idle).toBeGreaterThanOrEqual(1_000);
+    expect(idle - control).toBeLessThan(100);
+    expect(draining - idle).toBeLessThan(100);
+  });
+
+  it.each([
+    ["a line comment", "// sums\nasync () => 1"],
+    ["a block comment", "/* sums */ async () => 1"],
+    ["blank lines and a parenthesized arrow", "\n\n(async () => 1)"],
+  ])("keeps a function expression preceded by %s unwrapped", (_label, code) => {
+    expect(normalizeCode(code)).toBe(code.trim());
   });
 });

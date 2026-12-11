@@ -30,11 +30,6 @@ const MAX_NAME_CHARACTERS = 80;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const encoder = new TextEncoder();
 
-/**
- * One token record, in the v0.23 layout. Records an agent's rotation or
- * adoption writes carry `agent`; legacy records never do and are never
- * rewritten. A record admits only while its agent's slot names it.
- */
 interface StoredAccessToken {
   version: 1;
   id: string;
@@ -54,33 +49,21 @@ interface TokenLookup {
   id: string;
 }
 
-/** The never-deleted record that an adoption took a legacy token for one agent. */
 interface AdoptionClaim {
   version: 1;
   agent: string;
 }
 
-/** The claiming agent, or a sentinel that matches no agent when the claim is unreadable. */
 function parseClaim(raw: string): string {
   try {
     const value = JSON.parse(raw) as Partial<AdoptionClaim>;
     if (value.version === 1 && isAgentName(value.agent)) return value.agent;
-  } catch {
-    // Unreadable: fail closed below.
-  }
+  } catch {}
   return "<unreadable claim>";
 }
 
-/**
- * One agent's slot, the only authority admission consults. An `issued` slot
- * names the one record that admits for the agent; every mutation commits by a
- * single compare-and-set here, and nothing else ever has to be undone.
- */
 type StoredSlot =
   | { version: 1; agent: string; state: "issued"; tokenId: string; issuedAt: string }
-  // `revocationId` is random per revoking call, so no two revocations store
-  // the same slot and a call recognizes only its own. Opaque, not secret.
-  // Slots revoked before it carry none.
   | { version: 1; agent: string; state: "revoked"; revokedAt: string; revocationId?: string };
 
 /**
@@ -122,8 +105,7 @@ export interface AccessTokenOperationOptions {
   signal?: AbortSignal;
   /**
    * The request's own deadline, in epoch milliseconds, when it has one. The
-   * operation ends at the earlier of this and `OPERATION_WINDOW_MS` after it
-   * starts.
+   * operation ends at the earlier of this and two seconds after it starts.
    */
   deadline?: number;
   /**
@@ -136,7 +118,6 @@ export interface AccessTokenOperationOptions {
   expect?: string;
 }
 
-/** What each operation tells its caller when its outcome cannot be settled. */
 const UNKNOWN = {
   rotate: "Rotation outcome unknown: no secret was returned, so rotate again for a replacement",
   revoke: "Revocation outcome unknown; revoke again",
@@ -154,39 +135,9 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new AccessTokenError("aborted", "The request ended before the token operation finished");
 }
 
-/** Attempts any one reconciliation makes before reporting an unknown outcome. */
 const RECONCILE_ATTEMPTS = 8;
-/** Wall-clock time one token operation may take, unless the request ends sooner. */
 const OPERATION_WINDOW_MS = 2_000;
 
-/**
- * The one wall-clock deadline for a whole token operation, created at its
- * entry: every storage await, before and after the commit (the adoption
- * claim, record and lookup writes, the commit's own acknowledgement, reading
- * back an unanswered commit, revoking an undeliverable rotation, completing an
- * adoption) is raced against it. None starts once it has passed, and a
- * success decided after it is not reported; at the deadline the operation
- * reports `outcome_unknown`, or `aborted` when the request ended before
- * anything could have been published.
- *
- * An operation still in flight at the deadline is abandoned, not cancelled.
- * That is safe because the only ones that can be in flight are:
- * - reads, which change nothing;
- * - writes of this call's own record or lookup, which are inert until a slot
- *   names them;
- * - the adoption claim, which is inert to admission and leaves the token
- *   resumable by the same agent;
- * - the commit compare-and-set itself, whose outcome is then unknown and is
- *   reported as such; whatever the slot ends up naming is what admits;
- * - the revoke compare-and-set from `issued` naming one record to `revoked`,
- *   which can only stop a token, and fails if the slot changed meanwhile;
- * - the adoption compare-and-set of a lookup from the legacy record to the
- *   new one, which fails if anyone else moved it.
- * If the abandoned revoke never lands, an undelivered rotation secret may keep
- * admitting, but that secret never left the server: a liveness problem the
- * operator sees as `outcome_unknown` and fixes by rotating, never a credential
- * exposure.
- */
 class OperationWindow {
   private readonly endsAt: number;
 
@@ -198,7 +149,6 @@ class OperationWindow {
     this.endsAt = deadline === undefined ? window : Math.min(window, deadline);
   }
 
-  /** The `outcome_unknown` error this operation reports. */
   unknown(): AccessTokenError {
     return new AccessTokenError("outcome_unknown", this.unknownMessage);
   }
@@ -207,13 +157,11 @@ class OperationWindow {
     return Date.now() < this.endsAt;
   }
 
-  /** A result decided after the deadline is not trusted: it becomes `outcome_unknown`. */
   settle<T>(value: T): T {
     if (!this.open) throw this.unknown();
     return value;
   }
 
-  /** Start `operation` only while the window is open, and stop waiting when it closes. */
   async run<T>(operation: () => Promise<T>): Promise<T> {
     const remaining = this.endsAt - Date.now();
     if (remaining <= 0) throw this.unknown();
@@ -231,7 +179,6 @@ class OperationWindow {
   }
 }
 
-/** A revoked slot carrying `revocationId`, which one revoking call generates once and reuses. */
 function revokedSlot(agent: string, revocationId: string): StoredSlot {
   return { version: 1, agent, state: "revoked", revokedAt: new Date().toISOString(), revocationId };
 }
@@ -258,13 +205,6 @@ export function isSlotRevision(value: unknown): value is string {
   return typeof value === "string" && REVISION_RE.test(value);
 }
 
-/**
- * A slot's revision: the first 128 bits of a domain-separated SHA-256 of the
- * agent's name and its raw stored slot, base64url. Every commit stores a new
- * value (a fresh record id, or the revocation of one), so the revision
- * changes on each and never otherwise. The raw slot names a record id, which
- * only reaches out hashed; the slot holds no secret or digest to begin with.
- */
 async function slotRevision(agent: string, raw: string | null): Promise<string> {
   const input = `connecta:access-token-slot-revision:v1\n${agent}\n${raw === null ? "none" : `slot:${raw}`}`;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(input)));
@@ -358,8 +298,9 @@ function unauthorized(): AuthResult {
 /**
  * Agent tokens: one slot per agent declared in code. Secret material is never
  * recoverable: authentication indexes a SHA-256 digest of a random 256-bit
- * token, and only that digest persists. A token admits only while its record
- * is bound to a currently declared agent and that agent's slot names it.
+ * token, and only that digest and the token's first 12 characters persist. A
+ * token admits only while its record is bound to a currently declared agent
+ * and that agent's slot names it.
  */
 export class AccessTokenManager {
   readonly auth: InboundAuth;
@@ -370,8 +311,6 @@ export class AccessTokenManager {
     private readonly storage: KVStorage,
     options: { agents?: readonly AgentConfig[] } = {},
   ) {
-    // Issuance swaps slots by compare-and-set; refuse a store without it here,
-    // not at the first rotation.
     if (typeof storage?.list !== "function" || typeof storage.compareAndSet !== "function") {
       throw new Error(
         "accessTokens requires storage that implements list and compareAndSet " +
@@ -389,7 +328,6 @@ export class AccessTokenManager {
       activityActorNamespace: AGENT_NAMESPACE,
       activityActorLabel: async (id) => {
         if (this.agents.has(id)) return id;
-        // Rows written before agents carry the old token record id.
         try {
           return (await this.read(id))?.name;
         } catch {
@@ -447,8 +385,9 @@ export class AccessTokenManager {
    *    with `slot_changed` when they named `expect`, a conflict otherwise.
    * 5. If the request has ended once the commit is decided, the secret cannot
    *    be delivered, so the slot moves forward to `revoked`. Everything after
-   *    the commit runs inside one `OperationWindow`; if it cannot settle in
-   *    time this rejects with `outcome_unknown` ("rotate again"), never success.
+   *    the commit runs inside the operation's window (see `deadline`); if it
+   *    cannot settle in time this rejects with `outcome_unknown` ("rotate
+   *    again"), never success.
    *
    * Nothing is ever deleted except this call's own record and lookup, while
    * they are known to be uncommitted. The previous record and lookup stay
@@ -467,7 +406,6 @@ export class AccessTokenManager {
     try {
       ({ raw } = await window.run(() => this.readSlot(agent)));
     } catch (error) {
-      // Nothing was written: a caller that left hears `aborted`.
       if (isOutcomeUnknown(error)) throwIfAborted(signal);
       throw error;
     }
@@ -489,11 +427,6 @@ export class AccessTokenManager {
     const next: StoredSlot = { version: 1, agent, state: "issued", tokenId: record.id, issuedAt: record.createdAt };
     const nextRaw = JSON.stringify(next);
     const view = await slotView(agent, nextRaw, next);
-    // This call's own record and lookup, while known to be uncommitted: one
-    // conditional delete each, matching exactly what was written, inside the
-    // window like everything else.
-    // Each delete is raced on its own, so a stalled first delete can never
-    // start the second after the deadline.
     const discard = async () => {
       await window.run(() => this.storage.compareAndSet(lookupKey(hash), lookupRaw, null)).catch(() => false);
       await window.run(() => this.storage.compareAndSet(recordKey(record.id), recordRaw, null)).catch(() => false);
@@ -508,7 +441,6 @@ export class AccessTokenManager {
       throwIfAborted(signal);
     } catch (error) {
       await discard();
-      // Nothing was published: a caller that left hears `aborted`.
       if (isOutcomeUnknown(error)) throwIfAborted(signal);
       throw error;
     }
@@ -516,10 +448,7 @@ export class AccessTokenManager {
     try {
       committed = await window.run(() => this.storage.compareAndSet(slotKey(agent), raw, nextRaw));
     } catch (error) {
-      // No acknowledgement by the deadline: unknown, and the records stay.
       if (isOutcomeUnknown(error)) throw error;
-      // An unanswered commit is read back, never assumed or replayed. If the
-      // slot does not name it, it is inert and left where it is.
       if (!(await this.slotNames(window, agent, record.id))) throw error;
       committed = true;
     }
@@ -529,7 +458,6 @@ export class AccessTokenManager {
       throw new AccessTokenError("conflict", "The agent's token changed during rotation; retry");
     }
     if (!signal?.aborted) return window.settle({ token, agent: view });
-    // Committed, but the response cannot carry the secret.
     await this.revokeIfNamed(window, agent, record.id);
     throw new AccessTokenError("aborted", "The request ended after the rotation committed; the token is revoked");
   }
@@ -542,7 +470,6 @@ export class AccessTokenManager {
         return slot?.state === "issued" && slot.tokenId === tokenId;
       } catch (error) {
         if (isOutcomeUnknown(error)) throw error;
-        // Transient: read again while the window is open.
       }
     }
     throw window.unknown();
@@ -562,7 +489,6 @@ export class AccessTokenManager {
         if (await window.run(() => this.storage.compareAndSet(slotKey(agent), raw, revoked))) return;
       } catch (error) {
         if (isOutcomeUnknown(error)) throw error;
-        // Ambiguous or transient: the next read decides.
       }
     }
     throw window.unknown();
@@ -585,7 +511,6 @@ export class AccessTokenManager {
     try {
       read = await window.run(() => this.readSlot(agent));
     } catch (error) {
-      // Nothing was written: a caller that left hears `aborted`.
       if (isOutcomeUnknown(error)) throwIfAborted(signal);
       throw error;
     }
@@ -593,9 +518,6 @@ export class AccessTokenManager {
     if (!(await matchesExpected(agent, raw, expect))) throw slotChanged();
     if (slot?.state !== "issued") return window.settle(await slotView(agent, raw, slot));
     throwIfAborted(signal);
-    // One id for this call's revocation, reused by every compare-and-set
-    // below: a stored slot carrying it is this call's own write, and no other
-    // call's revocation can carry it, even one built in the same millisecond.
     const revocationId = crypto.randomUUID();
     const next = revokedSlot(agent, revocationId);
     const nextRaw = JSON.stringify(next);
@@ -605,14 +527,10 @@ export class AccessTokenManager {
     } catch (error) {
       if (isOutcomeUnknown(error)) throw error;
       if (expect !== undefined) return this.settleRevocation(window, agent, raw, revocationId);
-      // Ambiguous: settled below, inside the window.
       committed = false;
     }
     if (committed) return window.settle(await slotView(agent, nextRaw, next));
-    // A definitive refusal under `expect`: someone else changed the slot.
     if (expect !== undefined) throw slotChanged();
-    // Unanswered, or a concurrent change won the slot, settled inside the
-    // window: whatever the slot names now is revoked the same way.
     for (let attempt = 0; attempt < RECONCILE_ATTEMPTS && window.open; attempt++) {
       try {
         const current = await window.run(() => this.readSlot(agent));
@@ -655,10 +573,8 @@ export class AccessTokenManager {
         if (await window.run(() => this.storage.compareAndSet(slotKey(agent), raw, nextRaw))) {
           return window.settle(await slotView(agent, nextRaw, next));
         }
-        // Refused: the next read decides whether the slot moved, and to whose value.
       } catch (error) {
         if (error instanceof AccessTokenError) throw error;
-        // Ambiguous or transient: the next read decides.
       }
     }
     throw window.unknown();
@@ -668,12 +584,12 @@ export class AccessTokenManager {
    * Trusted provisioning: let a declared agent keep using a machine token
    * issued before agents. The legacy record is never changed.
    *
-   * 1. A write-once claim, `access-token:v1:adopted:<legacy id>`, is set from
-   *    absent to the agent's name. It is never deleted: once any adoption has
-   *    started, the legacy token belongs to that agent forever, even after it
-   *    is revoked or rotated away, so a retired secret can never be adopted
-   *    again. It is inert to admission; an abort after it leaves the token
-   *    adoptable only by the same agent.
+   * 1. A write-once claim on the legacy record is set from absent to the
+   *    agent's name. It is never deleted: once any adoption has started, the
+   *    legacy token belongs to that agent forever, even after it is revoked or
+   *    rotated away, so a retired secret can never be adopted again. It is
+   *    inert to admission; an abort after it leaves the token adoptable only
+   *    by the same agent.
    * 2. A new record carrying `agent` and the legacy digest is written; it is
    *    inert until the slot names it.
    * 3. `signal` is checked.
@@ -683,7 +599,8 @@ export class AccessTokenManager {
    * 5. The digest's lookup is moved from the legacy record to the new one by
    *    compare-and-set; from then the existing secret admits as the agent.
    *
-   * The commit and everything after it run inside one `OperationWindow`.
+   * The commit and everything after it run inside the operation's window (see
+   * `deadline`).
    * Retrying an adoption whose slot already names a record with this digest
    * completes step 5 and succeeds. With `expect`, a slot whose revision
    * differs refuses with `slot_changed` before the claim, and so does a
@@ -737,8 +654,6 @@ export class AccessTokenManager {
       if (holder !== undefined) throw refused(`That access token is being adopted by "${holder}"`);
       throwIfAborted(signal);
       if (claimant === undefined) {
-        // A pending claim acknowledgement is an unknown outcome: the claim may
-        // stand, which leaves the token resumable by this agent only.
         claimed = true;
         const claim = JSON.stringify({ version: 1, agent } satisfies AdoptionClaim);
         if (!(await run(() => this.storage.compareAndSet(adoptedKey(legacy.id), null, claim)))) {
@@ -769,8 +684,6 @@ export class AccessTokenManager {
         const { id } = record;
         await run(() => this.storage.compareAndSet(recordKey(id), recordRaw, null)).catch(() => false);
       }
-      // Nothing was published. A caller that left hears `aborted`, unless the
-      // claim's own acknowledgement was what timed out.
       if (isOutcomeUnknown(error) && !claimed) throwIfAborted(signal);
       throw error;
     }
@@ -787,10 +700,6 @@ export class AccessTokenManager {
       committed = true;
     }
     if (committed) return window.settle(await this.completeAdoption(window, agent, next, nextRaw, legacy));
-    // Someone else committed first, and ours is uncommitted and removed. A
-    // caller that named `expect` hears that the slot changed; otherwise a
-    // concurrent adoption of this same token by this agent is completed, and
-    // anything else refused.
     await discard();
     if (expect !== undefined) throw slotChanged();
     const { raw: currentRaw, slot: current } = await run(() => this.readSlot(agent));
@@ -804,7 +713,7 @@ export class AccessTokenManager {
   }
 
   /**
-   * Step 4 of adoption, idempotent and inside the window: point the digest's
+   * Step 5 of adoption, idempotent and inside the window: point the digest's
    * lookup at the record the slot names. If another agent's adoption took the
    * lookup first, this slot can never admit, so it moves forward to `revoked`
    * and this refuses.
@@ -835,7 +744,6 @@ export class AccessTokenManager {
         }
       } catch (error) {
         if (error instanceof AccessTokenError) throw error;
-        // Ambiguous or transient: the next read decides.
       }
     }
     throw window.unknown();
@@ -935,9 +843,6 @@ export class AccessTokenManager {
                     ) {
                       return unauthorized();
                     }
-                    // The slot is the authority: a surviving lookup or record it does not
-                    // name is inert. Human-bound and unbound records, and agents no longer in
-                    // code, refuse exactly as an unknown token does.
                     if (record.principal || record.agent === undefined || !this.agents.has(record.agent))
                       return unauthorized();
                     const slotRaw = (yield authCall(read, [slotKey(record.agent)])) as string | null;
@@ -961,7 +866,6 @@ export class AccessTokenManager {
 type AccessTokensOptions = Record<never, never>;
 const ACCESS_TOKENS_OPTIONS = optionsOf<AccessTokensOptions>()({});
 
-/** Build the module bound to one deployment's declared agents. */
 function moduleFor(storage: KVStorage, agents: readonly string[]): AccessTokensModule {
   const manager = new AccessTokenManager(storage, { agents });
   return {

@@ -631,3 +631,76 @@ it("INV-5: URL normalization is bounded and preserves path case and clean Unicod
     expect.objectContaining({ code: "connector_call_failed", retryable: false }),
   );
 });
+
+it("INV-5: URL matching decodes at most eight nested percent layers", () => {
+  const secrets = new SentSecrets();
+  secrets.secret(TOKEN);
+  const nested = (layers: number) => {
+    let encoded = "%63";
+    for (let layer = 1; layer < layers; layer++) encoded = encodeURIComponent(encoded);
+    return `${ISSUER}/authorize/${encoded}${TOKEN.slice(1, 8)}`;
+  };
+  expect(nested(8)).toBe(`${ISSUER}/authorize/%2525252525252563D7-x2Qk`);
+  expect(secrets.containsUrl(nested(1).replace("%63", "x"))).toBe(false);
+  for (const layers of [1, 7, 8]) expect(secrets.containsUrl(nested(layers))).toBe(true);
+  expect(() => secrets.containsUrl(nested(9))).toThrow(
+    expect.objectContaining({ code: "connector_call_failed", retryable: false }),
+  );
+  const lettered = (layers: number, escape: string) => {
+    let encoded = escape;
+    for (let layer = 1; layer < layers; layer++) encoded = encodeURIComponent(encoded);
+    return `${ISSUER}/authorize/${encoded}${TOKEN.slice(4, 11)}`;
+  };
+  for (const escape of ["%2D", "%2d"]) {
+    for (const layers of [1, 8]) expect(secrets.containsUrl(lettered(layers, escape)), escape).toBe(true);
+    expect(() => secrets.containsUrl(lettered(9, escape)), escape).toThrow(
+      expect.objectContaining({ code: "connector_call_failed", retryable: false }),
+    );
+  }
+});
+
+it("INV-5: a malformed percent byte keeps the valid UTF-8 escaped beside it matchable", () => {
+  const secret = "schlüssel-öffnet-tür";
+  const secrets = new SentSecrets();
+  secrets.secret(secret);
+  const escaped = [...new TextEncoder().encode(secret)]
+    .map((byte) => `%${byte.toString(16).toUpperCase().padStart(2, "0")}`)
+    .join("");
+  expect(secrets.containsUrl(`${ISSUER}/files/${escaped}`)).toBe(true);
+  expect(secrets.containsUrl(`${ISSUER}/files/${escaped}%FF`)).toBe(true);
+  expect(secrets.containsUrl(`${ISSUER}/files/%FF${escaped}`)).toBe(true);
+});
+
+it("INV-5: a punycode host label is matched in its Unicode form, and a label no Unicode scalar can come from refuses", () => {
+  const secrets = new SentSecrets();
+  secrets.secret("例えば秘密の鍵です");
+  secrets.secret("bücherbücher");
+  secrets.secret("aü-bü-cü-dü");
+  secrets.secret("鍵例鍵密字日秘え密で");
+  expect(secrets.containsUrl("https://xn--r8j8a1b1aj0988bj5rs58cfg7b.test/")).toBe(true);
+  expect(secrets.containsUrl("https://xn--bcherbcher-9dbf.test/")).toBe(true);
+  expect(secrets.containsUrl("https://xn--a-b-c-d-n2accc.test/")).toBe(true);
+  expect(secrets.containsUrl("https://xn--r8j2c517jfpk3pac942plu1b7f0cba.test/")).toBe(true);
+  expect(secrets.containsUrl("custom://xn--bcherbcher-kvaa/")).toBe(false);
+  expect(secrets.containsUrl("https://xn--bcher-kva.test/")).toBe(false);
+  for (const label of ["xn--ib9b", "xn--qs9bbbbbbbbb", "xn--a07wpx709s", "xn--a_b", "xn--9", `xn--${"9".repeat(400)}a`])
+    expect(() => secrets.containsUrl(`custom://${label}/`), label).toThrow(
+      expect.objectContaining({ code: "connector_call_failed", retryable: false }),
+    );
+  expect(secrets.containsUrl("custom://xn--bcher-kva/")).toBe(false);
+});
+
+it("INV-5: URL matching joins a credential split across path and query, and matches a punycode host whatever its case", () => {
+  const secrets = new SentSecrets();
+  secrets.secret("Ab3dE5gH7jK9mN");
+  secrets.secret("bücherbücher");
+  expect(secrets.containsUrl(`${ISSUER}/authorize/Ab3dE5g?x=H7jK9mN`)).toBe(true);
+  expect(secrets.containsUrl(`${ISSUER}/authorize/Ab3dE5g?H7jK9mN`)).toBe(true);
+  expect(secrets.containsUrl(`${ISSUER}/authorize/H7jK9mN?x=Ab3dE5g`)).toBe(false);
+  expect(secrets.containsUrl(`${ISSUER}/authorize/Ab3dE5g/x?y=H7jK9mN`)).toBe(false);
+  expect(secrets.containsUrl("custom://XN--BCHERBCHER-9DBF/")).toBe(true);
+  expect(secrets.containsUrl("custom://xn--bcherbcher-72af/")).toBe(true);
+  expect(secrets.containsUrl("custom://XN--BCHER-KVA/")).toBe(false);
+  secrets.secret("bücherab");
+  expect(secrets.containsUrl("custom://xn--bcher-2pa/ab")).toBe(true);
+});
