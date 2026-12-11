@@ -50,6 +50,26 @@ describe("request-scoped catalog cache", () => {
     }
   });
 
+  it("starts a fresh read for an asker that retries the moment it hears of a failure", async () => {
+    const crm = counted(async (listing) => {
+      if (listing === 1) throw new ConnectorCallError("connector_call_failed", "Busy.", { retryable: true });
+      return notes;
+    });
+    const service = new CatalogService(makeRegistry([crm.connector]), BASE, { requestScope: {} });
+    try {
+      const outcome = await runEdge(
+        Effect.catch(service.loadConnectorEffect("crm"), () => service.loadConnectorEffect("crm")),
+      ).then(
+        (tools) => tools.map((tool) => tool.name),
+        (error: unknown) => (error as Error).message,
+      );
+      expect(outcome).toEqual(["read_note"]);
+      expect(crm.listings()).toBe(2);
+    } finally {
+      openRequest(service.requestScope).close();
+    }
+  });
+
   it("keeps a read's success for the request though the asker that started it stopped waiting", async () => {
     const crm = counted(() => new Promise((resolve) => setTimeout(() => resolve(notes), 50)));
     const service = new CatalogService(makeRegistry([crm.connector]), BASE, { requestScope: {} });

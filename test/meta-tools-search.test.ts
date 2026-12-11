@@ -2414,6 +2414,15 @@ describe("search bounds and recovery text", () => {
     if (error) await expect(service.describe(args)).rejects.toThrow(error);
     else expect((await service.describe(args)).map((entry) => entry.address)).toHaveLength(100);
   });
+
+  it("describes exactly 100 addresses in one call", async () => {
+    const service = new CatalogService(makeRegistry([items("alpha")]), BASE);
+    const outcome = await service.describe({ addresses: Array.from({ length: 100 }, () => "alpha.list_items") }).then(
+      (entries) => entries.length,
+      (error: unknown) => (error as Error).message,
+    );
+    expect(outcome).toBe(100);
+  });
 });
 
 describe("search page rules", () => {
@@ -2915,6 +2924,22 @@ describe("search page rules", () => {
     },
   ])("ranks $order", async ({ query, connectors, addresses }) => {
     expect((await pageOf(connectors, { query })).addresses).toEqual(addresses);
+  });
+
+  it("lists a tool whose input schema has no object shape, with no key metadata", async () => {
+    const tool: ToolDef = {
+      ...read("either_form", "Lists either form"),
+      inputSchema: { anyOf: [{ type: "object", properties: { a: { type: "string" } } }, { type: "string" }] },
+    };
+    const outcome = await pageOf([connectorWith({ id: "crm", kind: "api", tools: [tool] })], {
+      query: "",
+      includeSchemas: "compact",
+      includeSchemaKeys: true,
+    }).then(
+      ({ page }) => page.entries.map((entry) => ({ name: entry.tool.name, keyed: "inputKeys" in entry.tool })),
+      (error: unknown) => (error as Error).message,
+    );
+    expect(outcome).toEqual([{ name: "either_form", keyed: false }]);
   });
 
   it("gives key metadata only for a schema with an object shape, and output keys only when there are some", async () => {
