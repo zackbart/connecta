@@ -83,6 +83,7 @@ for (let length = 1; length < FRAGMENT_LENGTH; length++) {
 const MAX_WALK_NODES = 1_048_576;
 const MAX_WALK_DEPTH = 512;
 const MAX_DECODE_LEVELS = 8;
+const ESCAPE_UNITS = 6;
 // A decoded layer is scanned only around the escapes it decoded, this far past the widest form
 // on each side: a match holding no newly decoded unit was already found a layer up. Wider forms
 // scan the whole layer.
@@ -1178,6 +1179,7 @@ export class SentSecrets {
   /** The longest form; whether any comes from a value shorter than K; whether any is not ASCII. */
   private widestForm = 0;
   private smallForms = false;
+  private widestSmallForm = 0;
   private unicodeForms = false;
   /** The shortest form left unregistered; any string this long might contain it. */
   private unmatched = Infinity;
@@ -1205,6 +1207,7 @@ export class SentSecrets {
     else this.frames.delete(form);
     this.widestForm = Math.max(this.widestForm, form.length);
     this.smallForms ||= kind < PRIVATE;
+    if (kind < PRIVATE) this.widestSmallForm = Math.max(this.widestSmallForm, form.length);
     this.unicodeForms ||= /[\u0080-\uffff]/.test(form);
     this.revision++;
     this.views = {};
@@ -1683,15 +1686,20 @@ export class SentSecrets {
     return this.unmatched < Infinity || this.matcher().unindexed < Infinity;
   }
 
-  /** A form whole: a leaf, key, number, boolean or decoded view equal to one, as it stands or
-   * under JSON escapes. This is how a tiny private value is matched. */
-  private whole(text: string): boolean {
+  /** A form whole: a leaf, key, number, boolean or decoded view equal to one as it stands, or
+   * equal to a tiny or short form under up to MAX_DECODE_LEVELS layers of JSON escapes, each
+   * decoded layer paid for from the call's work budget. This is how a tiny private value is
+   * matched. */
+  private whole(text: string, scan: Scan): boolean {
     let view: string | undefined = text;
     for (let layer = 0; view !== undefined && layer <= MAX_DECODE_LEVELS; layer++) {
       if (view.length <= this.widestForm && this.forms.has(view.includes("%") ? wireForms(view)[0]! : view))
         return true;
-      // An escape is at most six units for one, so a longer text cannot decode to a form.
-      view = view.length <= 6 * this.widestForm && view.includes("\\") ? unescapeLayer(view)?.text : undefined;
+      if (layer === MAX_DECODE_LEVELS) return view.includes("\\") && unescapeLayer(view) !== undefined;
+      if (view.length > ESCAPE_UNITS ** (MAX_DECODE_LEVELS - layer) * this.widestSmallForm || !view.includes("\\"))
+        return false;
+      if (!spend(scan, Math.ceil(view.length / 8))) return true;
+      view = unescapeLayer(view)?.text;
     }
     return false;
   }
@@ -1937,7 +1945,7 @@ export class SentSecrets {
     const matched = new Uint8Array(size);
     const withhold = (at: number) => (matched[viewGroups[at]!] = 1);
     try {
-      if (scan.payload && this.smallForms) views.forEach((view, at) => this.whole(view) && withhold(at));
+      if (scan.payload && this.smallForms) views.forEach((view, at) => this.whole(view, scan) && withhold(at));
       const lane = views.join("￿");
       const matches = this.spansOf(lane, scan, scan.payload);
       if (!matches) return views.forEach((_, at) => withhold(at));
@@ -2040,7 +2048,7 @@ export class SentSecrets {
     if (scan.payload && this.smallForms)
       safe = safe.map((next, index) => {
         // Typed numeric groups checked their individual whole values while walking.
-        if (kinds[index] === NUMBERS || !this.whole(parts[index]!)) return next;
+        if (kinds[index] === NUMBERS || !this.whole(parts[index]!, scan)) return next;
         whole.add(index);
         return REDACTED;
       });
@@ -2072,7 +2080,8 @@ export class SentSecrets {
   /** Leaves too large to match joined within the work budget: each is matched alone, in order,
    * and one that does not fit is withheld without spending what a smaller one needs. A run
    * crossing from one kept leaf into the next, through any short leaves between them, is then
-   * matched SEAM_UNITS deep on each side of the seam. */
+   * matched on each side of the seam as deep as the widest form matched whole, and at least
+   * SEAM_UNITS deep. */
   private leafByLeaf(
     parts: string[],
     scan: Scan,
@@ -2109,14 +2118,15 @@ export class SentSecrets {
       }
       pieces = [];
     };
+    const depth = Math.max(SEAM_UNITS, this.wholeMatcher()?.widest ?? 0);
     parts.forEach((part, index) => {
       // A failed retry, or a marker already introduced while walking, still
       // contains this part in the returned lane. Keep its unchecked seams.
       if (!spans[index] && !recheck && part !== REDACTED) return seam();
-      if (part.length <= 2 * SEAM_UNITS) return void pieces.push({ index, start: 0, text: part });
-      pieces.push({ index, start: 0, text: part.slice(0, SEAM_UNITS) });
+      if (part.length <= 2 * depth) return void pieces.push({ index, start: 0, text: part });
+      pieces.push({ index, start: 0, text: part.slice(0, depth) });
       seam();
-      pieces.push({ index, start: part.length - SEAM_UNITS, text: part.slice(-SEAM_UNITS) });
+      pieces.push({ index, start: part.length - depth, text: part.slice(-depth) });
     });
     seam();
     const safe = parts.map((part, index) => {
@@ -2214,6 +2224,13 @@ export class SentSecrets {
       slot: PropertyKey;
       copy?: object;
       children?: Map<PropertyKey, Frame>;
+      read?: unknown[] | Fields;
+    }
+    interface Fields {
+      prototype: object | null;
+      keys: string[];
+      values: unknown[];
+      visible: boolean[];
     }
     const parts: string[] = [];
     const kinds: number[] = [];
@@ -2224,6 +2241,8 @@ export class SentSecrets {
     const replaced: [frame: Frame, slot: PropertyKey, value: unknown][] = [];
     // Caller's arrays that are not plain data: copied even where nothing in them changed.
     const copied: Frame[] = [];
+    const standing: [frame: Frame, calls: number][] = [];
+    let calls = 0;
     const nested: Nested[] = [];
     const active = new Set<object>();
     // Keys and scalars repeat across rows; each is checked once per call.
@@ -2254,6 +2273,16 @@ export class SentSecrets {
       if (result === undefined) cache.set(text, (result = this.checked([text], [kind], scan)[0]!));
       return result;
     };
+    const literalsClean = (text: string): boolean => {
+      const tokens = jsonTokens(text);
+      for (let at = 0; at < tokens.length; at += 2) {
+        const start = tokens[at]!;
+        if (text.charCodeAt(start - 1) === 0x22) continue;
+        const literal = text.slice(start, tokens[at + 1]);
+        if (String(Number(literal)) !== literal && check(seen.scalars, literal, NUMBER) !== literal) return false;
+      }
+      return true;
+    };
     const replace = (frame: Frame, slot: PropertyKey, next: unknown, owner: number) => {
       replaced.push([frame, slot, next]);
       touch(owner);
@@ -2278,27 +2307,15 @@ export class SentSecrets {
           enumerable: Object.getOwnPropertyDescriptor(holder, slot)?.enumerable ?? enumerable,
         });
     };
-    /** A caller's container copied from its descriptors, never invoking an accessor: an array as
+    /** A caller's container copied from what the walk read of it, never read again: an array as
      * a plain array of its indices, a hole staying one and an accessor the placeholder; a plain
-     * object as its own data fields. */
+     * object as its own data fields on the prototype it had. */
     const shallow = (frame: Frame): object => {
-      const item = frame.target;
-      if (Array.isArray(item)) {
-        const length = (item as unknown[]).length;
-        const out: unknown[] = [];
-        out.length = length;
-        for (let index = 0; index < length; index++) {
-          const descriptor = Object.getOwnPropertyDescriptor(item, index);
-          if (descriptor) out[index] = "value" in descriptor ? descriptor.value : REDACTED;
-        }
-        return redactedCopyOf(item, out);
-      }
-      const out = Object.create(Object.getPrototypeOf(item) as object | null) as Holder;
-      for (const name of Object.getOwnPropertyNames(item)) {
-        const descriptor = Object.getOwnPropertyDescriptor(item, name)!;
-        if ("value" in descriptor) put(out, name, descriptor.value, descriptor.enumerable);
-      }
-      return redactedCopyOf(item, out);
+      const read = frame.read!;
+      if (Array.isArray(read)) return redactedCopyOf(frame.target, read);
+      const out = Object.create(read.prototype) as Holder;
+      read.keys.forEach((name, index) => put(out, name, read.values[index], read.visible[index]));
+      return redactedCopyOf(frame.target, out);
     };
     // toJSON results, which replace their container in its slot and may be copied after.
     const serialized = new Set<object>();
@@ -2306,6 +2323,7 @@ export class SentSecrets {
      * gets replaces it in that slot. */
     const walked = (frame: Frame, item: object, slot: PropertyKey, owned: boolean): Frame => {
       const own: Frame = { target: item, shared: !owned, parent: frame, slot };
+      if (!owned) standing.push([own, calls]);
       if (!owned && serialized.has(item)) (frame.children ??= new Map()).set(slot, own);
       return own;
     };
@@ -2349,7 +2367,7 @@ export class SentSecrets {
         if (level < MAX_DECODE_LEVELS && /^\s*["[{]/.test(item) && spend(scan, item.length)) {
           const parsed = parse(item);
           if (parsed) {
-            if (this.spansTokens(item, scan)) return withheld(frame, slot, owner);
+            if (this.spansTokens(item, scan) || !literalsClean(item)) return withheld(frame, slot, owner);
             const entry: Nested = { frame, slot, json: undefined, owner, dirty: false };
             const index = nested.push(entry) - 1;
             // Parsed JSON is this walk's own, so it is written in place.
@@ -2416,7 +2434,7 @@ export class SentSecrets {
         const text: string[] = [];
         for (let index = 0; index < values.length; index++) {
           const number = values === bytes ? DECIMAL[bytes[index]!]! : String(values[index]);
-          if (scan.payload && this.smallForms && this.whole(number)) clean = false;
+          if (scan.payload && this.smallForms && this.whole(number, scan)) clean = false;
           text.push(number);
         }
         return text.join("");
@@ -2462,6 +2480,7 @@ export class SentSecrets {
         const toJSON = inherited(item, "toJSON", WITHHELD_ACCESSOR);
         if (toJSON === WITHHELD_ACCESSOR) return withheld(frame, slot, owner);
         if (typeof toJSON === "function") {
+          calls++;
           const result: unknown = toJSON.call(item, String(slot));
           if (result !== null && typeof result === "object") serialized.add(result);
           return visit(result, frame, slot, depth + 1, level, owner, false);
@@ -2485,8 +2504,11 @@ export class SentSecrets {
       const length = item.length;
       if (!fits(length)) return withheld(frame, slot, owner);
       const own = walked(frame, item, slot, owned);
+      const read: unknown[] | undefined = owned ? undefined : (own.read = []);
+      if (read) read.length = length;
       for (let index = 0; index < length; index++) {
         const descriptor = Object.getOwnPropertyDescriptor(item, index);
+        if (read && descriptor) read[index] = "value" in descriptor ? descriptor.value : REDACTED;
         if (!descriptor) {
           if (!owned) dense = false;
           // A hole serializes as what its prototypes hold at its index: a data field is checked
@@ -2544,6 +2566,7 @@ export class SentSecrets {
         else if (error && descriptor.get && ERROR_ACCESSORS.has(name)) {
           // V8 renders Error.stack through an own accessor: it is read once into the copy.
           try {
+            calls++;
             values.push(Reflect.apply(descriptor.get, item, []));
           } catch {
             continue; // A getter that throws leaves its field out of the copy.
@@ -2578,6 +2601,7 @@ export class SentSecrets {
           if (name === "toJSON" || keys.includes(name) || extras?.some(([taken]) => taken === name)) continue;
           if (!(name in item)) continue;
           try {
+            calls++;
             (extras ??= []).push([name, Reflect.get(item, name)]);
           } catch {
             (extras ??= []).push([name, undefined]); // A getter that throws leaves its field shadowed.
@@ -2596,6 +2620,7 @@ export class SentSecrets {
             parent: frame,
             slot,
           };
+      if (plain && !owned) own.read = { prototype, keys, values, visible };
       const out = own.target as Holder;
       const field = (name: string) => values[keys.indexOf(name)];
       const count = keys.length + (extras?.length ?? 0);
@@ -2671,6 +2696,7 @@ export class SentSecrets {
       put(writable(frame), slot, child && child.target === next && child.copy ? child.copy : next);
     }
     for (const frame of copied) writable(frame);
+    for (const [frame, at] of standing) if (at < calls) writable(frame);
     for (let index = 0; index < parts.length; index++) {
       const next = safe[index]!;
       const kind = kinds[index]!;
