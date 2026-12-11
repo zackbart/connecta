@@ -1,5 +1,7 @@
 // Node-only: on Workers a waiter resumed inside the request that released its permit throws, so AsyncLocalStorage pins that rule here (#1106).
 import { AsyncLocalStorage } from "node:async_hooks";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { Effect, Exit } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { ConnectorCallAdmissionController } from "../src/call-admission.js";
@@ -109,6 +111,96 @@ describe("shared admission queues hand a permit across requests", () => {
     (await bob).release();
     expect(events).toEqual(["alice released", "bob resumed in bob"]);
     expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0 });
+  });
+});
+
+describe("a queued connector call", () => {
+  it("INV-7: is granted by another request's release without that request reading the waiter's signal", async () => {
+    const admission = new ConnectorCallAdmissionController("limited", {
+      rules: [{ maxConcurrency: 1, queueTimeoutMs: 60_000 }],
+    });
+    const events: string[] = [];
+    const held = await request.run("alice", () =>
+      runEdge(startCallAdmission(admission, { toolName: "read", args: {} })),
+    );
+    const caller = new AbortController();
+    const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
+    const reads: string[] = [];
+    Object.defineProperty(caller.signal, "aborted", {
+      get() {
+        reads.push(String(request.getStore()));
+        if (request.getStore() !== "bob") throw new Error("Cannot read an AbortSignal another request created.");
+        return aborted.call(this);
+      },
+    });
+    const bob = request.run("bob", () =>
+      waitIn("bob", startCallAdmission(admission, { toolName: "read", args: {}, signal: caller.signal }), events),
+    );
+    request.run("alice", () => {
+      held.release();
+      events.push("alice released");
+    });
+    (await bob).release();
+    expect(events).toEqual(["alice released", "bob resumed in bob"]);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((store) => store === "bob")).toBe(true);
+    expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0, totals: { admitted: 2 } });
+  });
+
+  describe("garbage collection", () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const collected = new Set<string>();
+    const registry = new FinalizationRegistry<string>((name) => collected.add(name));
+    const collect = async (name: string) => {
+      for (let attempt = 0; attempt < 50 && !collected.has(name); attempt++) {
+        gc();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return collected.has(name);
+    };
+
+    it("INV-7: does not keep its arguments reachable while it waits", async () => {
+      const admission = new ConnectorCallAdmissionController("limited", {
+        rules: [
+          {
+            maxConcurrency: 1,
+            queueTimeoutMs: 60_000,
+            partitionKey: ({ args }) => (args as { tenant: string }).tenant,
+          },
+        ],
+      });
+      const held = await admission.acquire({ toolName: "read", args: { tenant: "a" } });
+      const caller = new AbortController();
+      const queued = (() => {
+        const args = { tenant: "a", payload: "x".repeat(1_024) };
+        registry.register(args, "queued args");
+        return admission.acquire({ toolName: "read", args, signal: caller.signal });
+      })();
+      expect(admission.snapshot()).toMatchObject({ partitions: 1, queued: 1 });
+      expect(await collect("queued args")).toBe(true);
+      expect(admission.snapshot()).toMatchObject({ queued: 1 });
+      held.release();
+      (await queued).release();
+    });
+
+    it("INV-7: lets an unqueued call's arguments be collected only once nothing else holds them", async () => {
+      const admission = new ConnectorCallAdmissionController("limited", {
+        rules: [{ maxConcurrency: 1, queueTimeoutMs: 60_000 }],
+      });
+      const held = await admission.acquire({ toolName: "read", args: {} });
+      const kept: unknown[] = [];
+      const queued = (() => {
+        const args = { payload: "y".repeat(1_024) };
+        kept.push(args);
+        registry.register(args, "retained args");
+        return admission.acquire({ toolName: "read", args });
+      })();
+      expect(await collect("retained args")).toBe(false);
+      expect(kept).toHaveLength(1);
+      held.release();
+      (await queued).release();
+    });
   });
 });
 
