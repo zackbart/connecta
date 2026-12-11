@@ -1239,6 +1239,29 @@ describe("api() oauth callback exchange", () => {
     },
   );
 
+  it("sends every token request with redirects left unfollowed", async () => {
+    const provider = fakeProvider();
+    const connector = ccb();
+    const registry = makeRegistry([connector]);
+    const ctx = () => registry.contextFor("ccb", BASE);
+    const sent: Array<{ grant: string | null; redirect: RequestRedirect | undefined }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+        if (String(input) === TOKEN)
+          sent.push({ grant: new URLSearchParams(String(init.body)).get("grant_type"), redirect: init.redirect });
+        return provider.fetchStub(input, init);
+      }),
+    );
+    await authorize(connector, ctx, provider);
+    provider.expireAccess();
+    expect(await connector.callTool("whoami", {}, ctx())).toEqual({ status: 200, body: { owner: "alice" } });
+    expect(sent).toEqual([
+      { grant: "authorization_code", redirect: "manual" },
+      { grant: "refresh_token", redirect: "manual" },
+    ]);
+  });
+
   it("uses a client_secret_post client", async () => {
     const provider = fakeProvider();
     const token = vi.fn(provider.fetchStub);
