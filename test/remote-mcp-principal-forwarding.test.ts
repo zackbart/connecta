@@ -49,7 +49,7 @@ interface Exchange {
   args?: Record<string, unknown>;
 }
 
-function notes(respond?: (exchange: Exchange) => Response | undefined) {
+function notes(respond?: (exchange: Exchange) => Response | undefined, catalogTtlMs?: number) {
   const wire: Exchange[] = [];
   const downstream = httpDownstream(
     (server) => {
@@ -68,7 +68,7 @@ function notes(respond?: (exchange: Exchange) => Response | undefined) {
         async () => ({ content: [{ type: "text", text: "saved" }] }),
       );
     },
-    { url: URL_ },
+    { url: URL_, ...(catalogTtlMs === undefined ? {} : { catalogTtlMs }) },
   );
   const fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -310,6 +310,44 @@ it("INV-3 INV-10: fails closed before the resolver when no admitted person is pr
   expect(token).not.toHaveBeenCalled();
   expect(downstream.wire).toEqual([]);
 });
+
+it.each([
+  ["their own credentials", tokenFor],
+  ["one shared credential", () => `${TOKEN_SENTINEL}-shared`],
+] as const)(
+  "INV-4 INV-10: a later request lists each principal's stored catalog, and only theirs, with %s, sending nothing downstream",
+  NODE,
+  async (_name, mint) => {
+    forbidGlobalFetch();
+    const storage = memoryStorage();
+    const downstream = notes(undefined, 60_000);
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch: downstream.fetch,
+      versionNegotiation: "legacy",
+      auth: { type: "request", principal: { accept: "human", token: resolver(mint) } },
+    });
+    const registry = makeRegistry([connector], { storage });
+    const listings = () => downstream.wire.filter((exchange) => exchange.rpc === "tools/list").length;
+    const list = async (who: string) => {
+      const ctx = registry
+        .scoped({ connectorIds: "all", caller: { identity: person(who), authenticated: true } })
+        .contextFor(connector.id, BASE, {});
+      try {
+        return (await connector.listTools(ctx)).map((tool) => tool.name);
+      } finally {
+        await connector.closeScope?.(ctx);
+      }
+    };
+    for (const who of ["alice", "bob"]) {
+      expect(await list(who)).toEqual(["whoami", "save_note"]);
+      const sent = downstream.wire.length;
+      expect(listings()).toBe(who === "alice" ? 1 : 2);
+      expect(await list(who)).toEqual(["whoami", "save_note"]);
+      expect(downstream.wire.length).toBe(sent);
+    }
+  },
+);
 
 it(
   "INV-7: a principal change replaces the client, and concurrent principals never share a credential",
