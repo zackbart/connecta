@@ -557,8 +557,6 @@ export const PENDING = [
   "src/catalog-service.ts",
   "src/connectors/remote-mcp/connection.ts",
   "src/connectors/remote-mcp/oauth.ts",
-  "src/executors/quickjs-runtime.ts",
-  "src/executors/quickjs.ts",
   "src/providers/forms/tools.ts",
   "src/sent-secrets.ts",
   "src/worker.ts",
