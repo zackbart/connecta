@@ -16,6 +16,17 @@
     "url": "git+https://github.com/zackbart/connecta.git",
     "directory": "packages/connecta-eve"
   },
+  "homepage": "https://github.com/zackbart/connecta/tree/main/packages/connecta-eve#readme",
+  "bugs": {
+    "url": "https://github.com/zackbart/connecta/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "eve",
+    "agents",
+    "connecta"
+  ],
   "files": [
     "dist",
     "README.md",
@@ -25,7 +36,8 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "peerDependencies": {
     "eve": "^1.0.2"
