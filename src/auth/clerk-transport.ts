@@ -3,6 +3,7 @@ import { failureRecord, logFailure } from "../operator-record.js";
 import { runEdge } from "../runtime/run.js";
 import type { ClerkClientOptions, ClerkSdkClient } from "./clerk-sdk/client.js";
 import { createClerkClient as createIsolatedClerkClient } from "./clerk-sdk/client.js";
+import type { ClerkSigningKeys } from "./clerk-signing-keys.js";
 import {
   authCatch,
   authFetch,
@@ -79,15 +80,21 @@ export function createByteReadingClerkClient(
   options: ClerkClientOptions,
   signal?: AbortSignal,
   pending?: Set<Promise<unknown>>,
+  signingKeys?: ClerkSigningKeys,
 ): ClerkSdkClient {
+  const track = (operation: Promise<unknown>) => {
+    pending?.add(operation);
+    void operation.finally(() => pending?.delete(operation)).catch(() => {});
+  };
   const client = createIsolatedClerkClient({
-    ...options,
+    publishableKey: options.publishableKey,
+    secretKey: options.secretKey,
     telemetry: { disabled: true },
+    signingKey: async (kid: unknown) => (signal && signingKeys ? signingKeys.key(kid, signal, track) : undefined),
     fetch: authMethod((input: RequestInfo | URL, init?: RequestInit) => {
       return authFlow<Response>(function* () {
         const operation = sdkFetch(input, init, signal);
-        pending?.add(operation);
-        void operation.finally(() => pending?.delete(operation)).catch(() => {});
+        track(operation);
         return (yield authValue(() => operation)) as Response;
       });
     }),

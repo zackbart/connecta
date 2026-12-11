@@ -758,8 +758,8 @@ ignoring cancellation consumes the abandoned allowance. On Workers, pass the
 event's `ctx` to `connecta.fetch` so an aborted authorization settles before
 its slot is released; `waitUntil` keeps only that request's own authorization
 and cleanup running. Clerk's verification, domain checks, and gate lookups
-follow the request's signal, cancel SDK response bodies on every exit, and
-fetch JWKS in one attempt with no retry on cancellation. A synchronous local
+follow the request's signal and cancel SDK response bodies on every exit,
+except the shared [signing-key fetch](#clerk-signing-keys). A synchronous local
 verdict releases its slot before yielding. Native Access lookups and
 agent-token verification answer promptly on cancellation or at their
 five-second deadline, which for a token covers hashing and every verification
@@ -767,8 +767,7 @@ read and returns the machine 401; no further read starts after it. Every
 adapter invocation counts, including one answered
 from a cache; a cached verdict never bypasses credential verification, and no
 cache stores a failure, cancellation, or timeout (nor a `gate` that returned
-`false` after its request was cancelled), and the JWKS cache holds only keys
-from a completed fetch. Clerk calls read at most
+`false` after its request was cancelled). Clerk calls read at most
 1 MiB per SDK response (64 KiB for extra Backend API reads) under a ten-second
 deadline. Routes that run no inbound verifier (health, public OAuth discovery
 and client metadata, UI shells and assets, preflight, redirects, unknown paths,
@@ -2429,6 +2428,27 @@ does, an answer is not served more than its lifetime after its lookup began
 while the host is awake; across a suspend the wall clock ends it, unless that
 clock also steps back. On Cloudflare Workers the two clocks are one, so a
 backward step of the platform clock can extend an answer by the step's size.
+
+### Clerk signing keys
+
+Each `clerkAuth` instance keeps its own signing keys, read with its secret key
+from `https://api.clerk.com/v1/jwks`. Build it once per process or isolate;
+built per request, it fetches keys every time.
+
+- A set is trusted for five minutes from its fetch's start, while the wall
+  clock and `performance.now()` both read an age within it (one clock on
+  Workers, so a backward step can extend it by the step). If either reads no
+  number, nothing is trusted or fetched.
+- A successful fetch replaces the set: a removed key is refused within five
+  minutes, or at once after a restart.
+- With a current set, an unknown `kid` starts a fetch at most every 30 seconds
+  and is refused in between, so a new key waits for it; with none, any token
+  starts one. Callers share a running fetch; one leaving does not cancel it,
+  and its starter stays charged.
+- Entries without a string `kid` and `kty` are skipped. A failed fetch (an
+  error, redirect, duplicate `kid`, or no usable entry) keeps the previous set
+  until it expires. The next fetch waits one second, or a 429's `Retry-After`
+  up to 60 seconds; a caller is refused rather than wait over a second.
 
 ### Enable resource audiences in Clerk
 

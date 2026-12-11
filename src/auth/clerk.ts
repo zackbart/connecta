@@ -20,6 +20,7 @@ import { decodeJwt } from "@zackbart/edge-auth";
 import { failureRecord, logFailure, type AuthDenialReason } from "../operator-record.js";
 import { assertNoRetiredToolkitOptions } from "../retired-toolkits.js";
 import type { AuthResult, InboundAuth } from "../types.js";
+import { clerkSigningKeys } from "./clerk-signing-keys.js";
 import { createByteReadingClerkClient } from "./clerk-transport.js";
 
 export type { ClerkGateClient, ClerkUser } from "./clerk-sdk/client.js";
@@ -530,6 +531,15 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   assertPublicUrl(opts.publicUrl);
   assertNoRetiredToolkitOptions("clerkAuth", opts);
   const frontendApiUrl = fapiUrl(opts.publishableKey);
+  const signingKeys = clerkSigningKeys(
+    authMethod((signal: AbortSignal) =>
+      authCall(backendJson, [
+        "https://api.clerk.com/v1/jwks",
+        { headers: { Authorization: `Bearer ${opts.secretKey}`, "Clerk-API-Version": "2026-05-12" } },
+        signal,
+      ]),
+    ),
+  );
   const allowedDomains = normalizeAllowedDomains(opts.allowedDomains);
   const allowedOAuthClientIds = normalizeOAuthClientIds(opts.allowedOAuthClientIds);
   const organizationId = normalizeOrganizationId(opts.organizationId, allowedOAuthClientIds);
@@ -831,7 +841,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
           BACKEND_LOOKUP_TIMEOUT_MS,
         );
         const pending = new Set<Promise<unknown>>();
-        const clerk = createByteReadingClerkClient(opts, signal, pending);
+        const clerk = createByteReadingClerkClient(opts, signal, pending, signingKeys);
         try {
           signal.throwIfAborted();
           const browserOAuthRoute = /^\/(?:connect|oauth\/callback)\//.test(new URL(request.url).pathname);

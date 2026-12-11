@@ -1,24 +1,32 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(),
   getUser: vi.fn(),
   fetch: vi.fn(),
+  bundledSdk: false,
 }));
 
-vi.mock("../src/auth/clerk-transport.js", () => ({
-  createByteReadingClerkClient: (_options: unknown, signal?: AbortSignal) => ({
-    authenticateRequest: mocks.authenticateRequest,
-    users: { getUser: (id: string) => mocks.getUser(id, signal) },
-  }),
-}));
+vi.mock("../src/auth/clerk-transport.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/auth/clerk-transport.js")>();
+  return {
+    ...actual,
+    createByteReadingClerkClient: (...args: Parameters<typeof actual.createByteReadingClerkClient>) =>
+      mocks.bundledSdk
+        ? actual.createByteReadingClerkClient(...args)
+        : {
+            authenticateRequest: mocks.authenticateRequest,
+            users: { getUser: (id: string) => mocks.getUser(id, args[1]) },
+          },
+  };
+});
 
 import { clerkAuth } from "../src/auth/clerk.js";
 import { api } from "../src/connectors/api.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { createTestConnecta } from "./helpers.js";
 
-import type { Connector } from "../src/types.js";
+import type { Connector, InboundAuth } from "../src/types.js";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { oauthVault } from "./fixtures/oauth.js";
 
@@ -1138,6 +1146,498 @@ describe("Clerk SDK transport", () => {
     client.telemetry.recordLog({ level: "error", message: "connecta-test", timestamp: Date.now() });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("Clerk signing keys", () => {
+  const start = Date.parse("2026-12-11T12:00:00Z");
+  const HOUR = 60 * 60 * 1000;
+  const ALICE_SECRET = "sk_test_alice";
+  const BOB_SECRET = "sk_test_bob";
+  type PublicKey = { kid: string; kty: string; alg: string; use: string; n?: string; e?: string };
+  type SigningKey = { kid: string; jwk: PublicKey; private: CryptoKey; pem: string };
+  const keys: Record<"a" | "b" | "c" | "d", SigningKey> = {} as Record<"a" | "b" | "c" | "d", SigningKey>;
+
+  beforeAll(async () => {
+    for (const name of ["a", "b", "c", "d"] as const) {
+      const pair = (await crypto.subtle.generateKey(
+        { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+        true,
+        ["sign", "verify"],
+      )) as CryptoKeyPair;
+      const exported = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey;
+      const spki = Buffer.from((await crypto.subtle.exportKey("spki", pair.publicKey)) as ArrayBuffer).toString(
+        "base64",
+      );
+      const kid = `ins_key_${name}`;
+      keys[name] = {
+        kid,
+        jwk: { kid, kty: "RSA", alg: "RS256", use: "sig", n: exported.n!, e: exported.e! },
+        private: pair.privateKey,
+        pem: `-----BEGIN PUBLIC KEY-----\n${spki.match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----`,
+      };
+    }
+  }, 30_000);
+
+  let served: Map<string, () => Response | Promise<Response>>;
+  let calls: string[];
+
+  beforeEach(() => {
+    mocks.bundledSdk = true;
+    served = new Map();
+    calls = [];
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    vi.setSystemTime(start);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const secret = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
+        if (url !== "https://api.clerk.com/v1/jwks") return new Response(null, { status: 404 });
+        calls.push(secret);
+        const answer = served.get(secret);
+        if (!answer) return new Response(null, { status: 401 });
+        const response = answer();
+        if (!(response instanceof Promise)) return response;
+        return new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+          void response.then(resolve, reject);
+        });
+      }),
+    );
+  });
+
+  afterEach(() => {
+    mocks.bundledSdk = false;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const timersWithSleep = () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(start);
+  };
+
+  const outcome = async (pending: Promise<number>) => {
+    const settled: { status?: number } = {};
+    void pending.then((status) => (settled.status = status));
+    for (let turn = 0; turn < 1_000 && settled.status === undefined; turn++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return settled.status ?? "pending";
+  };
+
+  const fetchesReach = async (count: number) => {
+    while (calls.length < count) await new Promise((resolve) => setImmediate(resolve));
+    expect(calls).toHaveLength(count);
+  };
+
+  const serve = (secret: string, ...set: SigningKey[]) =>
+    served.set(secret, () => Response.json({ keys: set.map((key) => key.jwk) }));
+
+  const deployment = (secret = ALICE_SECRET, frontend = "clerk.example.com") =>
+    clerkAuth({ publishableKey: `pk_test_${btoa(`${frontend}$`)}`, secretKey: secret, publicUrl: BASE });
+
+  type Carrier = "session token" | "OAuth access token";
+
+  const base64url = (bytes: Uint8Array) =>
+    btoa(String.fromCharCode(...bytes))
+      .replace(/=/g, "")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_");
+  const encoded = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
+
+  const claims = (carrier: Carrier) => {
+    const now = Math.floor(Date.now() / 1000);
+    const times = { iat: now - 5, nbf: now - 5, exp: now + 60 };
+    return carrier === "session token"
+      ? { sub: "user_alice", sid: "sess_alice", iss: "https://clerk.example.com", azp: BASE, ...times }
+      : {
+          sub: "user_alice",
+          client_id: "client_assistant",
+          iss: "https://clerk.example.com",
+          aud: `${BASE}/mcp`,
+          scope: "openid",
+          jti: "oat_jwt_alice",
+          ...times,
+        };
+  };
+
+  const typ = (carrier: Carrier) => (carrier === "session token" ? "JWT" : "at+jwt");
+
+  const signingInput = (kid: string, carrier: Carrier) =>
+    `${encoded({ alg: "RS256", typ: typ(carrier), kid })}.${encoded(claims(carrier))}`;
+
+  const signed = async (key: SigningKey, carrier: Carrier = "session token") => {
+    const input = signingInput(key.kid, carrier);
+    const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key.private, new TextEncoder().encode(input));
+    return `${input}.${base64url(new Uint8Array(signature))}`;
+  };
+
+  const unsigned = (kid: string, carrier: Carrier = "session token") => `${signingInput(kid, carrier)}.c2lnbmF0dXJl`;
+
+  const verdict = async (
+    auth: InboundAuth,
+    token: string,
+    carrier: Carrier = "session token",
+    signal?: AbortSignal,
+  ) => {
+    const request = new Request(carrier === "session token" ? `${BASE}/ui/api/config` : `${BASE}/mcp`, {
+      method: carrier === "session token" ? "GET" : "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      ...(signal ? { signal } : {}),
+    });
+    const result = await auth.authorize(request, BASE);
+    return result.ok ? 200 : result.response.status;
+  };
+
+  it.each<Carrier>(["session token", "OAuth access token"])(
+    "INV-4: refuses a %s signed by a key Clerk withdrew once an unknown kid refetches the set",
+    async (carrier) => {
+      const alice = deployment();
+      serve(ALICE_SECRET, keys.a, keys.b);
+      expect(await verdict(alice, await signed(keys.b, carrier), carrier)).toBe(200);
+      expect(await verdict(alice, await signed(keys.a, carrier), carrier)).toBe(200);
+      expect(calls).toHaveLength(1);
+      serve(ALICE_SECRET, keys.a);
+      vi.advanceTimersByTime(30_000);
+      expect(await verdict(alice, await signed(keys.b, carrier), carrier)).toBe(200);
+      expect(calls).toHaveLength(1);
+      expect(await verdict(alice, unsigned("ins_key_unseen", carrier), carrier)).toBe(401);
+      expect(calls).toHaveLength(2);
+      expect(await verdict(alice, await signed(keys.b, carrier), carrier)).toBe(401);
+      expect(await verdict(alice, await signed(keys.a, carrier), carrier)).toBe(200);
+      expect(calls).toHaveLength(2);
+    },
+  );
+
+  it("INV-4: unseen kids inside the refetch limit share one fetch and are refused while cached keys keep verifying", async () => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(calls).toHaveLength(1);
+    vi.advanceTimersByTime(30_000);
+    let release!: () => void;
+    served.set(
+      ALICE_SECRET,
+      () => new Promise<Response>((resolve) => (release = () => resolve(Response.json({ keys: [keys.a.jwk] })))),
+    );
+    const burst = Promise.all(Array.from({ length: 8 }, (_, i) => verdict(alice, unsigned(`ins_burst_${i}`))));
+    await fetchesReach(2);
+    for (let turn = 0; turn < 200; turn++) await new Promise((resolve) => setImmediate(resolve));
+    expect(calls).toHaveLength(2);
+    release();
+    expect(await burst).toEqual(Array(8).fill(401));
+    expect(calls).toHaveLength(2);
+    serve(ALICE_SECRET, keys.a);
+    for (let i = 0; i < 8; i++) expect(await verdict(alice, unsigned(`ins_serial_${i}`))).toBe(401);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(calls).toHaveLength(2);
+    vi.advanceTimersByTime(29_999);
+    expect(await verdict(alice, unsigned("ins_late"))).toBe(401);
+    expect(calls).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(await verdict(alice, unsigned("ins_later"))).toBe(401);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("trusts a key Clerk adds after the next refetch even while unknown kids take every refetch slot", async () => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    for (let slot = 0; slot < 3; slot++) {
+      vi.advanceTimersByTime(30_000);
+      expect(await verdict(alice, unsigned(`ins_unseen_${slot}`))).toBe(401);
+    }
+    expect(calls).toHaveLength(4);
+    serve(ALICE_SECRET, keys.a, keys.d);
+    vi.advanceTimersByTime(10_000);
+    expect(await verdict(alice, await signed(keys.d))).toBe(401);
+    expect(calls).toHaveLength(4);
+    vi.advanceTimersByTime(20_000);
+    expect(await verdict(alice, unsigned("ins_unseen_next"))).toBe(401);
+    expect(calls).toHaveLength(5);
+    expect(await verdict(alice, await signed(keys.d))).toBe(200);
+    expect(calls).toHaveLength(5);
+  });
+
+  it.each([
+    ["a millisecond before five minutes", 299_999, 1],
+    ["at five minutes", 300_000, 2],
+  ])("keeps a fetched key set %s from the fetch's start", async (_label, age, fetches) => {
+    const alice = deployment();
+    let release!: () => void;
+    served.set(
+      ALICE_SECRET,
+      () => new Promise<Response>((resolve) => (release = () => resolve(Response.json({ keys: [keys.a.jwk] })))),
+    );
+    const first = verdict(alice, await signed(keys.a));
+    await fetchesReach(1);
+    vi.advanceTimersByTime(5_000);
+    release();
+    expect(await first).toBe(200);
+    serve(ALICE_SECRET, keys.a);
+    vi.advanceTimersByTime(age - 5_000);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(calls).toHaveLength(fetches);
+  });
+
+  it.each([
+    ["the wall clock steps back a millisecond", () => vi.setSystemTime(start - 1)],
+    ["the wall clock steps back an hour", () => vi.setSystemTime(start - HOUR)],
+    ["the wall clock steps forward an hour", () => vi.setSystemTime(start + HOUR)],
+    [
+      "the monotonic clock reaches five minutes while the wall clock reads the fetch time",
+      () => {
+        vi.advanceTimersByTime(300_000);
+        vi.setSystemTime(start);
+      },
+    ],
+  ])("refetches the key set before trusting it again when %s", async (_label, step) => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a, keys.b);
+    expect(await verdict(alice, await signed(keys.b))).toBe(200);
+    serve(ALICE_SECRET, keys.a);
+    step();
+    expect(await verdict(alice, await signed(keys.b))).toBe(401);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
+    ["the wall clock", () => vi.spyOn(Date, "now")],
+    ["performance.now()", () => vi.spyOn(performance, "now")],
+  ])("trusts no key and fetches nothing while %s reads no number", async (_label, spy) => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a);
+    const token = await signed(keys.a);
+    expect(await verdict(alice, token)).toBe(200);
+    const clock = spy().mockReturnValue(Number.NaN);
+    expect(await verdict(alice, token)).toBe(401);
+    expect(await verdict(alice, unsigned("ins_key_unseen"))).toBe(401);
+    clock.mockRestore();
+    expect(calls).toHaveLength(1);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("fetches nothing for a token whose kid is missing, empty or not a string", async () => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    vi.advanceTimersByTime(30_000);
+    const headed = (header: Record<string, unknown>) =>
+      `${encoded({ alg: "RS256", typ: "JWT", ...header })}.${encoded(claims("session token"))}.c2lnbmF0dXJl`;
+    expect(await verdict(alice, headed({}))).toBe(401);
+    expect(await verdict(alice, headed({ kid: "" }))).toBe(401);
+    expect(await verdict(alice, headed({ kid: 7 }))).toBe(401);
+    expect(calls).toHaveLength(1);
+    expect(await verdict(alice, headed({ kid: "__proto__" }))).toBe(401);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("resolves keys from the instance's own set even when an untyped jwtKey is passed", async () => {
+    const alice = clerkAuth({
+      publishableKey: `pk_test_${btoa("clerk.example.com$")}`,
+      secretKey: ALICE_SECRET,
+      publicUrl: BASE,
+      jwtKey: keys.b.pem,
+    } as Parameters<typeof clerkAuth>[0]);
+    serve(ALICE_SECRET, keys.a);
+    expect(await verdict(alice, await signed(keys.b))).toBe(401);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("INV-4: never verifies one Clerk instance's tokens with another instance's keys in the same process", async () => {
+    const alice = deployment(ALICE_SECRET, "clerk.example.com");
+    const bob = deployment(BOB_SECRET, "clerk.example.org");
+    serve(ALICE_SECRET, keys.a);
+    serve(BOB_SECRET, keys.b);
+    const aliceToken = await signed(keys.a);
+    expect(await verdict(alice, aliceToken)).toBe(200);
+    expect(await verdict(bob, aliceToken)).toBe(401);
+    expect(await verdict(bob, await signed(keys.b))).toBe(200);
+    expect(await verdict(alice, await signed(keys.b))).toBe(401);
+    expect(calls).toEqual([ALICE_SECRET, BOB_SECRET]);
+  });
+
+  it.each<[string, () => Response | Promise<Response>]>([
+    ["an error status", () => Response.json({ keys: [keys.c.jwk] }, { status: 500 })],
+    ["a rate limit", () => Response.json({ keys: [keys.c.jwk] }, { status: 429, headers: { "Retry-After": "1" } })],
+    ["a redirect", () => new Response(null, { status: 302, headers: { Location: "https://keys.example/jwks" } })],
+    ["a network failure", () => Promise.reject(new TypeError("fetch failed"))],
+    [
+      "a key set with no usable key",
+      () => Response.json({ keys: [{ kid: "ins_key_bare" }, { ...keys.c.jwk, kid: "" }] }),
+    ],
+    ["a key set naming one kid twice", () => Response.json({ keys: [keys.c.jwk, keys.c.jwk] })],
+    ["an empty key set", () => Response.json({ keys: [] })],
+    ["a body that is not a key set", () => Response.json([keys.c.jwk])],
+  ])("INV-4: keeps the previous key set until its own expiry after %s", async (_label, failure) => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a, keys.b);
+    expect(await verdict(alice, await signed(keys.b))).toBe(200);
+    vi.advanceTimersByTime(30_000);
+    served.set(ALICE_SECRET, failure);
+    expect(await verdict(alice, unsigned("ins_key_unseen"))).toBe(401);
+    expect(calls).toHaveLength(2);
+    expect(await verdict(alice, await signed(keys.c))).toBe(401);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(await verdict(alice, await signed(keys.b))).toBe(200);
+    vi.advanceTimersByTime(269_999);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(calls).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(await verdict(alice, await signed(keys.a))).toBe(401);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("skips a fetched entry without a string kid and kty and trusts the set's other keys", async () => {
+    const alice = deployment();
+    served.set(ALICE_SECRET, () => Response.json({ keys: [{ ...keys.c.jwk, kty: ["RSA"] }, keys.a.jwk] }));
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(await verdict(alice, await signed(keys.c))).toBe(401);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("waits a second after a failed fetch before fetching again", async () => {
+    timersWithSleep();
+    const alice = deployment();
+    served.set(ALICE_SECRET, () => new Response(null, { status: 500 }));
+    expect(await verdict(alice, await signed(keys.a))).toBe(401);
+    expect(calls).toHaveLength(1);
+    serve(ALICE_SECRET, keys.a);
+    const retried = verdict(alice, await signed(keys.a));
+    expect(await outcome(retried)).toBe("pending");
+    vi.advanceTimersByTime(999);
+    expect(await outcome(retried)).toBe("pending");
+    expect(calls).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(await retried).toBe(200);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("waits out a rate limit's Retry-After and refuses callers that would wait more than a second", async () => {
+    timersWithSleep();
+    const alice = deployment();
+    served.set(ALICE_SECRET, () => new Response(null, { status: 429, headers: { "Retry-After": "5" } }));
+    expect(await verdict(alice, await signed(keys.a))).toBe(401);
+    expect(calls).toHaveLength(1);
+    serve(ALICE_SECRET, keys.a);
+    expect(await verdict(alice, await signed(keys.a))).toBe(401);
+    vi.advanceTimersByTime(3_999);
+    expect(await verdict(alice, await signed(keys.a))).toBe(401);
+    expect(calls).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    const retried = verdict(alice, await signed(keys.a));
+    expect(await outcome(retried)).toBe("pending");
+    vi.advanceTimersByTime(999);
+    expect(await outcome(retried)).toBe("pending");
+    expect(calls).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(await retried).toBe(200);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("replaces a fetch still unsettled a second past its deadline and discards its late answer", async () => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    vi.advanceTimersByTime(300_000);
+    const releases: ((set: SigningKey[]) => void)[] = [];
+    served.set(
+      ALICE_SECRET,
+      () =>
+        new Promise<Response>((resolve) =>
+          releases.push((set) => resolve(Response.json({ keys: set.map((key) => key.jwk) }))),
+        ),
+    );
+    const stalled = verdict(alice, await signed(keys.a));
+    await fetchesReach(2);
+    vi.advanceTimersByTime(11_999);
+    const joined = verdict(alice, await signed(keys.a));
+    for (let turn = 0; turn < 200; turn++) await new Promise((resolve) => setImmediate(resolve));
+    expect(calls).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    const replacing = verdict(alice, await signed(keys.a));
+    await fetchesReach(3);
+    releases[1]!([keys.a]);
+    expect(await replacing).toBe(200);
+    expect(await joined).toBe(200);
+    releases[0]!([keys.b]);
+    expect(await stalled).toBe(200);
+    expect(await verdict(alice, await signed(keys.b))).toBe(401);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("resolves a browser handshake's signing key from the same key set", async () => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a);
+    const handshake = async (key: SigningKey, kid = key.kid) => {
+      const input = `${encoded({ alg: "RS256", typ: "JWT", kid })}.${encoded({
+        handshake: [`__session=${await signed(keys.a)}; Path=/; SameSite=Lax`],
+      })}`;
+      const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key.private, new TextEncoder().encode(input));
+      const request = new Request(
+        `${BASE}/connect/crm?__clerk_handshake=${input}.${base64url(new Uint8Array(signature))}`,
+        { headers: { Accept: "text/html", "Sec-Fetch-Dest": "document" } },
+      );
+      const result = await alice.authorize(request, BASE);
+      return result.ok ? 200 : result.response.status;
+    };
+    expect(await handshake(keys.a)).toBe(200);
+    expect(await handshake(keys.b)).not.toBe(200);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("INV-7: a caller that leaves does not cancel the refetch other callers are waiting for", async () => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    vi.advanceTimersByTime(30_000);
+    let release!: () => void;
+    served.set(
+      ALICE_SECRET,
+      () => new Promise<Response>((resolve) => (release = () => resolve(Response.json({ keys: [keys.d.jwk] })))),
+    );
+    const starter = new AbortController();
+    const leaving = verdict(alice, unsigned("ins_key_unseen"), "session token", starter.signal);
+    await fetchesReach(2);
+    const waiting = verdict(alice, await signed(keys.d));
+    starter.abort();
+    release();
+    expect(await leaving).toBe(401);
+    expect(await waiting).toBe(200);
+    expect(await verdict(alice, await signed(keys.a))).toBe(401);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("INV-7: a caller that joins a refetch and leaves is refused before the refetch settles", async () => {
+    const alice = deployment();
+    serve(ALICE_SECRET, keys.a);
+    expect(await verdict(alice, await signed(keys.a))).toBe(200);
+    vi.advanceTimersByTime(300_000);
+    let release!: () => void;
+    served.set(
+      ALICE_SECRET,
+      () => new Promise<Response>((resolve) => (release = () => resolve(Response.json({ keys: [keys.a.jwk] })))),
+    );
+    const starter = verdict(alice, await signed(keys.a));
+    await fetchesReach(2);
+    const joiner = new AbortController();
+    const joining = verdict(alice, await signed(keys.a), "session token", joiner.signal);
+    expect(await outcome(joining)).toBe("pending");
+    joiner.abort();
+    expect(await joining).toBe(401);
+    expect(calls).toHaveLength(2);
+    release();
+    expect(await starter).toBe(200);
+    expect(calls).toHaveLength(2);
   });
 });
 
