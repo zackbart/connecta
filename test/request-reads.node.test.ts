@@ -19,7 +19,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
-import { authCall, authMethod } from "../src/auth/native.js";
+import { authCall, authMethod, authThen } from "../src/auth/native.js";
 import { vaultOAuthSealer } from "../src/oauth-sealing.js";
 import { silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
@@ -744,8 +744,8 @@ describe("request read memo", () => {
     const gc = runInNewContext("gc") as () => void;
     const collected = new Set<string>();
     const registry = new FinalizationRegistry<string>((name) => collected.add(name));
-    const collect = async (name: string) => {
-      for (let attempt = 0; attempt < 50 && !collected.has(name); attempt++) {
+    const collect = async (name: string, attempts = 50) => {
+      for (let attempt = 0; attempt < attempts && !collected.has(name); attempt++) {
         gc();
         await new Promise((resolve) => setImmediate(resolve));
       }
@@ -808,10 +808,14 @@ describe("request read memo", () => {
     });
 
     const connect = Client.prototype.connect;
+    const listTools = Client.prototype.listTools;
     const beginFlow = KvOAuthProvider.prototype.beginFlow;
+    const liveEpoch = KvOAuthProvider.prototype.liveEpoch;
     afterEach(() => {
       Client.prototype.connect = connect;
+      Client.prototype.listTools = listTools;
       KvOAuthProvider.prototype.beginFlow = beginFlow;
+      KvOAuthProvider.prototype.liveEpoch = liveEpoch;
     });
 
     it("INV-7: a closed request that is still referenced keeps none of its connection", async () => {
@@ -938,11 +942,26 @@ describe("request read memo", () => {
           registry.register(this, name);
           return connect.apply(this, args);
         };
+        Client.prototype.listTools = async function (this: Client, ...args: Parameters<Client["listTools"]>) {
+          const result = await listTools.apply(this, args);
+          for (const tool of result.tools) registry.register(tool, `${name}'s catalog`);
+          return result;
+        };
         let providers = 0;
+        const attemptProviders = new WeakSet<KvOAuthProvider>();
         KvOAuthProvider.prototype.beginFlow = authMethod(function (this: KvOAuthProvider, expectedEpoch?: string) {
           providers++;
+          attemptProviders.add(this);
           registry.register(this, `${name}'s OAuth provider`);
           return authCall<string>(beginFlow, [expectedEpoch], this);
+        });
+        let requestProviders = 0;
+        KvOAuthProvider.prototype.liveEpoch = authMethod(function (this: KvOAuthProvider) {
+          if (!attemptProviders.has(this)) {
+            requestProviders++;
+            registry.register(this, `${name}'s request OAuth provider`);
+          }
+          return authCall<string>(liveEpoch, [], this);
         });
         const context: ConnectorContext = {
           ...connectorContext(storage),
@@ -954,17 +973,107 @@ describe("request read memo", () => {
         await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
           content: [{ type: "text", text: "x" }],
         });
+        await expect(connector.listTools(context)).resolves.toEqual([expect.objectContaining({ name: "echo" })]);
         expect([...authorizations]).toEqual([authTypes[auth]]);
         recordedSends?.mockClear();
         expect(clients).toBe(1);
         expect(providers).toBe(auth === "OAuth" ? 1 : 0);
-        expect(await collect(name)).toBe(false);
+        expect(requestProviders).toBe(auth === "OAuth" ? 1 : 0);
+        const held = [
+          name,
+          `${name}'s catalog`,
+          ...(auth === "OAuth" ? [`${name}'s OAuth provider`, `${name}'s request OAuth provider`] : []),
+        ];
+        for (const part of held) expect(await collect(part, 10), part).toBe(false);
         await closePaths[closer](connector, context);
-        expect(await collect(name)).toBe(true);
-        if (auth === "OAuth") expect(await collect(`${name}'s OAuth provider`)).toBe(true);
+        for (const part of held) expect(await collect(part), part).toBe(true);
         expect(context.requestScope).toEqual({});
       },
+      20_000,
     );
+
+    const tokens = KvOAuthProvider.prototype.tokens;
+    const registrationPath = KvOAuthProvider.prototype.registrationPath;
+    afterEach(() => {
+      KvOAuthProvider.prototype.tokens = tokens;
+      KvOAuthProvider.prototype.registrationPath = registrationPath;
+    });
+
+    it("INV-7: a tools/list that settles after the connector's closeScope closed its request keeps none of the catalog on that request", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+      const context: ConnectorContext = { ...connectorContext(), requestScope: {} };
+      const name = "tool listed as closeScope closed its request";
+      let listed!: () => void;
+      const listing = new Promise<void>((resolve) => (listed = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let held = false;
+      Client.prototype.listTools = async function (this: Client, ...args: Parameters<Client["listTools"]>) {
+        const result = await listTools.apply(this, args);
+        if (!held) return result;
+        for (const tool of result.tools) registry.register(tool, name);
+        listed();
+        await released;
+        return result;
+      };
+      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toBeDefined();
+      held = true;
+      const listingTools = connector.listTools(context);
+      await listing;
+      await connector.closeScope!(context);
+      release();
+      await expect(listingTools).resolves.toEqual([expect.objectContaining({ name: "echo" })]);
+      expect(await collect(name)).toBe(true);
+      expect(context.requestScope).toEqual({});
+    }, 20_000);
+
+    it("INV-7: an OAuth status that settles after the connector's closeScope closed its request keeps no OAuth provider on that request", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const storage = memoryStorage();
+      await seedGrant(storage, { tokens: { access_token: "tok", token_type: "Bearer" } });
+      const connector = remoteMcp("down", {
+        url: downstream.url,
+        auth: { type: "oauth" },
+        _transportFactory: downstream.transport,
+      });
+      const context: ConnectorContext = { ...connectorContext(storage), requestScope: {} };
+      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toBeDefined();
+      const name = "OAuth provider of a status closeScope closed";
+      let reading!: () => void;
+      const read = new Promise<void>((resolve) => (reading = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      KvOAuthProvider.prototype.tokens = authMethod(function (this: KvOAuthProvider) {
+        return authThen(authCall(tokens, [], this), (read: unknown) => {
+          reading();
+          return released.then(() => read);
+        });
+      });
+      KvOAuthProvider.prototype.registrationPath = authMethod(function (this: KvOAuthProvider) {
+        registry.register(this, name);
+        return authCall(registrationPath, [], this);
+      });
+      const status = connector.status!(context);
+      await read;
+      await connector.closeScope!(context);
+      release();
+      await expect(status).resolves.toMatchObject({ state: "ok" });
+      expect(await collect(name)).toBe(true);
+      expect(context.requestScope).toEqual({});
+    }, 20_000);
 
     it("INV-7: forgets a collected memo that never closed once another memo reads its store", async () => {
       const storage = memoryStorage();

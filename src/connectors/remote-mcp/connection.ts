@@ -294,7 +294,7 @@ export function remoteMcpConnection(
         resourceOrigin: destination.origin,
       },
     );
-    if (state) state.provider = provider;
+    if (state && !isClosed(state)) state.provider = provider;
     return provider;
   };
 
