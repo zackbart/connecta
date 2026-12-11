@@ -48,6 +48,9 @@ jobs:
               throw new Error(`Release tag ${process.env.RELEASE_TAG} must equal ${expected}`);
             }
           NODE
+      - name: Derive each package's npm dist-tag from its version
+        id: dist-tags
+        run: node scripts/npm-dist-tag.mjs edge-auth=packages/edge-auth eve=packages/connecta-eve core=. >> "$GITHUB_OUTPUT"
       - run: pnpm --filter @zackbart/connecta install --frozen-lockfile
       - name: Install Chromium and system dependencies
         timeout-minutes: 16
@@ -67,6 +70,8 @@ jobs:
       - name: Use an npm CLI with trusted-publishing support
         run: npm install --global npm@^11.5.1
       - name: Publish edge-auth unless already published
+        env:
+          DIST_TAG: ${{ steps.dist-tags.outputs.edge-auth }}
         working-directory: packages/edge-auth
         run: |
           name=$(node -p "require('./package.json').name")
@@ -74,9 +79,11 @@ jobs:
           if npm view "$name@$version" version >/dev/null 2>&1; then
             echo "$name@$version already on npm"
           else
-            npm publish --ignore-scripts --provenance
+            npm publish --ignore-scripts --provenance --tag "$DIST_TAG"
           fi
       - name: Publish Eve helper unless already published
+        env:
+          DIST_TAG: ${{ steps.dist-tags.outputs.eve }}
         working-directory: packages/connecta-eve
         run: |
           name=$(node -p "require('./package.json').name")
@@ -84,14 +91,16 @@ jobs:
           if npm view "$name@$version" version >/dev/null 2>&1; then
             echo "$name@$version already on npm"
           else
-            npm publish --ignore-scripts --provenance
+            npm publish --ignore-scripts --provenance --tag "$DIST_TAG"
           fi
       - name: Publish core unless already published
+        env:
+          DIST_TAG: ${{ steps.dist-tags.outputs.core }}
         run: |
           name=$(node -p "require('./package.json').name")
           version=$(node -p "require('./package.json').version")
           if npm view "$name@$version" version >/dev/null 2>&1; then
             echo "$name@$version already on npm"
           else
-            npm publish --ignore-scripts --provenance
+            npm publish --ignore-scripts --provenance --tag "$DIST_TAG"
           fi

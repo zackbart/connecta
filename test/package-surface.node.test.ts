@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import * as d1 from "../src/d1.js";
 import * as githubSkillsModule from "../src/github-skills.js";
@@ -29,6 +30,8 @@ const { discoverProviders } = (await import(discoveryModule)) as {
   discoverProviders(root: string): Promise<{ name: string; index: string }[]>;
 };
 const providers = await discoverProviders(ROOT);
+const distTagScript = join(ROOT, "scripts", "npm-dist-tag.mjs");
+const { distTag } = (await import(pathToFileURL(distTagScript).href)) as { distTag(version: unknown): string };
 const packageJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
   version?: string;
   scripts?: Record<string, string>;
@@ -43,29 +46,57 @@ const packageJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))
   publishConfig?: { access?: string };
 };
 
+interface Semver {
+  readonly core: readonly [number, number, number];
+  readonly prerelease: readonly string[];
+}
+
+function parseSemver(value: string): Semver {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+    value.trim(),
+  );
+  if (!match) throw new Error(`Unparseable semver: ${value}`);
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4]?.split(".") ?? [],
+  };
+}
+
+function compareSemver(left: Semver, right: Semver): number {
+  for (let index = 0; index < 3; index += 1) {
+    if (left.core[index] !== right.core[index]) return left.core[index]! < right.core[index]! ? -1 : 1;
+  }
+  const [stableLeft, stableRight] = [left.prerelease.length === 0, right.prerelease.length === 0];
+  if (stableLeft || stableRight) return stableLeft === stableRight ? 0 : stableLeft ? 1 : -1;
+  for (let index = 0; index < Math.max(left.prerelease.length, right.prerelease.length); index += 1) {
+    const [a, b] = [left.prerelease[index], right.prerelease[index]];
+    if (a === b) continue;
+    if (a === undefined) return -1;
+    if (b === undefined) return 1;
+    const [numericA, numericB] = [/^\d+$/.test(a), /^\d+$/.test(b)];
+    if (numericA && numericB) return Number(a) < Number(b) ? -1 : 1;
+    if (numericA !== numericB) return numericA ? -1 : 1;
+    return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
 function satisfiesCaretRange(version: string, range: string): boolean {
-  const parse = (value: string) => {
-    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(value.trim());
-    if (!match) throw new Error(`Unparseable semver: ${value}`);
-    return [Number(match[1]), Number(match[2]), Number(match[3])] as const;
-  };
-  const compare = (left: readonly number[], right: readonly number[]) => {
-    for (let index = 0; index < 3; index += 1) {
-      if (left[index] !== right[index]) {
-        return (left[index] ?? 0) < (right[index] ?? 0) ? -1 : 1;
-      }
-    }
-    return 0;
-  };
-  const candidate = parse(version);
+  const candidate = parseSemver(version);
   return range.split("||").some((arm) => {
     const trimmed = arm.trim();
     if (!trimmed.startsWith("^")) {
       throw new Error(`Only caret ranges are supported here: ${trimmed}`);
     }
-    const [major, minor, patch] = parse(trimmed.slice(1));
-    const ceiling = major > 0 ? [major + 1, 0, 0] : minor > 0 ? [0, minor + 1, 0] : [0, 0, patch + 1];
-    return compare(candidate, [major, minor, patch]) >= 0 && compare(candidate, ceiling) < 0;
+    const floor = parseSemver(trimmed.slice(1));
+    const [major, minor, patch] = floor.core;
+    const ceiling: Semver = {
+      core: major > 0 ? [major + 1, 0, 0] : minor > 0 ? [0, minor + 1, 0] : [0, 0, patch + 1],
+      prerelease: [],
+    };
+    const prereleaseAllowed =
+      candidate.prerelease.length === 0 || candidate.core.every((part, index) => part === floor.core[index]);
+    return prereleaseAllowed && compareSemver(candidate, floor) >= 0 && compareSemver(candidate, ceiling) < 0;
   });
 }
 
@@ -340,6 +371,31 @@ describe("public package boundary", () => {
     expect(satisfiesCaretRange("0.6.0", "^0.4.4 || ^0.5.0")).toBe(false);
   });
 
+  it("admits a prerelease only through a caret arm whose floor is a prerelease of the same version", () => {
+    expect(satisfiesCaretRange("1.0.0-rc.1", "^1.0.0")).toBe(false);
+    expect(satisfiesCaretRange("1.0.0-rc.1", "^0.63.0")).toBe(false);
+    expect(satisfiesCaretRange("1.2.0-rc.1", "^1.0.0")).toBe(false);
+    expect(satisfiesCaretRange("1.0.0", "^1.0.0-rc.1")).toBe(true);
+    expect(satisfiesCaretRange("1.9.9", "^1.0.0-rc.1")).toBe(true);
+    expect(satisfiesCaretRange("2.0.0", "^1.0.0-rc.1")).toBe(false);
+    expect(satisfiesCaretRange("1.0.0-rc.1", "^1.0.0-rc.1")).toBe(true);
+    expect(satisfiesCaretRange("1.0.0-rc.1+sha.1", "^1.0.0-rc.1")).toBe(true);
+    expect(satisfiesCaretRange("1.0.0-rc.2", "^1.0.0-rc.1")).toBe(true);
+    expect(satisfiesCaretRange("1.0.0-rc.10", "^1.0.0-rc.9")).toBe(true);
+    expect(satisfiesCaretRange("1.0.0-rc.0", "^1.0.0-rc.1")).toBe(false);
+    expect(satisfiesCaretRange("1.0.0-rc", "^1.0.0-rc.1")).toBe(false);
+    expect(satisfiesCaretRange("1.0.0-rc.1.1", "^1.0.0-rc.1")).toBe(true);
+    expect(satisfiesCaretRange("1.0.0-beta.9", "^1.0.0-rc.1")).toBe(false);
+    expect(satisfiesCaretRange("1.0.0-9", "^1.0.0-rc.1")).toBe(false);
+    expect(satisfiesCaretRange("1.0.0-rc.1", "^1.0.0-1")).toBe(true);
+    expect(satisfiesCaretRange("1.0.1-rc.1", "^1.0.0-rc.1")).toBe(false);
+    expect(satisfiesCaretRange("2.0.0-rc.1", "^1.0.0-rc.1")).toBe(false);
+    expect(satisfiesCaretRange("0.5.5-rc.1", "^0.5.0 || ^0.5.5-rc.0")).toBe(true);
+    expect(satisfiesCaretRange("0.5.5-rc.1", "^0.5.0 || ^0.5.4-rc.0")).toBe(false);
+    expect(satisfiesCaretRange("0.0.3", "^0.0.3-beta")).toBe(true);
+    expect(satisfiesCaretRange("0.0.4", "^0.0.3-beta")).toBe(false);
+  });
+
   it("reads versions from the project's lockfile document, not the pnpm pin before it", () => {
     const lock = readFileSync(join(ROOT, "pnpm-lock.yaml"), "utf8");
     expect(lock).toMatch(/^ {4}packageManagerDependencies:\n {6}pnpm:\n {8}specifier: /m);
@@ -401,6 +457,142 @@ describe("repository conventions", () => {
       eve.version,
       "packages/connecta-eve/package.json version must equal the root version; run pnpm --filter @zackbart/connecta-eve version <version> --no-git-tag-version --no-git-checks",
     ).toBe(packageJson.version);
+  });
+});
+
+describe("npm dist-tags for a release", () => {
+  it("publishes a stable version to latest and a prerelease under its first identifier", () => {
+    expect(distTag("0.63.0")).toBe("latest");
+    expect(distTag("1.0.0")).toBe("latest");
+    expect(distTag("1.0.0+sha.1")).toBe("latest");
+    expect(distTag("1.0.0-rc.1")).toBe("rc");
+    expect(distTag("1.0.0-beta.2")).toBe("beta");
+    expect(distTag("1.0.0-rc")).toBe("rc");
+    expect(distTag("1.0.0-rc.1.2")).toBe("rc");
+    expect(distTag("1.0.0-rc.1+sha")).toBe("rc");
+    expect(distTag("1.0.0-rc.1+sha.2")).toBe("rc");
+  });
+
+  it("refuses a prerelease whose first identifier is not a plain lowercase word", () => {
+    for (const version of [
+      "1.0.0-0",
+      "1.0.0-1.rc",
+      "1.0.0-RC.1",
+      "1.0.0-Rc.1",
+      "1.0.0-rc1",
+      "1.0.0-next-1",
+      "1.0.0-x.1",
+    ]) {
+      expect(() => distTag(version), version).toThrow(/must start its prerelease with a lowercase word other than x/);
+    }
+  });
+
+  it("never derives latest for a prerelease", () => {
+    for (const version of ["1.0.0-latest", "1.0.0-latest.1", "1.0.0-latest+sha"]) {
+      expect(() => distTag(version), version).toThrow(/a prerelease never moves latest/);
+    }
+  });
+
+  it("refuses a version that is not semver", () => {
+    for (const version of [
+      "",
+      "1.0",
+      "v1.0.0",
+      "01.0.0",
+      "1.0.0-",
+      "1.0.0-rc..1",
+      "1.0.0-rc.01",
+      "1.0.0+",
+      " 1.0.0",
+      undefined,
+    ]) {
+      expect(() => distTag(version), String(version)).toThrow(/is not a semver version/);
+    }
+  });
+
+  it("prints one output per package and nothing when any package is refused", () => {
+    const dir = mkdtempSync(join(tmpdir(), "connecta-dist-tag-"));
+    const manifest = (name: string, version: string) => {
+      mkdirSync(join(dir, name), { recursive: true });
+      writeFileSync(join(dir, name, "package.json"), JSON.stringify({ name: `@scope/${name}`, version }));
+      return join(dir, name);
+    };
+    try {
+      const stable = manifest("stable", "0.2.1");
+      const candidate = manifest("candidate", "1.0.0-rc.1");
+      const beta = manifest("beta", "1.0.0-beta.2");
+      const numeric = manifest("numeric", "1.0.0-0");
+      const run = (...args: string[]) =>
+        spawnSync(process.execPath, [distTagScript, ...args], { cwd: ROOT, encoding: "utf8" });
+
+      const mixed = run(`edge-auth=${stable}`, `eve=${candidate}`, `core=${beta}`);
+      expect(mixed.status).toBe(0);
+      expect(mixed.stdout).toBe("edge-auth=latest\neve=rc\ncore=beta\n");
+
+      const refused = run(`edge-auth=${stable}`, `eve=${candidate}`, `core=${numeric}`);
+      expect(refused.status).toBe(1);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).toBe(
+        "@scope/numeric: 1.0.0-0 must start its prerelease with a lowercase word other than x, such as rc in 1.0.0-rc.1, which names its npm dist-tag\n",
+      );
+
+      for (const args of [[], [stable], [`=${stable}`], ["core="]]) {
+        const usage = run(...args);
+        expect(usage.status, args.join(" ")).toBe(1);
+        expect(usage.stdout).toBe("");
+        expect(usage.stderr).toContain("Usage: node scripts/npm-dist-tag.mjs");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("publishes every package from publish.yml under the dist-tag derived from its own version", () => {
+    const source = readFileSync(join(ROOT, ".github", "workflows", "publish.yml"), "utf8");
+    const publishLines = source.split("\n").filter((line) => /\bnpm\s+publish\b/.test(line));
+    expect(publishLines.length).toBeGreaterThan(0);
+    for (const line of publishLines) {
+      expect(line.trim()).toBe('npm publish --ignore-scripts --provenance --tag "$DIST_TAG"');
+    }
+
+    const steps = (
+      parseYaml(source) as {
+        jobs: Record<
+          string,
+          { steps: { id?: string; run?: string; env?: Record<string, string>; "working-directory"?: string }[] }
+        >;
+      }
+    ).jobs.npm!.steps;
+    const deriveIndex = steps.findIndex((step) => step.id === "dist-tags");
+    expect(deriveIndex).toBeGreaterThanOrEqual(0);
+    const derive = /^node scripts\/npm-dist-tag\.mjs((?: [a-z][a-z-]*=\S+)+) >> "\$GITHUB_OUTPUT"$/.exec(
+      steps[deriveIndex]!.run?.trim() ?? "",
+    );
+    expect(derive, "the dist-tags step runs scripts/npm-dist-tag.mjs into $GITHUB_OUTPUT").not.toBeNull();
+    const derived = new Map(
+      derive![1]!
+        .trim()
+        .split(" ")
+        .map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)] as const),
+    );
+
+    const publishing = steps.flatMap((step, index) =>
+      /\bnpm\s+publish\b/.test(step.run ?? "") ? [{ step, index }] : [],
+    );
+    expect(
+      publishing.map(({ step }) => (step.run ?? "").match(/\bnpm\s+publish\b/g)!.length).reduce((a, b) => a + b),
+    ).toBe(publishLines.length);
+    const published = publishing.map(({ step, index }) => {
+      expect(index, "dist-tags are derived before any package is published").toBeGreaterThan(deriveIndex);
+      const output = /^\$\{\{ steps\.dist-tags\.outputs\.([a-z][a-z-]*) \}\}$/.exec(step.env?.DIST_TAG ?? "")?.[1];
+      expect(output, `${step.run} must take DIST_TAG from steps.dist-tags.outputs`).toBeDefined();
+      expect(derived.get(output!), `dist-tags output ${output} must read the package this step publishes`).toBe(
+        step["working-directory"] ?? ".",
+      );
+      return derived.get(output!);
+    });
+    expect([...published].sort()).toEqual([...derived.values()].sort());
+    expect(published).toEqual(["packages/edge-auth", "packages/connecta-eve", "."]);
   });
 });
 
