@@ -69,6 +69,7 @@ function setup(
     catalogSchema?: JsonSchema;
     poolName?: string;
     storage?: ReturnType<typeof memoryStorage>;
+    credential?: string;
   } = {},
 ) {
   const storage = options.storage ?? memoryStorage();
@@ -241,7 +242,7 @@ function setup(
       ? { type: "oauth" }
       : options.authFirst
         ? { type: "credential" }
-        : { type: "headers", headers: { Authorization: `Bearer ${SECRET}` } },
+        : { type: "headers", headers: { Authorization: `Bearer ${options.credential ?? SECRET}` } },
     ...(options.failureStatus === 307 ? { redirects: "same-origin" } : {}),
     ...(options.skills ? { skills: true } : {}),
     logger,
@@ -496,6 +497,39 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       });
     }
     expect(flow.call).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["downstream.0123456789abcdef", "downstream", "downstream/service/0", "service/0123456789"])(
+    "INV-4 INV-5: keeps the relayed input key when a credential the call sent holds its text (%s), so a decline reaches the downstream",
+    async (credential) => {
+      const flow = setup({ credential });
+      const first = (await flow.rpc()).result;
+      expect(Object.keys(first.inputRequests)).toEqual(["downstream/service/0"]);
+      const [shown] = Object.keys(first.inputRequests);
+      await flow.rpc({ state: first.requestState, responses: { [shown!]: { action: "decline" } } });
+      expect(flow.call).toHaveBeenLastCalledWith("read", { id: 1 }, OPAQUE, { question: { action: "decline" } });
+      expect(flow.call).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(first).replaceAll('"downstream/service/0":{', "")).not.toContain(credential);
+    },
+  );
+
+  it("INV-4 INV-5: keeps every relayed input key when a credential the call sent holds their text, so each decline reaches the downstream", async () => {
+    const prompt = (message: string) => ({
+      method: "elicitation/create",
+      params: { mode: "form", message, requestedSchema: { type: "object", properties: {} } },
+    });
+    const flow = setup({
+      credential: "downstream.0123456789abcdef",
+      raw: { requestState: OPAQUE, inputRequests: { first: prompt("First"), second: prompt("Second") } },
+    });
+    const first = (await flow.rpc()).result;
+    expect(Object.keys(first.inputRequests)).toEqual(["downstream/service/0", "downstream/service/1"]);
+    const responses = Object.fromEntries(Object.keys(first.inputRequests).map((key) => [key, { action: "decline" }]));
+    await flow.rpc({ state: first.requestState, responses });
+    expect(flow.call).toHaveBeenLastCalledWith("read", { id: 1 }, OPAQUE, {
+      first: { action: "decline" },
+      second: { action: "decline" },
+    });
   });
 
   it("INV-4: namespaces downstream connecta keys and ignores unrelated input responses", async () => {
