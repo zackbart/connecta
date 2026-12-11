@@ -46,6 +46,15 @@ function schemaOnce(
     });
 }
 const GET_MANY_KEYS = 64;
+function keyAbovePrefix(prefix: string): string | undefined {
+  const points = Array.from(prefix);
+  while (points.length > 0) {
+    const last = points.pop()!.codePointAt(0)!;
+    if (last >= 0xd800 && last <= 0xdfff) return undefined;
+    if ((last & 0xff) !== 0xff) return points.join("") + String.fromCodePoint(last + 1);
+  }
+  return undefined;
+}
 const SWEEP_ROWS = 16;
 function ttlMillis(ttlSeconds?: number): number | null {
   if (ttlSeconds === undefined || ttlSeconds === 0) return null;
@@ -169,16 +178,16 @@ export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
             value: string;
             value_bytes: TextBytes | null;
           }>({
-            sql: `WITH wanted (position, key) AS (VALUES ${batch.map((_, i) => `(${offset + i}, ?)`).join(", ")})
+            sql: `WITH wanted (position, key) AS (VALUES ${batch.map((_, i) => `(${i}, ?)`).join(", ")})
              SELECT wanted.position AS position, ${textColumn("value")}
              FROM wanted JOIN connecta_kv ON connecta_kv.key = wanted.key AND ${live}`,
             params: batch,
           });
           for (const row of rows)
-            values[row.position] = textOf(
+            values[offset + row.position] = textOf(
               row.value,
               row.value_bytes,
-              `the stored value of ${JSON.stringify(keys[row.position])}`,
+              `the stored value of ${JSON.stringify(keys[offset + row.position])}`,
             );
         }
         return values;
@@ -237,15 +246,17 @@ export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
       return Effect.gen(function* () {
         validateStorageKey(prefix);
         yield* ensure();
+        const end = keyAbovePrefix(prefix);
         const rows = yield* driver.all<{
           key: string;
         }>(
           sql(
             `SELECT key FROM connecta_kv
-           WHERE key >= ?
+           WHERE key >= ? ${end === undefined ? "" : "AND key < ?"}
              AND substr(CAST(key AS BLOB), 1, length(CAST(? AS BLOB))) = CAST(? AS BLOB)
              AND ${live}`,
             prefix,
+            ...(end === undefined ? [] : [end]),
             prefix,
             prefix,
           ),
@@ -518,6 +529,7 @@ function decodeCursor(value: string): {
 }
 const SQL_ACTIVITY_OPTIONS = optionsOf<SqlActivityOptions>()(keys("retentionDays"));
 const RETENTION_SWEEP_ROWS = 16;
+const DEFAULT_ACTIVITY_PAGE_ROWS = 50;
 /**
  * One append-only row per completed downstream call. Rows carry no arguments,
  * results, generated code, or raw error messages — the store never has a
@@ -627,7 +639,9 @@ export function nativeSqlActivityStore(
     },
     list({ cursor, limit, connectorId }): Effect.Effect<ActivityPage, unknown> {
       return Effect.gen(function* () {
-        const boundedLimit = Math.min(100, Math.max(1, Math.trunc(limit)));
+        const boundedLimit = Number.isFinite(limit)
+          ? Math.min(100, Math.max(1, Math.trunc(limit)))
+          : DEFAULT_ACTIVITY_PAGE_ROWS;
         const pageSize = boundedLimit + 1;
         const position = cursor ? decodeCursor(cursor) : undefined;
         const conditions: string[] = [];

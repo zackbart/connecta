@@ -90,6 +90,11 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_CPU_TIME_MS = 250;
 const DEFAULT_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024;
 const DEFAULT_STACK_LIMIT_BYTES = 1024 * 1024;
+
+const liveChildren = new Set<ChildProcess>();
+const killLiveChildren = (): void => {
+  for (const child of liveChildren) child.kill("SIGKILL");
+};
 const DEFAULT_CONCURRENCY = 1;
 const DEFAULT_MAX_QUEUE_SIZE = 32;
 const DEFAULT_QUEUE_TIMEOUT_MS = 5_000;
@@ -522,6 +527,8 @@ class QuickJsChildPool implements AdmittingExecutor {
     });
     (subprocess.stderr as (NodeJS.ReadableStream & { unref?: () => void }) | null)?.unref?.();
     slot.child = child;
+    if (liveChildren.size === 0) process.once("exit", killLiveChildren);
+    liveChildren.add(subprocess);
     subprocess.on("message", (message: ChildToParentMessage) => {
       this.onMessage(slot, child, message);
     });
@@ -535,6 +542,8 @@ class QuickJsChildPool implements AdmittingExecutor {
       this.recycle(slot);
     });
     subprocess.once("exit", () => {
+      liveChildren.delete(subprocess);
+      if (liveChildren.size === 0) process.removeListener("exit", killLiveChildren);
       Deferred.doneUnsafe(child.exited, Exit.void);
     });
     subprocess.on("close", (code, exitSignal) => {
