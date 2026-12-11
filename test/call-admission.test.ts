@@ -382,6 +382,30 @@ describe("connector call admission queue", () => {
     expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0, totals: { admitted: 2, cancelled: 0 } });
   });
 
+  it.each([
+    ["x".repeat(128), true],
+    ["x".repeat(129), false],
+    ["€".repeat(42) + "xx", true],
+    ["€".repeat(43), false],
+  ])("bounds a partition key at 128 UTF-8 bytes (%s admitted: %s)", async (key, admitted) => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, partitionKey: () => key }),
+    );
+    const outcome = await admission.acquire(input).catch((error: unknown) => error);
+    if (admitted) {
+      expect(outcome).not.toBeInstanceOf(CallAdmissionError);
+      expect(admission.snapshot()).toMatchObject({ partitions: 1, active: 1 });
+    } else {
+      expect(outcome).toMatchObject({
+        admissionKind: "partition",
+        code: "connector_call_failed",
+        message: 'Connector "limited" call-admission partitionKey must return a string of at most 128 UTF-8 bytes.',
+      });
+      expect(admission.snapshot()).toMatchObject({ partitions: 0, active: 0, totals: { rejected: 1 } });
+    }
+  });
+
   it("reports idle only once no permit is held and no budget entry remains in its window", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
