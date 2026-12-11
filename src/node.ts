@@ -13,15 +13,18 @@ import { ConfigError } from "./config-schema.js";
 const DEFAULT_MAX_BODY_BYTES = CONFIG_DEFAULTS.admission.requests.maxBodyBytes;
 const DEFAULT_MAX_IN_FLIGHT_BODY_BYTES = 64 * 1024 * 1024;
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 100_000;
-const MAX_KEEP_ALIVE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_PORT = 65_535;
 
 export interface ListenOptions {
+  /** TCP port, a whole number from 0 to 65535; 0 binds a free port the system picks. */
   port: number;
   /** Explicit HTTP(S) CONNECT proxy for owned outbound sends. Never read from the environment. */
   proxy?: string;
   /** Interface to bind. Defaults to Node's own (all interfaces). */
   host?: string;
-  /** Pre-auth buffer cap, independent of the authenticated MCP cap. Default 4 MiB. */
+  /** Pre-auth buffer cap, independent of the authenticated MCP cap: a whole number of bytes, at least 1. Default 4 MiB. */
   maxBodyBytes?: number;
   /**
    * Cap on the body bytes all in-flight requests hold together, counted as
@@ -44,7 +47,7 @@ export interface ListenOptions {
    * mid-request. Set false to install your own handlers.
    */
   gracefulShutdown?: boolean;
-  /** Shutdown deadline before forcing exit. Default 10s (Docker's own grace). */
+  /** Shutdown deadline before forcing exit, from 1 ms to one day. Default 10s (Docker's own grace). */
   shutdownTimeoutMs?: number;
 }
 
@@ -128,6 +131,10 @@ class ClosingServer extends Server {
   }
 }
 
+function isWholeWithin(value: number, min: number, max = Number.MAX_SAFE_INTEGER): boolean {
+  return Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
 /**
  * Serve a Connecta over node:http. Thin adapter: IncomingMessage → Request,
  * Response → ServerResponse, plus the process-level concerns a long-running
@@ -135,23 +142,29 @@ class ClosingServer extends Server {
  */
 export function listen(connecta: Connecta, portOrOptions: number | ListenOptions): Server {
   const opts: ListenOptions = typeof portOrOptions === "number" ? { port: portOrOptions } : portOrOptions;
-  configureGuardedTransport(createNodeGuardedTransport(opts.proxy));
+  if (!isWholeWithin(opts.port, 0, MAX_PORT)) {
+    throw new ConfigError("listen: port must be a whole number from 0 to 65535.");
+  }
   const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  if (!isWholeWithin(maxBodyBytes, 1)) {
+    throw new ConfigError("listen: maxBodyBytes must be a whole number of bytes, at least 1.");
+  }
   const maxInFlightBodyBytes =
     opts.maxInFlightBodyBytes === undefined
       ? Math.max(DEFAULT_MAX_IN_FLIGHT_BODY_BYTES, maxBodyBytes)
       : opts.maxInFlightBodyBytes;
-  if (!Number.isSafeInteger(maxInFlightBodyBytes) || maxInFlightBodyBytes < 1 || maxInFlightBodyBytes < maxBodyBytes) {
+  if (!isWholeWithin(maxInFlightBodyBytes, maxBodyBytes)) {
     throw new ConfigError("listen: maxInFlightBodyBytes must be a whole number of bytes, at least maxBodyBytes.");
   }
   const keepAliveTimeoutMs = opts.keepAliveTimeoutMs ?? DEFAULT_KEEP_ALIVE_TIMEOUT_MS;
-  if (
-    !Number.isSafeInteger(keepAliveTimeoutMs) ||
-    keepAliveTimeoutMs < 1 ||
-    keepAliveTimeoutMs > MAX_KEEP_ALIVE_TIMEOUT_MS
-  ) {
+  if (!isWholeWithin(keepAliveTimeoutMs, 1, ONE_DAY_MS)) {
     throw new ConfigError("listen: keepAliveTimeoutMs must be a whole number of milliseconds from 1 to one day.");
   }
+  const shutdownTimeoutMs = opts.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
+  if (!isWholeWithin(shutdownTimeoutMs, 1, ONE_DAY_MS)) {
+    throw new ConfigError("listen: shutdownTimeoutMs must be a whole number of milliseconds from 1 to one day.");
+  }
+  configureGuardedTransport(createNodeGuardedTransport(opts.proxy));
   let inFlightBodyBytes = 0;
 
   const pending = new Set<Promise<unknown>>();
@@ -291,7 +304,6 @@ export function listen(connecta: Connecta, portOrOptions: number | ListenOptions
   });
 
   if (opts.gracefulShutdown !== false) {
-    const timeoutMs = opts.shutdownTimeoutMs ?? 10_000;
     const shutdown = (signal: string): void => {
       if (shuttingDown) return;
       shuttingDown = true;
@@ -299,7 +311,7 @@ export function listen(connecta: Connecta, portOrOptions: number | ListenOptions
       const forced = setTimeout(() => {
         console.warn("[connecta] shutdown timed out, exiting");
         process.exit(1);
-      }, timeoutMs);
+      }, shutdownTimeoutMs);
       forced.unref?.();
       const executorClose = connecta.close();
       server.close(() => {

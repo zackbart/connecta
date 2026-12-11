@@ -4,7 +4,7 @@ import { build } from "esbuild";
 import { once } from "node:events";
 import { connect, type Socket } from "node:net";
 import { spawnSync } from "node:child_process";
-import { request as httpRequest } from "node:http";
+import { Server, request as httpRequest } from "node:http";
 import { fileURLToPath, URL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
@@ -14,6 +14,9 @@ import type { Executor } from "../src/types.js";
 import { createTestConnecta, required } from "./helpers.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+const refusedAtListen = (option: string) =>
+  expect.objectContaining({ name: "ConfigError", message: expect.stringMatching(new RegExp(`^listen: ${option} `)) });
 
 describe("Node listen adapter", () => {
   it("INV-7 INV-11: bounds the pre-auth buffer at the core's 4 MiB default over real sockets", async () => {
@@ -294,6 +297,53 @@ describe("Node listen adapter", () => {
         ).toThrow(/maxInFlightBodyBytes/);
       },
     );
+
+    it.each([0, -1, Number.NEGATIVE_INFINITY, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "1024"])(
+      "INV-11: refuses maxBodyBytes %o at listen, whatever maxInFlightBodyBytes allows",
+      (maxBodyBytes) => {
+        const core = createTestConnecta({ connectors: [] });
+        const signalHandlers = process.listenerCount("SIGTERM");
+        expect(() =>
+          listen(core, {
+            port: 0,
+            maxBodyBytes: maxBodyBytes as number,
+            maxInFlightBodyBytes: 32 * 1024 * 1024,
+          }),
+        ).toThrow(refusedAtListen("maxBodyBytes"));
+        expect(process.listenerCount("SIGTERM")).toBe(signalHandlers);
+      },
+    );
+
+    it("accepts maxBodyBytes and maxInFlightBodyBytes of 1, serving a 1-byte body and refusing a 2-byte one", async () => {
+      const core = createTestConnecta({ connectors: [] });
+      const forwarded: number[] = [];
+      const app = {
+        ...core,
+        fetch: async (request: Request) => {
+          forwarded.push((await request.arrayBuffer()).byteLength);
+          return new Response("forwarded");
+        },
+      };
+      const server = listen(app, {
+        port: 0,
+        host: "127.0.0.1",
+        gracefulShutdown: false,
+        maxBodyBytes: 1,
+        maxInFlightBodyBytes: 1,
+      });
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected TCP address");
+      try {
+        expect((await post(address.port, 1)).status).toBe(200);
+        expect((await post(address.port, 2)).status).toBe(413);
+        expect(forwarded).toEqual([1]);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await core.close();
+      }
+    });
 
     it("defaults to at least one full body when maxBodyBytes is larger than 64 MiB", async () => {
       const core = createTestConnecta({ connectors: [] });
@@ -595,6 +645,24 @@ describe("Node listen adapter", () => {
         );
       },
     );
+  });
+
+  describe("port", () => {
+    it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 65_536, "8080", null, undefined])(
+      "INV-11: refuses port %o at listen",
+      (port) => {
+        const core = createTestConnecta({ connectors: [] });
+        const signalHandlers = process.listenerCount("SIGTERM");
+        expect(() => listen(core, { port: port as number })).toThrow(refusedAtListen("port"));
+        expect(process.listenerCount("SIGTERM")).toBe(signalHandlers);
+      },
+    );
+
+    it("binds port 65535", () => {
+      const bind = vi.spyOn(Server.prototype, "listen").mockReturnThis();
+      listen(createTestConnecta({ connectors: [] }), { port: 65_535, host: "127.0.0.1", gracefulShutdown: false });
+      expect(bind.mock.calls).toEqual([[65_535, "127.0.0.1"]]);
+    });
   });
 
   describe("request URL validation", () => {
@@ -955,6 +1023,42 @@ describe("Node listen adapter", () => {
         };
         await shutDown(true);
         await shutDown(false);
+      },
+    );
+
+    it.each([1, 86_400_000])("forces exit at a shutdownTimeoutMs of %s and not before", async (shutdownTimeoutMs) => {
+      const handlers = new Map<string, () => void>();
+      vi.spyOn(process, "on").mockImplementation(((event: string, handler: () => void) => {
+        handlers.set(event, handler);
+        return process;
+      }) as typeof process.on);
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit);
+      vi.spyOn(console, "info").mockImplementation(() => {});
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const app = { fetch: async () => new Response("ok"), close: () => new Promise<void>(() => {}) };
+      const server = listen(app as unknown as Connecta, { port: 0, host: "127.0.0.1", shutdownTimeoutMs });
+      await once(server, "listening");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const closed = once(server, "close");
+      required(handlers.get("SIGTERM"))();
+      await closed;
+      await vi.advanceTimersByTimeAsync(shutdownTimeoutMs - 1);
+      expect(exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(exit.mock.calls).toEqual([[1]]);
+    });
+
+    it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 86_400_001, "10000"])(
+      "INV-11: refuses shutdownTimeoutMs %o at listen, with or without graceful shutdown",
+      (shutdownTimeoutMs) => {
+        const core = createTestConnecta({ connectors: [] });
+        const signalHandlers = process.listenerCount("SIGTERM");
+        for (const gracefulShutdown of [true, false]) {
+          expect(() =>
+            listen(core, { port: 0, gracefulShutdown, shutdownTimeoutMs: shutdownTimeoutMs as number }),
+          ).toThrow(refusedAtListen("shutdownTimeoutMs"));
+        }
+        expect(process.listenerCount("SIGTERM")).toBe(signalHandlers);
       },
     );
   });

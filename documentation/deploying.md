@@ -60,7 +60,8 @@ maintained-provider request, reads included, remote MCP writes, and downstream
 OAuth token exchange/refresh, dynamic registration and revocation POSTs.
 Its separate pre-auth request buffer defaults to 4 MiB, matching core's
 authenticated `admission.requests.maxBodyBytes` default. To accept larger MCP
-bodies, configure both core and `listen(..., { maxBodyBytes })`; a smaller
+bodies, configure both core and `listen(..., { maxBodyBytes })`, a whole
+number of bytes of at least 1; a smaller
 platform, proxy or adapter cap still wins. See
 [request admission and body limits](./operating.md#request-admission-and-body-limits).
 `listen(..., { maxInFlightBodyBytes })` caps the body bytes all in-flight
@@ -111,7 +112,9 @@ active responses and deferred work. A connection serving an active response
 closes as soon as all its admitted responses finish, including SSE, without
 waiting for the keep-alive timeout or for the client to close. Requests arriving
 on it after the signal are refused as described above. Its shutdown deadline defaults to ten seconds
-(`shutdownTimeoutMs`). For example, retain the template's `listen(connecta, port)` when running it under
+(`shutdownTimeoutMs`, a whole number of milliseconds from 1 to one day). `listen()` throws `ConfigError`
+before binding or installing signal handlers when `port` is not a whole number from 0 to 65535 or any
+option above is outside its range. For example, retain the template's `listen(connecta, port)` when running it under
 Docker Compose so `docker compose stop` uses this cleanup.
 
 The owned Node sender connects directly by default. For HTTP(S) CONNECT proxy
