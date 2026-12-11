@@ -9,7 +9,7 @@ import { attachCallClassification } from "../src/call-classification.js";
 import { api } from "../src/connectors/api.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { CredentialVault } from "../src/credentials.js";
-import { classifyCallError } from "../src/errors.js";
+import { ConnectorCallError, classifyCallError } from "../src/errors.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { attachOAuthSealer, vaultOAuthSealer } from "../src/oauth-sealing.js";
 import { providerCallContext, providerRequests } from "../src/provider-call.js";
@@ -2915,6 +2915,382 @@ describe("remoteMcp() early renewal before dispatch", () => {
     expect((await new KvOAuthProvider("svc", storage, REDIRECT, undefined, false).tokens())?.access_token).toBe(
       "access-new",
     );
+  });
+
+  it.each([
+    ["first", ["token", "tools/call Bearer access-new", "tools/call Bearer access-new"]],
+    ["cached", ["token", "token", "tools/call Bearer access-new-2", "tools/call Bearer access-new-2"]],
+  ] as const)(
+    "a handshake's 401 renewal with %s discovery outlives the call that started the connection while another call waits on it",
+    async (discovery, sent) => {
+      const storage = await earlierGrant();
+      const server = downstream();
+      server.revoke("access-old");
+      if (discovery === "cached") {
+        const warm = scope(storage);
+        const warming = connector();
+        await warming.listTools(warm);
+        await warming.closeScope?.(warm);
+        server.revoke("access-new");
+      }
+      const tokensBefore = server.counts.token;
+      const served = globalThis.fetch;
+      const initializing = deferred<void>();
+      const answered = deferred<void>();
+      let initializes = 0;
+      vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+        if (String(input) === mcpUrl && typeof init?.body === "string" && init.body.includes('"initialize"')) {
+          if (++initializes === 1) {
+            initializing.resolve();
+            await answered.promise;
+          }
+        }
+        return served(input, init);
+      });
+      const c = connector();
+      const base = scope(storage);
+      const starter = new AbortController();
+      const waiter = new AbortController();
+      const waiterListening = vi.spyOn(waiter.signal, "addEventListener");
+      const started = c.callTool("write", {}, { ...base, signal: starter.signal }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await initializing.promise;
+      const waiting = c.callTool("write", {}, { ...base, signal: waiter.signal }).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error: classifyCallError(error) }),
+      );
+      try {
+        await vi.waitFor(() =>
+          expect(waiterListening).toHaveBeenCalledWith("abort", expect.any(Function), expect.anything()),
+        );
+        starter.abort(new ConnectorCallError("timeout", "the starting call timed out after 40ms"));
+        expect(classifyCallError(await started)).toEqual({
+          code: "timeout",
+          message: "the starting call timed out after 40ms",
+          retryable: true,
+        });
+      } finally {
+        answered.resolve();
+      }
+      expect(await waiting).toEqual({ result: { content: [{ type: "text", text: "done" }] } });
+      expect(server.counts.token).toBe(tokensBefore + 1);
+      await expect(c.callTool("write", {}, base)).resolves.toEqual({ content: [{ type: "text", text: "done" }] });
+      await c.closeScope?.(base);
+      expect(server.counts.token).toBe(tokensBefore + 1);
+      expect(initializes).toBe(2);
+      expect(server.sent).toEqual(sent);
+    },
+  );
+
+  it.each(["its last waiting call is cancelled", "its only call is cancelled", "the request scope closes"] as const)(
+    "a handshake's 401 renewal ends before claiming a token when %s",
+    async (ending) => {
+      const storage = await earlierGrant();
+      const server = downstream();
+      server.revoke("access-old");
+      const discovery = holdDiscovery();
+      const c = connector();
+      const base = scope(storage);
+      const starter = new AbortController();
+      const waiter = new AbortController();
+      const waiterListening = vi.spyOn(waiter.signal, "addEventListener");
+      const outcome = (call: Promise<unknown>) =>
+        call.then(
+          () => "answered",
+          (error: unknown) => classifyCallError(error),
+        );
+      const started = outcome(c.callTool("write", {}, { ...base, signal: starter.signal }));
+      let waiting: Promise<unknown> | undefined;
+      let closing: Promise<void> | undefined;
+      try {
+        await discovery.discovering;
+        if (ending !== "its only call is cancelled") {
+          waiting = outcome(c.callTool("write", {}, { ...base, signal: waiter.signal }));
+          await vi.waitFor(() =>
+            expect(waiterListening).toHaveBeenCalledWith("abort", expect.any(Function), expect.anything()),
+          );
+        }
+        starter.abort(new ConnectorCallError("timeout", "the starting call timed out after 40ms"));
+        if (ending === "its last waiting call is cancelled")
+          waiter.abort(new ConnectorCallError("timeout", "the waiting call timed out after 80ms"));
+        if (ending === "the request scope closes") closing = c.closeScope?.(base);
+      } finally {
+        discovery.release();
+      }
+      expect(await started).toEqual({
+        code: "timeout",
+        message: "the starting call timed out after 40ms",
+        retryable: true,
+      });
+      if (ending === "its last waiting call is cancelled")
+        expect(await waiting).toEqual({
+          code: "timeout",
+          message: "the waiting call timed out after 80ms",
+          retryable: true,
+        });
+      if (ending === "the request scope closes") {
+        await closing;
+        expect(await waiting).not.toBe("answered");
+        expect(await waiting).not.toMatchObject({ code: "downstream_oauth_required" });
+      }
+      expect(discovery.cancelled).toEqual([true]);
+      await c.closeScope?.(base);
+      expect(server.counts.token).toBe(0);
+      expect(server.sent).toEqual([]);
+    },
+  );
+
+  it.each(["the third remains", "all three are cancelled"] as const)(
+    "a handshake's 401 renewal that three calls wait on, two of them cancelled, ends only when %s",
+    async (ending) => {
+      const storage = await earlierGrant();
+      const server = downstream();
+      server.revoke("access-old");
+      const discovery = holdDiscovery();
+      const c = connector();
+      const base = scope(storage);
+      const calls = [new AbortController(), new AbortController(), new AbortController()];
+      const listening = calls.map((call) => vi.spyOn(call.signal, "addEventListener"));
+      const outcome = (call: Promise<unknown>) =>
+        call.then(
+          () => "answered",
+          (error: unknown) => classifyCallError(error),
+        );
+      const timedOut = (n: number) => ({ code: "timeout", message: `call ${n} timed out`, retryable: true });
+      const started = outcome(c.callTool("write", {}, { ...base, signal: calls[0]!.signal }));
+      const waiting: Promise<unknown>[] = [];
+      try {
+        await discovery.discovering;
+        for (const call of calls.slice(1))
+          waiting.push(outcome(c.callTool("write", {}, { ...base, signal: call.signal })));
+        await vi.waitFor(() => {
+          for (const spy of listening.slice(1))
+            expect(spy).toHaveBeenCalledWith("abort", expect.any(Function), expect.anything());
+        });
+        calls[0]!.abort(new ConnectorCallError("timeout", "call 1 timed out"));
+        expect(await started).toEqual(timedOut(1));
+        calls[1]!.abort(new ConnectorCallError("timeout", "call 2 timed out"));
+        expect(await waiting[0]).toEqual(timedOut(2));
+        if (ending === "all three are cancelled")
+          calls[2]!.abort(new ConnectorCallError("timeout", "call 3 timed out"));
+      } finally {
+        discovery.release();
+      }
+      if (ending === "the third remains") {
+        expect(await waiting[1]).toBe("answered");
+        expect(discovery.cancelled).toEqual([false]);
+        expect(server.sent).toEqual(["token", "tools/call Bearer access-new"]);
+      } else {
+        expect(await waiting[1]).toEqual(timedOut(3));
+        expect(discovery.cancelled).toEqual([true]);
+        expect(server.sent).toEqual([]);
+      }
+      await c.closeScope?.(base);
+    },
+  );
+
+  it.each(
+    (["refuses initialize with HTTP 403", "refuses the renewal of its 401"] as const).flatMap((refusal) =>
+      (["stays", "leaves while the catalog binding is read", "leaves while initialize is held"] as const).map(
+        (starting) => [refusal, starting] as const,
+      ),
+    ),
+  )(
+    "when the downstream %s, a handshake's fence and latch are the same whether the call that started it %s",
+    async (refusal, starting) => {
+      const storage = await earlierGrant();
+      const server = downstream();
+      server.revoke("access-old");
+      const warm = scope(storage);
+      const warming = connector();
+      await warming.listTools(warm);
+      await warming.closeScope?.(warm);
+      if (refusal === "refuses the renewal of its 401") {
+        server.revoke("access-new");
+        server.answer.current = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+      }
+      const listed = new Set(await storage.list("response-cache:"));
+      const generation = "response-cache:v1:svc:generation";
+      expect(listed).toContain(generation);
+      const held = deferred<void>();
+      const released = deferred<void>();
+      const holding = starting === "leaves while the catalog binding is read" ? "binding" : "initialize";
+      const read = storage.get.bind(storage);
+      vi.spyOn(storage, "get").mockImplementation(async (key: string) => {
+        if (holding === "binding" && key === generation) {
+          held.resolve();
+          await released.promise;
+        }
+        return read(key);
+      });
+      const served = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+        if (String(input) === mcpUrl && typeof init?.body === "string" && init.body.includes('"initialize"')) {
+          if (holding === "initialize") {
+            held.resolve();
+            await released.promise;
+          }
+          if (refusal === "refuses initialize with HTTP 403") return new Response("Refused", { status: 403 });
+        }
+        return served(input, init);
+      });
+      const c = connector();
+      const base = scope(storage);
+      const starter = new AbortController();
+      const waiter = new AbortController();
+      const waiterListening = vi.spyOn(waiter.signal, "addEventListener");
+      const outcome = (call: Promise<unknown>) =>
+        call.then(
+          () => "answered",
+          (error: unknown) => classifyCallError(error),
+        );
+      const started = outcome(c.callTool("write", {}, { ...base, signal: starter.signal }));
+      let waiting: Promise<unknown>;
+      try {
+        await held.promise;
+        waiting = outcome(c.callTool("write", {}, { ...base, signal: waiter.signal }));
+        await vi.waitFor(() =>
+          expect(waiterListening).toHaveBeenCalledWith("abort", expect.any(Function), expect.anything()),
+        );
+        if (starting !== "stays") {
+          starter.abort(new ConnectorCallError("timeout", "the starting call timed out after 40ms"));
+          expect(await started).toEqual({
+            code: "timeout",
+            message: "the starting call timed out after 40ms",
+            retryable: true,
+          });
+        }
+      } finally {
+        released.resolve();
+      }
+      const refused =
+        refusal === "refuses initialize with HTTP 403"
+          ? { code: "provider_permission_denied", retryable: false }
+          : { code: "downstream_oauth_required", retryable: false };
+      expect(await waiting).toMatchObject(refused);
+      if (starting === "stays") expect(await started).toMatchObject(refused);
+      const fences = (await storage.list("response-cache:")).filter((key) => !listed.has(key));
+      if (refusal === "refuses initialize with HTTP 403") {
+        expect(fences).toHaveLength(1);
+        expect(await read(fences[0]!)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+        expect(server.sent).toEqual(["token"]);
+      } else {
+        expect(fences).toEqual([]);
+        expect(await outcome(c.callTool("write", {}, base))).toMatchObject(refused);
+        expect(server.sent).toEqual(["token", "token"]);
+      }
+      await c.closeScope?.(base);
+    },
+  );
+
+  it("a handshake's 401 renewal after protocol discovery fails outlives the call that started the connection while another call waits on it", async () => {
+    const storage = await earlierGrant();
+    const server = downstream();
+    server.revoke("access-old");
+    const served = globalThis.fetch;
+    const initializing = deferred<void>();
+    const answered = deferred<void>();
+    let discovers = 0;
+    let initializes = 0;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (String(input) === mcpUrl && typeof init?.body === "string") {
+        if (init.body.includes('"server/discover"')) {
+          discovers++;
+          return new Response("discovery unavailable", { status: 503 });
+        }
+        if (init.body.includes('"initialize"') && ++initializes === 1) {
+          initializing.resolve();
+          await answered.promise;
+        }
+      }
+      return served(input, init);
+    });
+    const c = remoteMcp("svc", { url: mcpUrl, auth: { type: "oauth" }, versionNegotiation: "auto" });
+    const base = scope(storage);
+    const starter = new AbortController();
+    const waiter = new AbortController();
+    const waiterListening = vi.spyOn(waiter.signal, "addEventListener");
+    const started = c.callTool("write", {}, { ...base, signal: starter.signal }).then(
+      () => undefined,
+      (error: unknown) => classifyCallError(error),
+    );
+    let waiting: Promise<unknown>;
+    try {
+      await initializing.promise;
+      waiting = c.callTool("write", {}, { ...base, signal: waiter.signal }).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error: classifyCallError(error) }),
+      );
+      await vi.waitFor(() =>
+        expect(waiterListening).toHaveBeenCalledWith("abort", expect.any(Function), expect.anything()),
+      );
+      starter.abort(new ConnectorCallError("timeout", "the starting call timed out after 40ms"));
+      expect(await started).toEqual({
+        code: "timeout",
+        message: "the starting call timed out after 40ms",
+        retryable: true,
+      });
+    } finally {
+      answered.resolve();
+    }
+    expect(await waiting).toMatchObject({ result: { content: [{ type: "text", text: "done" }] } });
+    await c.closeScope?.(base);
+    expect(discovers).toBe(1);
+    expect(initializes).toBe(2);
+    expect(server.sent).toEqual(["token", "tools/call Bearer access-new"]);
+  });
+
+  it("a negotiated protocol verdict is kept when the call that started the connection leaves before the downstream answers", async () => {
+    const storage = await earlierGrant();
+    const server = downstream();
+    const negotiating = () => remoteMcp("svc", { url: mcpUrl, auth: { type: "oauth" }, versionNegotiation: "auto" });
+    const served = globalThis.fetch;
+    const discovering = deferred<void>();
+    const answered = deferred<void>();
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (String(input) === mcpUrl && typeof init?.body === "string" && init.body.includes('"server/discover"')) {
+        discovering.resolve();
+        await answered.promise;
+      }
+      return served(input, init);
+    });
+    const c = negotiating();
+    const base = scope(storage);
+    const starter = new AbortController();
+    const waiter = new AbortController();
+    const waiterListening = vi.spyOn(waiter.signal, "addEventListener");
+    const started = c.callTool("write", {}, { ...base, signal: starter.signal }).then(
+      () => undefined,
+      (error: unknown) => classifyCallError(error),
+    );
+    let waiting: Promise<unknown>;
+    try {
+      await discovering.promise;
+      waiting = c.callTool("write", {}, { ...base, signal: waiter.signal });
+      await vi.waitFor(() =>
+        expect(waiterListening).toHaveBeenCalledWith("abort", expect.any(Function), expect.anything()),
+      );
+      starter.abort(new ConnectorCallError("timeout", "the starting call timed out after 40ms"));
+      expect(await started).toEqual({
+        code: "timeout",
+        message: "the starting call timed out after 40ms",
+        retryable: true,
+      });
+    } finally {
+      answered.resolve();
+    }
+    await expect(waiting).resolves.toMatchObject({ content: [{ type: "text", text: "done" }] });
+    await c.closeScope?.(base);
+    expect(server.methods.filter((method) => method === "server/discover")).toHaveLength(1);
+    const later = negotiating();
+    const next = scope(storage);
+    await expect(later.callTool("write", {}, next)).resolves.toMatchObject({
+      content: [{ type: "text", text: "done" }],
+    });
+    await later.closeScope?.(next);
+    expect(server.methods.filter((method) => method === "server/discover")).toHaveLength(1);
   });
 
   function holdDiscovery() {
