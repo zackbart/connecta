@@ -415,7 +415,7 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
     readResourceOperation,
     entryFor,
     cacheOwner,
-    reset,
+    retire,
     stateFor,
     newProvider,
     resourceTemplateRefusals,
@@ -551,7 +551,7 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
         const state = entryFor(ctx);
         const release = closeConnectionScope(state);
         const cacheClosing = closeCatalogCacheScope(ctx, id, cacheOwner);
-        reset(state);
+        retire(state);
         const closing = runEdge(
           Effect.all(
             [

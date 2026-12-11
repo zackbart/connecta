@@ -1,6 +1,7 @@
 import { Validator } from "@cfworker/json-schema";
 import { describe, expect, it } from "vitest";
 import {
+  boundedDiscoveryText,
   CATALOG_SEARCH_RESULT_SCHEMA,
   CatalogService,
   MAX_DESCRIBE_DESCRIPTION_BYTES,
@@ -27,6 +28,7 @@ import {
   operationVocabularyMatches,
   registerConnectorVocabulary,
   registerOperationVocabulary,
+  registerSearchSynonyms,
 } from "../src/operation-vocabulary.js";
 import type { Connector, ToolDef } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
@@ -2242,4 +2244,843 @@ it("ends a page before the row that would pass the inline ceiling, keeping a lon
   expect(utf8(JSON.stringify(programPage))).toBeLessThanOrEqual(MAX_DISCOVERY_RESULT_BYTES);
   expect(programPage.hasMore).toBe(true);
   expect(programPage.nextOffset).toBe(programPage.tools.length);
+});
+
+describe("search bounds and recovery text", () => {
+  const items = (id: string) =>
+    connectorWith({
+      id,
+      kind: "api",
+      tools: [{ name: "list_items", description: "List stocked items", annotations: { readOnlyHint: true } }],
+    });
+  const search = async (connectors: Connector[], args: Record<string, unknown>) =>
+    textOf(await createMetaTools(makeRegistry(connectors), BASE).searchTools(args)) as SearchResult;
+
+  it.each([
+    {
+      named: ["alpha"],
+      guidance:
+        'No matching capability was found, but the query names configured connector "alpha". Scope by connector and browse with an empty query to list the tools there.',
+    },
+    {
+      named: ["alpha", "bravo", "charlie"],
+      guidance:
+        'No matching capability was found, but the query names configured connectors "alpha", "bravo", "charlie". Scope by connector and browse with an empty query to list the tools there.',
+    },
+    {
+      named: ["alpha", "bravo", "charlie", "delta"],
+      guidance:
+        'No matching capability was found, but the query names configured connectors "alpha", "bravo", "charlie" and 1 more. Scope by connector and browse with an empty query to list the tools there.',
+    },
+  ])(
+    "names at most three connectors a missed query names, and counts the rest: $named",
+    async ({ named, guidance }) => {
+      const page = await search([...named, "echo"].map(items), { query: `${named.join(" ")} pallets` });
+      expect(page.tools).toEqual([]);
+      expect(page.queryAnalysis?.guidance).toBe(guidance);
+    },
+  );
+
+  const readyHatch = (id: string, hatches: Array<{ tool: string; paths: string[] }>) => {
+    const tools = hatches.map(({ tool }) => ({
+      name: tool,
+      description: "Read one API operation",
+      annotations: { readOnlyHint: true },
+    }));
+    hatches.forEach(({ tool, paths }, index) =>
+      registerOperationVocabulary(tools[index]!, () =>
+        paths.map((path) => ({
+          text: `${path} listNotes List notes`,
+          route: tool,
+          write: false,
+          ready: { path, summary: `List notes at ${path}`, operationId: "listNotes" },
+        })),
+      ),
+    );
+    const connector = connectorWith({ id, kind: "api", tools });
+    registerConnectorVocabulary(connector, tools);
+    return connector;
+  };
+
+  it("offers at most three ready calls, one per connector, from its first hatch's top operation", async () => {
+    const first = readyHatch("crm_a", [
+      { tool: "crm_api_read", paths: ["/v1/notes"] },
+      { tool: "crm_api_fetch", paths: ["/v2/notes"] },
+    ]);
+    const rest = ["crm_b", "crm_c", "crm_d"].map((id) =>
+      readyHatch(id, [{ tool: "crm_api_read", paths: ["/v1/notes"] }]),
+    );
+    const page = await search([first, ...rest], { query: "list notes" });
+    expect(page.readyCalls?.map((call) => `${call.address} ${call.args.path}`)).toEqual([
+      "crm_a.crm_api_read /v1/notes",
+      "crm_b.crm_api_read /v1/notes",
+      "crm_c.crm_api_read /v1/notes",
+    ]);
+    const three = await search([first, ...rest.slice(0, 2)], { query: "list notes" });
+    expect(three.readyCalls).toHaveLength(3);
+  });
+
+  it("does not rank a tool up for a name that states only its connector", async () => {
+    const lead = "Lists the entries kept in this workspace, newest first, with their authors and dates.";
+    const notes = connectorWith({
+      id: "notes",
+      kind: "api",
+      tools: [
+        { name: "list_notes", description: `${lead} Includes archived drafts.`, annotations: { readOnlyHint: true } },
+        {
+          name: "list_archived",
+          description: `${lead} Includes drafts and notes.`,
+          annotations: { readOnlyHint: true },
+        },
+      ],
+    });
+    const page = await search([notes], { query: "notes archived drafts", connector: "notes" });
+    expect(page.tools.map((tool) => tool.name)).toEqual(["list_archived", "list_notes"]);
+  });
+
+  it("keeps a connector id such as __proto__ an own key of the page's connectors", async () => {
+    const page = await search(
+      [
+        connectorWith({
+          id: "__proto__",
+          kind: "api",
+          title: "Prototype records",
+          tools: [{ name: "list_records", description: "List records", annotations: { readOnlyHint: true } }],
+        }),
+      ],
+      { query: "" },
+    );
+    expect(page.tools.map((tool) => tool.address)).toEqual(["__proto__.list_records"]);
+    expect(Object.keys(page.connectors ?? {})).toEqual(["__proto__"]);
+    expect(Object.getOwnPropertyDescriptor(page.connectors, "__proto__")?.value).toEqual({
+      title: "Prototype records",
+    });
+  });
+
+  it.each([
+    { term: "𝒳".repeat(64), shown: "𝒳".repeat(64), truncated: false },
+    { term: "𝒳".repeat(65), shown: `${"𝒳".repeat(63)}…`, truncated: true },
+  ])(
+    "echoes a query term of up to 64 characters whole and clips a longer one by code point",
+    async ({ term, shown, truncated }) => {
+      const page = await search([items("alpha")], { query: term });
+      expect(page.queryAnalysis?.unmatchedTerms).toEqual([shown]);
+      expect(page.queryAnalysis?.truncated).toBe(truncated ? true : undefined);
+    },
+  );
+
+  it.each([
+    { limit: 0, accepted: false },
+    { limit: 1, accepted: true },
+    { limit: 100, accepted: true },
+    { limit: 101, accepted: false },
+    { limit: 2.5, accepted: false },
+  ])(
+    "takes a page limit of 1 through 100, refusing any other before listing a catalog: $limit",
+    async ({ limit, accepted }) => {
+      let listings = 0;
+      const counted = connectorWith({
+        id: "alpha",
+        kind: "api",
+        tools: async () => {
+          listings++;
+          return [{ name: "list_items", description: "List stocked items", annotations: { readOnlyHint: true } }];
+        },
+      });
+      const result = await createMetaTools(makeRegistry([counted]), BASE).searchTools({ limit });
+      expect(result.isError ?? false).toBe(!accepted);
+      expect(listings).toBe(accepted ? 1 : 0);
+      if (!accepted)
+        expect(textOf(result)).toMatchObject({
+          error: {
+            code: "invalid_args",
+            message: "limit must be a whole number from 1 through 100. Page through larger catalogs with offset.",
+          },
+        });
+    },
+  );
+
+  it.each([
+    { args: { addresses: Array.from({ length: 100 }, () => "alpha.list_items") }, error: undefined },
+    {
+      args: { addresses: Array.from({ length: 101 }, () => "alpha.list_items") },
+      error: "addresses must contain at most 100 entries. Split a larger list across connecta.describe calls.",
+    },
+    {
+      args: { address: "alpha.list_items", addresses: ["alpha.list_items"] },
+      error: "describe takes either address or addresses, not both.",
+    },
+  ])("describes at most 100 addresses given one way: $error", async ({ args, error }) => {
+    const service = new CatalogService(makeRegistry([items("alpha")]), BASE);
+    if (error) await expect(service.describe(args)).rejects.toThrow(error);
+    else expect((await service.describe(args)).map((entry) => entry.address)).toHaveLength(100);
+  });
+
+  it("describes exactly 100 addresses in one call", async () => {
+    const service = new CatalogService(makeRegistry([items("alpha")]), BASE);
+    const outcome = await service.describe({ addresses: Array.from({ length: 100 }, () => "alpha.list_items") }).then(
+      (entries) => entries.length,
+      (error: unknown) => (error as Error).message,
+    );
+    expect(outcome).toBe(100);
+  });
+
+  it.each([
+    { bytes: 256_000, refused: false },
+    { bytes: 256_001, refused: true },
+  ])("answers with a discovery result of up to 256,000 UTF-8 bytes: $bytes", ({ bytes, refused }) => {
+    const value = "é".repeat(100) + "x".repeat(bytes - 202);
+    const outcome = (() => {
+      try {
+        return new TextEncoder().encode(boundedDiscoveryText(value, "Narrow the query.")).length;
+      } catch (error) {
+        return (error as Error).message;
+      }
+    })();
+    expect(outcome).toBe(
+      refused ? `Discovery result is ${bytes} UTF-8 bytes, over the 256000-byte ceiling. Narrow the query.` : bytes,
+    );
+  });
+});
+
+describe("search page rules", () => {
+  const read = (name: string, description: string, inputSchema?: ToolDef["inputSchema"]): ToolDef => ({
+    name,
+    description,
+    annotations: { readOnlyHint: true },
+    ...(inputSchema ? { inputSchema } : {}),
+  });
+  const write = (name: string, description: string): ToolDef => ({
+    name,
+    description,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  });
+  const queryInput = { type: "object", properties: { query: { type: "string" } } } as const;
+  const apiFamily = (prefix: string, overrides: Partial<Record<"search" | "details" | "read", ToolDef | null>> = {}) =>
+    [
+      overrides.search === undefined
+        ? read(`${prefix}_api_search`, "Look up operations", queryInput)
+        : overrides.search,
+      overrides.details === undefined ? read(`${prefix}_api_details`, "Show one operation") : overrides.details,
+      overrides.read === undefined ? read(`${prefix}_api_read`, "Run one operation") : overrides.read,
+    ].filter((tool): tool is ToolDef => tool !== null);
+  const pageOf = async (
+    connectors: Connector[],
+    args: Record<string, unknown>,
+    options: ConstructorParameters<typeof CatalogService>[2] = {},
+  ) => {
+    const references: string[] = [];
+    const page = await new CatalogService(makeRegistry(connectors), BASE, options).search(args, (connector, tool) =>
+      references.push(tool === undefined ? connector : `${connector}.${tool}`),
+    );
+    return { page, references, addresses: page.entries.map((entry) => `${entry.connector.id}.${entry.tool.name}`) };
+  };
+  const pointerGuidance = (named: string, tail = "") =>
+    "No catalog tool matched this query. Bounded API operation vocabulary was consulted; full API operation indexes have not been searched." +
+    (named ? ` Search operations with ${named}.` : "") +
+    tail +
+    ' To list every API search tool, browse with an empty query and follow all pages, or search for "_api_search". Read the connector guide before calling when discovery requires it.';
+
+  it.each([
+    { family: apiFamily("crm"), pointer: true },
+    { family: apiFamily("crm", { details: null }), pointer: false },
+    { family: apiFamily("crm", { read: null }), pointer: false },
+    {
+      family: apiFamily("crm", {
+        search: { ...write("crm_api_search", "Look up operations"), inputSchema: queryInput },
+      }),
+      pointer: false,
+    },
+    {
+      family: apiFamily("crm", {
+        search: read("crm_api_search", "Look up operations", {
+          type: "object",
+          properties: { term: { type: "string" } },
+        }),
+      }),
+      pointer: false,
+    },
+  ])(
+    "points a miss at an API search tool only beside its details and read siblings, as a read taking a query: $pointer",
+    async ({ family, pointer }) => {
+      const { page, references, addresses } = await pageOf([connectorWith({ id: "crm", kind: "api", tools: family })], {
+        query: "zebra quokka",
+      });
+      expect(addresses).toEqual([]);
+      if (pointer) {
+        expect(page.queryAnalysis?.guidance).toBe(pointerGuidance("`crm.crm_api_search`"));
+        expect(references).toContain("crm.crm_api_search");
+      } else {
+        expect(page.queryAnalysis?.guidance).toBe(
+          "No tool matched these terms. Try other terms, scope by connector, or browse with an empty query.",
+        );
+        expect(references).not.toContain("crm.crm_api_search");
+      }
+    },
+  );
+
+  it("names the first three API search tools in connector order and counts the rest", async () => {
+    const families = [
+      ["alpha", "zeta"],
+      ["bravo", "beta"],
+      ["charlie", "gamma"],
+      ["delta", "alef"],
+    ].map(([id, prefix]) => connectorWith({ id: id!, kind: "api", tools: apiFamily(prefix!) }));
+    const { page, references } = await pageOf(families, { query: "zebra quokka" });
+    expect(page.queryAnalysis?.guidance).toBe(
+      pointerGuidance(
+        "`alpha.zeta_api_search`, `bravo.beta_api_search`, `charlie.gamma_api_search`",
+        " 1 API search tool was omitted.",
+      ),
+    );
+    expect(references.filter((reference) => reference.endsWith("_api_search"))).toEqual([
+      "alpha.zeta_api_search",
+      "bravo.beta_api_search",
+      "charlie.gamma_api_search",
+      "delta.alef_api_search",
+    ]);
+    const three = await pageOf(families.slice(0, 3), { query: "zebra quokka" });
+    expect(three.page.queryAnalysis?.guidance).toBe(
+      pointerGuidance("`alpha.zeta_api_search`, `bravo.beta_api_search`, `charlie.gamma_api_search`"),
+    );
+  });
+
+  it.each([
+    { bytes: 256, named: true },
+    { bytes: 257, named: false },
+  ])("names an API search pointer whose address is at most 256 bytes: $bytes", async ({ bytes, named }) => {
+    const prefix = "p".repeat(bytes - "crm.".length - "_api_search".length);
+    const { page } = await pageOf([connectorWith({ id: "crm", kind: "api", tools: apiFamily(prefix) })], {
+      query: "zebra quokka",
+    });
+    const address = `crm.${prefix}_api_search`;
+    expect(new TextEncoder().encode(address)).toHaveLength(bytes);
+    expect(page.queryAnalysis?.guidance).toBe(
+      named ? pointerGuidance(`\`${address}\``) : pointerGuidance("", " 1 API search tool was omitted."),
+    );
+  });
+
+  it.each([
+    { service: {}, connector: {}, pointer: true },
+    { service: { readOnly: true }, connector: {}, pointer: false },
+    { service: {}, connector: { readOnly: true }, pointer: false },
+  ])(
+    "points an approvalRequired miss at a read search tool unless the endpoint or connector is read-only: $pointer",
+    async ({ service, connector, pointer }) => {
+      const { page, references } = await pageOf(
+        [connectorWith({ id: "crm", kind: "api", tools: apiFamily("crm"), ...connector })],
+        { query: "zebra quokka", safety: "approvalRequired" },
+        service,
+      );
+      expect(references.includes("crm.crm_api_search")).toBe(pointer);
+      expect(page.queryAnalysis?.guidance?.includes("Search operations with `crm.crm_api_search`.")).toBe(pointer);
+    },
+  );
+
+  const ledger = (id = "crm") =>
+    connectorWith({
+      id,
+      kind: "api",
+      tools: [write("alpha", "Invoices ledger entry"), read("beta", "Invoices ledger entry")],
+    });
+  it.each([
+    { query: "invoices", order: ["crm.beta", "crm.alpha"] },
+    { query: "update invoices", order: ["crm.alpha", "crm.beta"] },
+    { query: "list invoices to update", order: ["crm.beta", "crm.alpha"] },
+    { query: "crm list invoices to update", order: ["crm.beta", "crm.alpha"] },
+    { query: "updates invoices", order: ["crm.alpha", "crm.beta"] },
+    { query: "copies invoices", order: ["crm.alpha", "crm.beta"] },
+    { query: "updating invoices", order: ["crm.alpha", "crm.beta"] },
+    { query: "logging invoices", order: ["crm.alpha", "crm.beta"] },
+    { query: "invoices updated", order: ["crm.beta", "crm.alpha"] },
+    { query: "invoices copied", order: ["crm.beta", "crm.alpha"] },
+  ])("ranks reads first unless the query states a write before any read verb: $query", async ({ query, order }) => {
+    const { addresses } = await pageOf([ledger()], { query });
+    expect(addresses).toEqual(order);
+  });
+
+  it("does not take a tool named just search for the exact name of a longer query", async () => {
+    const tools = [read("search", "Search the workspace"), read("invoice_lookup", "Search invoices by number")];
+    const { addresses } = await pageOf([connectorWith({ id: "crm", kind: "api", tools })], {
+      query: "search invoices",
+    });
+    expect(addresses).toEqual(["crm.invoice_lookup"]);
+  });
+
+  it("binds every searched connector, failed ones included, its guide holder and each page row", async () => {
+    const account = (id: string, label: string, tools: ToolDef[]) =>
+      connectorWith({
+        id,
+        kind: "api",
+        account: { product: "CRM", label },
+        usageGuide: "Records are keyed by id.",
+        tools,
+      });
+    const holder = account("crm", "US", [read("list_notes", "List notes")]);
+    const sharer = account("crm_eu", "EU", [read("list_tasks", "List tasks")]);
+    const broken = connectorWith({
+      id: "down",
+      kind: "api",
+      tools: async () => {
+        throw new ConnectorCallError("unavailable", "offline");
+      },
+    });
+    const { references } = await pageOf([holder, sharer, broken], { query: "list tasks" });
+    expect(references).toEqual(["crm", "crm_eu", "crm", "down", "crm_eu.list_tasks"]);
+  });
+
+  it("binds every account an identical row stands for", async () => {
+    const account = (id: string, label: string) =>
+      connectorWith({ id, kind: "api", account: { product: "CRM", label }, tools: [read("list_tasks", "List tasks")] });
+    const { page, references } = await pageOf([account("crm", "US"), account("crm_eu", "EU")], { query: "list tasks" });
+    expect(page.entries.map((entry) => entry.tool.alsoOn)).toEqual([["crm_eu.list_tasks"]]);
+    expect(references).toEqual(["crm", "crm_eu", "crm.list_tasks", "crm_eu.list_tasks"]);
+  });
+
+  it("binds the hatch each ready call names", async () => {
+    const hatch = read("crm_api_read", "Read one API operation");
+    registerOperationVocabulary(hatch, () => [
+      {
+        text: "/v1/notes listNotes List notes",
+        route: "crm_api_read",
+        write: false,
+        ready: { path: "/v1/notes", summary: "List notes", operationId: "listNotes" },
+      },
+    ]);
+    const connector = connectorWith({ id: "crm", kind: "api", tools: [hatch] });
+    registerConnectorVocabulary(connector, [hatch]);
+    const { page, references, addresses } = await pageOf([connector], { query: "list notes" });
+    expect(page.readyCalls?.map((ready) => ready.call.address)).toEqual(["crm.crm_api_read"]);
+    expect({ addresses, references }).toEqual({
+      addresses: ["crm.crm_api_read"],
+      references: ["crm", "crm.crm_api_read", "crm.crm_api_read"],
+    });
+  });
+
+  it.each([
+    { bytes: 512, refused: false },
+    { bytes: 513, refused: true },
+  ])("refuses a connector scope over 512 UTF-8 bytes rather than clip it: $bytes", async ({ bytes, refused }) => {
+    const scope = "é".repeat(256) + "c".repeat(bytes - 512);
+    expect(new TextEncoder().encode(scope)).toHaveLength(bytes);
+    const searching = new CatalogService(makeRegistry([ledger()]), BASE).search({ query: "", connector: scope });
+    if (refused) await expect(searching).rejects.toThrow("connector must be at most 512 UTF-8 bytes.");
+    else expect((await searching).queryAnalysis).toMatchObject({ connectorScope: scope, unknownConnector: true });
+  });
+
+  it("pages 8 rows when no limit is given", async () => {
+    const tools = Array.from({ length: 9 }, (_, index) => read(`list_${index}`, "List rows"));
+    const { page } = await pageOf([connectorWith({ id: "crm", kind: "api", tools })], { query: "" });
+    expect({ limit: page.limit, rows: page.entries.length, nextOffset: page.nextOffset }).toEqual({
+      limit: 8,
+      rows: 8,
+      nextOffset: 8,
+    });
+  });
+
+  it("reports a non-empty query with no searchable terms as unmatched instead of browsing", async () => {
+    const { page, addresses } = await pageOf([ledger()], { query: "!!!" });
+    expect(addresses).toEqual([]);
+    expect(page.total).toBe(0);
+    expect(page.queryAnalysis).toEqual({
+      representedTerms: [],
+      otherResultTerms: [],
+      unmatchedTerms: ["!!!"],
+      guidance:
+        "The query contained no searchable lexical terms. Use 2–4 ASCII action/object terms, or browse with an empty query.",
+    });
+  });
+
+  it("reports analysis on a browse only when a catalog was unavailable", async () => {
+    const down = connectorWith({
+      id: "down",
+      kind: "api",
+      tools: async () => {
+        throw new Error("Broken.");
+      },
+    });
+    const healthy = await pageOf([ledger()], { query: "" });
+    expect(healthy.addresses).toEqual(["crm.beta", "crm.alpha"]);
+    expect(healthy.page.queryAnalysis).toBeUndefined();
+    const partial = await pageOf([ledger(), down], { query: "" });
+    expect(partial.addresses).toEqual(["crm.beta", "crm.alpha"]);
+    expect(partial.page.queryAnalysis).toEqual({
+      representedTerms: [],
+      otherResultTerms: [],
+      unmatchedTerms: [],
+      unavailableConnectorCount: 1,
+      guidance:
+        "1 connector catalog was unavailable, so this browse is incomplete. Inspect catalogErrors for the typed reasons and recovery actions.",
+    });
+  });
+
+  it("names a connector a ninth query term states when nothing matched", async () => {
+    const connectors = [
+      connectorWith({ id: "zulu", kind: "api", tools: [read("list_items", "List stocked items")] }),
+      connectorWith({ id: "yankee", kind: "api", tools: [read("list_items", "List stocked items")] }),
+    ];
+    const { page } = await pageOf(connectors, { query: "aa1 bb1 cc1 dd1 ee1 ff1 gg1 hh1 zulu" });
+    expect(page.entries).toEqual([]);
+    expect(page.queryAnalysis?.guidance).toBe(
+      'No matching capability was found, but the query names configured connector "zulu". Scope by connector and browse with an empty query to list the tools there.',
+    );
+  });
+
+  it("browses a connector whose identity is the whole query, even where a tool repeats that identity", async () => {
+    const connector = connectorWith({
+      id: "crm",
+      kind: "api",
+      title: "Acme Ledger",
+      tools: [read("list_notes", "List notes"), read("acme_ledger_sync", "Sync Acme Ledger")],
+    });
+    const other = connectorWith({ id: "docs", kind: "api", tools: [read("list_docs", "List docs")] });
+    const { addresses } = await pageOf([connector, other], { query: "Acme Ledger" });
+    expect(addresses).toEqual(["crm.list_notes", "crm.acme_ledger_sync"]);
+  });
+
+  it("drops the named connector's identity from the terms its tools must state", async () => {
+    const plain = await pageOf([connectorWith({ id: "crm", kind: "api", tools: [read("list_notes", "List notes")] })], {
+      query: "crm notes",
+    });
+    expect(plain.addresses).toEqual(["crm.list_notes"]);
+    expect(plain.page.matchMode).toBeUndefined();
+    expect(plain.page.queryAnalysis).toBeUndefined();
+    const named = await pageOf(
+      [
+        connectorWith({
+          id: "crm",
+          kind: "api",
+          tools: [read("crm_settings", "Settings"), read("list_notes", "List notes")],
+        }),
+      ],
+      { query: "crm notes" },
+    );
+    expect(named.addresses).toEqual(["crm.list_notes", "crm.crm_settings"]);
+  });
+
+  const withHatch = (id: string, tools: ToolDef[], operations: Array<{ path: string; text: string }>) => {
+    const hatch = read(`${id}_api_read`, "Read one API operation");
+    registerOperationVocabulary(hatch, () =>
+      operations.map(({ path, text }) => ({
+        text: `${path} ${text}`,
+        route: hatch.name,
+        write: false,
+        ready: { path, summary: text, operationId: text.replaceAll(" ", "") },
+      })),
+    );
+    const catalog = [...tools, hatch];
+    const connector = connectorWith({ id, kind: "api", tools: catalog });
+    registerConnectorVocabulary(connector, catalog);
+    return connector;
+  };
+  it.each([
+    { tool: "list_notes", query: "notes", ready: false },
+    { tool: "list_notes", query: "list notes", ready: false },
+    { tool: "list_notes_archive", query: "list notes", ready: true },
+  ])(
+    "offers ready calls unless the top tool's name is the query's own words and actions: $tool for $query",
+    async ({ tool, query, ready }) => {
+      const { page, addresses } = await pageOf(
+        [
+          withHatch(
+            "crm",
+            [read(tool, `List ${tool.split("_").slice(1).join(" ")}`)],
+            [{ path: "/v1/notes", text: "List notes" }],
+          ),
+        ],
+        { query },
+      );
+      expect(addresses[0]).toBe(`crm.${tool}`);
+      expect(page.readyCalls?.map((call) => call.call.address) ?? []).toEqual(ready ? ["crm.crm_api_read"] : []);
+    },
+  );
+
+  it.each([
+    { tool: "list_notes", ready: false },
+    { tool: "list_notes_archive", ready: true },
+  ])(
+    "excuses the named connector's own words when deciding the top tool answers the query: $tool",
+    async ({ tool, ready }) => {
+      const { page, addresses } = await pageOf(
+        [
+          withHatch(
+            "crm",
+            [read(tool, `List ${tool.split("_").slice(1).join(" ")}`), read("crm_settings", "CRM settings")],
+            [{ path: "/v1/notes", text: "List notes" }],
+          ),
+        ],
+        { query: "crm notes" },
+      );
+      expect(addresses[0]).toBe(`crm.${tool}`);
+      expect(page.readyCalls?.map((call) => call.call.address) ?? []).toEqual(ready ? ["crm.crm_api_read"] : []);
+    },
+  );
+
+  it.each([
+    { foundThroughOperations: true, ready: ["books.books_api_read"] },
+    { foundThroughOperations: false, ready: [] },
+  ])(
+    "lets only an authored tool, not one found through its operations, answer the query: through operations $foundThroughOperations",
+    async ({ foundThroughOperations, ready }) => {
+      const invoices = read("list_invoices", "List invoices by number");
+      if (foundThroughOperations)
+        registerOperationVocabulary(invoices, () => [
+          { text: "/v1/invoices invoices", route: "list_invoices", write: false },
+        ]);
+      const crm = connectorWith({ id: "crm", kind: "api", tools: [invoices] });
+      registerConnectorVocabulary(crm, [invoices]);
+      const { page, addresses } = await pageOf(
+        [crm, withHatch("books", [], [{ path: "/v1/invoices", text: "List invoices" }])],
+        { query: "invoices" },
+      );
+      expect(addresses[0]).toBe("crm.list_invoices");
+      expect(page.readyCalls?.map((call) => call.call.address) ?? []).toEqual(ready);
+    },
+  );
+
+  it("ranks a tool found through its operations after every tool that answers the query lexically", async () => {
+    const hatch = read("crm_api_read", "Read one API operation on notes");
+    registerOperationVocabulary(hatch, () => [{ text: "/v1/notes List notes", route: hatch.name, write: false }]);
+    const tools = [
+      hatch,
+      read("record_entries", "Notes and comments kept on each record."),
+      read("crm_settings", "Settings"),
+    ];
+    const crm = connectorWith({ id: "crm", kind: "api", tools });
+    registerConnectorVocabulary(crm, tools);
+    expect((await pageOf([crm], { query: "crm notes" })).addresses.slice(0, 2)).toEqual([
+      "crm.record_entries",
+      "crm.crm_api_read",
+    ]);
+  });
+
+  it.each([
+    { tool: "list_teams", ready: false },
+    { tool: "list_crews", ready: true },
+  ])(
+    "takes a declared synonym for a query word when deciding the top tool answers the query: $tool",
+    async ({ tool, ready }) => {
+      const connector = withHatch(
+        "crm",
+        [read(tool, `List ${tool.slice(5)}`)],
+        [{ path: "/v1/groups", text: "List groups" }],
+      );
+      registerSearchSynonyms(connector, [["team", "group"]]);
+      const { page, addresses } = await pageOf([connector], { query: "list group" });
+      if (!ready) expect(addresses[0]).toBe(`crm.${tool}`);
+      expect(page.readyCalls?.map((call) => call.call.address) ?? []).toEqual(ready ? ["crm.crm_api_read"] : []);
+    },
+  );
+
+  it.each([
+    {
+      order: "a tool named the whole query before a read whose name the query only contains",
+      query: "ledger totals",
+      connectors: [
+        connectorWith({ id: "crm", tools: [read("totals", "Totals by month"), write("ledger_totals", "Recompute")] }),
+      ],
+      addresses: ["crm.ledger_totals", "crm.totals"],
+    },
+    {
+      order: "a tool whose name the query contains before a complete read",
+      query: "invoice ledger totals",
+      connectors: [
+        connectorWith({
+          id: "crm",
+          tools: [read("ledger_summary", "Invoice ledger totals by month"), write("invoice_ledger", "Close the books")],
+        }),
+      ],
+      addresses: ["crm.invoice_ledger", "crm.ledger_summary"],
+    },
+    {
+      order: "a tool named a resource that only contains an action word, such as thread, as a name the query contains",
+      query: "thread messages",
+      connectors: [
+        connectorWith({
+          id: "crm",
+          tools: [
+            read("message_index", "Thread messages by channel"),
+            write("thread", "Thread messages posted to a channel"),
+          ],
+        }),
+      ],
+      addresses: ["crm.thread", "crm.message_index"],
+    },
+    {
+      order: "a named connector's partial match before another connector's complete one",
+      query: "notes ledger totals",
+      connectors: [
+        connectorWith({ id: "crm", tools: [read("totals_by_ledger", "Notes on ledger totals")] }),
+        connectorWith({ id: "notes", tools: [read("ledger_entries", "Ledger entries")] }),
+      ],
+      addresses: ["notes.ledger_entries", "crm.totals_by_ledger"],
+    },
+    {
+      order: "a complete write before a read that states the rest only in its tail",
+      query: "ledger totals",
+      connectors: [
+        connectorWith({
+          id: "crm",
+          tools: [
+            read("ledger_entries", "Entries posted to each account, newest first. Includes monthly totals."),
+            write("totals_rollup", "Ledger totals rollup"),
+          ],
+        }),
+      ],
+      addresses: ["crm.totals_rollup", "crm.ledger_entries"],
+    },
+    {
+      order: "two names the query contains by read intent, though only the write is complete",
+      query: "invoice ledger totals",
+      connectors: [
+        connectorWith({
+          id: "crm",
+          tools: [write("ledger_totals", "Ledger totals for each invoice"), read("invoice_ledger", "Close the books")],
+        }),
+      ],
+      addresses: ["crm.invoice_ledger", "crm.ledger_totals"],
+    },
+  ])("ranks $order", async ({ query, connectors, addresses }) => {
+    expect((await pageOf(connectors, { query })).addresses).toEqual(addresses);
+  });
+
+  it("lists a tool whose input schema has no object shape, with no key metadata", async () => {
+    const tool: ToolDef = {
+      ...read("either_form", "Lists either form"),
+      inputSchema: { anyOf: [{ type: "object", properties: { a: { type: "string" } } }, { type: "string" }] },
+    };
+    const outcome = await pageOf([connectorWith({ id: "crm", kind: "api", tools: [tool] })], {
+      query: "",
+      includeSchemas: "compact",
+      includeSchemaKeys: true,
+    }).then(
+      ({ page }) => page.entries.map((entry) => ({ name: entry.tool.name, keyed: "inputKeys" in entry.tool })),
+      (error: unknown) => (error as Error).message,
+    );
+    expect(outcome).toEqual([{ name: "either_form", keyed: false }]);
+  });
+
+  it("gives key metadata only for a schema with an object shape, and output keys only when there are some", async () => {
+    const tools: ToolDef[] = [
+      {
+        ...read("either_form", "Lists either form"),
+        inputSchema: {
+          anyOf: [
+            { type: "object", properties: { a: { type: "string" } } },
+            { type: "object", properties: { b: { type: "string" } } },
+          ],
+        },
+        outputSchema: { type: "object" },
+      },
+      {
+        ...read("keyed_form", "Lists keyed form"),
+        inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+        outputSchema: { type: "object", properties: { name: { type: "string" } } },
+      },
+      { ...read("empty_form", "Lists empty form"), inputSchema: { type: "object" } },
+    ];
+    const { page } = await pageOf([connectorWith({ id: "crm", kind: "api", tools })], {
+      query: "",
+      includeSchemas: "compact",
+      includeSchemaKeys: true,
+    });
+    expect(
+      page.entries.map(({ tool }) => ({
+        name: tool.name,
+        inputKeys: tool.inputKeys,
+        requiredInputKeys: tool.requiredInputKeys,
+        outputKeys: tool.outputKeys,
+      })),
+    ).toEqual([
+      { name: "either_form", inputKeys: undefined, requiredInputKeys: undefined, outputKeys: undefined },
+      { name: "keyed_form", inputKeys: ["id"], requiredInputKeys: ["id"], outputKeys: ["name"] },
+      { name: "empty_form", inputKeys: [], requiredInputKeys: [], outputKeys: undefined },
+    ]);
+    for (const { tool } of page.entries) {
+      if (tool.name === "keyed_form") continue;
+      expect(Object.keys(tool)).not.toContain("outputKeys");
+    }
+  });
+
+  it("states the guide-required reasons once and refers each field to them", () => {
+    const text = JSON.stringify(CATALOG_SEARCH_RESULT_SCHEMA);
+    expect(text.split('"schema_truncated"')).toHaveLength(2);
+    expect(text.split('"guideRequiredReasons":{"$ref":"#/$defs/reasons"}').length).toBeGreaterThan(2);
+  });
+
+  it("refers both failure fields to one failure definition, so the auth handoff is stated once", () => {
+    const text = JSON.stringify(CATALOG_SEARCH_RESULT_SCHEMA);
+    expect(text.split('"$ref":"#/$defs/failure"')).toHaveLength(3);
+    expect(text.split('"authorizationUrl"')).toHaveLength(2);
+  });
+
+  it("keeps a failure's next action to the fields an agent acts on", () => {
+    const { $defs } = CATALOG_SEARCH_RESULT_SCHEMA as { $defs: { failure: { properties: { nextAction: unknown } } } };
+    expect($defs.failure.properties.nextAction).toEqual({
+      type: "object",
+      anyOf: [{ required: ["url"] }, { required: ["tool"] }, { required: ["action"] }],
+      properties: {
+        url: { type: "string" },
+        tool: { const: "authorize_connector" },
+        action: { enum: ["contact_operator", "inspect_capabilities"] },
+        purpose: { type: "string" },
+        arguments: { type: "object", properties: { connector: { type: "string" } } },
+      },
+    });
+  });
+
+  it("requires a connector on every catalog error, for a draft-07 validator too", () => {
+    const page = (error: Record<string, unknown>) => ({
+      catalogErrors: [error],
+      tools: [],
+      total: 0,
+      offset: 0,
+      limit: 8,
+      hasMore: false,
+    });
+    const failure = { code: "timeout", message: "Slow.", retryable: true };
+    for (const draft of ["7", "2020-12"] as const) {
+      const validator = new Validator(CATALOG_SEARCH_RESULT_SCHEMA as never, draft);
+      expect(validator.validate(page({ ...failure, connector: "crm" })).valid).toBe(true);
+      expect(validator.validate(page(failure)).valid).toBe(false);
+    }
+  });
+
+  it.each(["Notion", "Mixpanel"])(
+    "reports %s, a hosted service a query names, as absent when no connector serves it",
+    async (service) => {
+      const { page, addresses } = await pageOf([ledger()], { query: `list ${service} invoices` });
+      expect(addresses).toEqual([]);
+      expect(page.absence).toEqual({
+        service,
+        message: `No connector for "${service}" is configured for this endpoint.`,
+        configuredConnectors: ["crm"],
+      });
+      const served = await pageOf(
+        [
+          ledger(),
+          connectorWith({ id: "hosted", kind: "api", title: service, tools: [read("list_invoices", "List invoices")] }),
+        ],
+        {
+          query: `list ${service} invoices`,
+        },
+      );
+      expect(served.page.absence).toBeUndefined();
+      expect(served.addresses[0]).toBe("hosted.list_invoices");
+    },
+  );
+
+  it("binds the configured roster an unknown scope or an absent service names, and nothing else", async () => {
+    const connectors = [connectorWith({ id: "crm", kind: "api", tools: [read("list_notes", "List notes")] })];
+    const unknown = await pageOf(connectors, { query: "", connector: "billing" });
+    expect(unknown.page.queryAnalysis?.guidance).toBe(
+      'Connector "billing" is not configured in this deployment. Omit connector to search all configured tools. Configured connectors for this endpoint: crm.',
+    );
+    expect(unknown.references).toEqual(["crm", "crm"]);
+    const absent = await pageOf(connectors, { query: "list Stripe charges" });
+    expect(absent.page.absence?.configuredConnectors).toEqual(["crm"]);
+    expect(absent.references).toEqual(["crm"]);
+    const scoped = await pageOf(connectors, { query: "", connector: "crm" });
+    expect(scoped.references).toEqual(["crm", "crm.list_notes"]);
+  });
 });

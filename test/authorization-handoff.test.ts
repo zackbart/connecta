@@ -152,6 +152,46 @@ it("INV-4 INV-5 INV-10: auth handoffs preserve management boundaries and statele
   }
 });
 
+it("INV-5: the operator credential link arrives whole when a credential the call read shares its text", async () => {
+  const secret = "nnecta.test/0000";
+  const connector: Connector = {
+    id: "service",
+    kind: "api",
+    authScope: "shared",
+    credential: { label: "Service token", fields: [{ name: "apiKey", label: "API key" }] },
+    listTools: async () => [{ name: "read", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }],
+    callTool: async (_name, _args, ctx) => {
+      await ctx.credential!.get("apiKey");
+      throw new ConnectorCallError("auth_required", "The key was rejected");
+    },
+  };
+  const storage = memoryStorage();
+  const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
+  await vault.setAll("service", { apiKey: secret }, "user_1");
+  const app = createTestConnecta({
+    connectors: [connector],
+    storage,
+    vault,
+    publicUrl: HANDOFF_BASE,
+    logger: "silent",
+    auth: fakeClerkAuth({ token: "alice", userId: "alice" }),
+  });
+  apps.push(app);
+  const result = (
+    await readJsonRpc(
+      await app.fetch(
+        mcpRpc("tools/call", { name: "call_tool", arguments: { address: "service.read" } }, { token: "alice" }),
+      ),
+    )
+  ).result;
+  expect(result.structuredContent.error).toMatchObject({
+    recovery: "operator_config",
+    operatorUrl: `${HANDOFF_BASE}/`,
+    nextAction: { url: `${HANDOFF_BASE}/` },
+  });
+  expect(JSON.stringify(result)).not.toContain(secret);
+});
+
 it("INV-10: hands an unreadable credential slot to the operator instead of failing authorize_connector", async () => {
   const connector: Connector = {
     id: "service",

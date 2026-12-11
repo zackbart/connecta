@@ -107,6 +107,160 @@ describe("guest API contract (executor-independent)", () => {
     expect(JSON.stringify(guarded).length).toBeLessThanOrEqual(24_000);
   });
 
+  const ownHint = "filter/map/slice data inside execute_code and return only what you need";
+  type Notice = { truncated: true; preview: string; totalChars: number; hint: string };
+  const reguard = (text: string, maxChars: number, hintPrefix?: string) =>
+    guardExecuteResultValue(
+      { truncated: true, preview: text, totalChars: 50_000, hint: ownHint },
+      maxChars,
+      hintPrefix,
+    ) as Notice;
+  const sizeWith = (notice: Notice, preview: string) => JSON.stringify({ ...notice, preview }).length;
+
+  it.each([
+    ["quotes", '"'.repeat(5_000), 1_000, undefined, 434, 999, 1_001],
+    ["backslashes", "\\".repeat(5_000), 1_000, undefined, 434, 999, 1_001],
+    ["NUL characters", "\u0000".repeat(5_000), 1_000, undefined, 144, 995, 1_001],
+    ["tabs", "\t".repeat(5_000), 1_000, undefined, 434, 999, 1_001],
+    ["lone high surrogates", "\ud800".repeat(5_000), 1_000, undefined, 144, 995, 1_001],
+    ["lone low surrogates", "\udc00".repeat(5_000), 1_000, undefined, 144, 995, 1_001],
+    ["lone high surrogates each before a letter", "\ud800a".repeat(2_500), 1_005, undefined, 249, 1_005, 1_006],
+    ["lone low surrogates each after a letter", "a\udc00".repeat(2_500), 1_000, undefined, 249, 1_000, 1_006],
+    [
+      "plain text then mixed escapes",
+      "a".repeat(300) + '"\\\u0000\ud800'.repeat(1_000),
+      1_000,
+      undefined,
+      442,
+      995,
+      1_001,
+    ],
+    ["NUL characters then plain text", "\u0000".repeat(90) + "a".repeat(3_000), 669, undefined, 89, 665, 671],
+    [
+      "quotes then plain text behind a long hint",
+      '"'.repeat(235) + "a".repeat(3_000),
+      1_502,
+      "x".repeat(900),
+      235,
+      1_502,
+      1_503,
+    ],
+  ])(
+    "[R2] previews the longest prefix of %s that fits the cap",
+    (_, text, maxChars, hintPrefix, previewChars, serialized, withOneMore) => {
+      const notice = reguard(text, maxChars, hintPrefix);
+      expect(JSON.stringify(notice).length).toBeLessThanOrEqual(maxChars);
+      expect(JSON.stringify(notice).length).toBe(serialized);
+      expect(notice.totalChars).toBe(50_000);
+      expect(notice.preview).toBe(text.slice(0, previewChars));
+      expect(sizeWith(notice, text.slice(0, previewChars + 1))).toBe(withOneMore);
+      expect(withOneMore).toBeGreaterThan(maxChars);
+    },
+  );
+
+  it.each(["\u{10000}", "\u{1F600}", "\u{10FFFF}"])("[R2] ends a preview of %s on a whole surrogate pair", (pair) => {
+    const text = pair.repeat(5_000);
+    const odd = reguard(text, 1_000);
+    expect(JSON.stringify(odd).length).toBe(999);
+    expect(odd.preview).toBe(pair.repeat(434));
+    expect(sizeWith(odd, text.slice(0, 869))).toBe(1_005);
+    expect(sizeWith(odd, text.slice(0, 870))).toBe(1_001);
+
+    const even = reguard(text, 1_001);
+    expect(JSON.stringify(even).length).toBe(1_001);
+    expect(even.preview).toBe(pair.repeat(435));
+    expect(sizeWith(even, text.slice(0, 872))).toBe(1_003);
+
+    const shifted = reguard(`a${text}`, 1_001);
+    expect(JSON.stringify(shifted).length).toBe(1_000);
+    expect(shifted.preview).toBe(`a${pair.repeat(434)}`);
+    expect(sizeWith(shifted, `a${text}`.slice(0, 870))).toBe(1_006);
+  });
+
+  it.each([0, 1, 130])("[R2] answers with an empty preview when the notice alone exceeds a cap of %i", (maxChars) => {
+    const notice = reguard("abc", maxChars);
+    expect(notice).toEqual({ truncated: true, preview: "", totalChars: 50_000, hint: ownHint });
+    expect(JSON.stringify(notice).length).toBe(131);
+  });
+
+  it("[R2] previews nothing at a cap the empty notice fills exactly, and one character one above it", () => {
+    const exact = reguard("abc", 131);
+    expect(exact.preview).toBe("");
+    expect(JSON.stringify(exact).length).toBe(131);
+    const above = reguard("abc", 132);
+    expect(above.preview).toBe("a");
+    expect(JSON.stringify(above).length).toBe(132);
+  });
+
+  it("[R2] fills the default 24,000-character cap with a prefix of a large result", () => {
+    const rows = Array.from({ length: 400 }, (_, id) => ({
+      id,
+      name: `Customer ${id} "VIP"`,
+      note: "line one\nline two \u{1F600}",
+      path: `C:\\data\\${id}`,
+    }));
+    const text = JSON.stringify(rows);
+    const notice = guardExecuteResultValue(rows) as Notice;
+    expect(notice.totalChars).toBe(37_671);
+    expect(notice.preview).toBe(text.slice(0, 19_152));
+    expect(JSON.stringify(notice).length).toBe(24_000);
+    expect(sizeWith(notice, text.slice(0, 19_153))).toBe(24_001);
+  });
+
+  it("[R2] returns a result of exactly the cap, or one under it, whole, and fills the cap with one a character over", () => {
+    const atCap = "x".repeat(23_998);
+    const underCap = "x".repeat(23_997);
+    expect(guardExecuteResultValue(atCap)).toBe(atCap);
+    expect(guardExecuteResultValue(underCap)).toBe(underCap);
+    const over = guardExecuteResultValue("x".repeat(23_999)) as Notice;
+    expect(over).toMatchObject({ truncated: true, totalChars: 24_001 });
+    expect(JSON.stringify(over).length).toBe(24_000);
+  });
+
+  it("[R2] fits generated previews to the cap with the longest whole-character prefix", () => {
+    const units = [
+      "a",
+      "é",
+      '"',
+      "\\",
+      "\n",
+      "\u0001",
+      "\u2028",
+      "\ud800",
+      "\udfff",
+      "\u{1F600}",
+      "\u{10000}",
+      "\u{10FFFF}",
+    ];
+    let state = 1636;
+    const next = (bound: number) => {
+      state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return state % bound;
+    };
+    for (let round = 0; round < 300; round += 1) {
+      let text = "";
+      for (let segment = 1 + next(5); segment > 0; segment -= 1) {
+        text += units[next(units.length)]!.repeat(1 + next(800));
+      }
+      const maxChars = 100 + next(2_500);
+      const notice = reguard(text, maxChars);
+      const serialized = JSON.stringify(notice).length;
+      const length = notice.preview.length;
+      expect(text.startsWith(notice.preview)).toBe(true);
+      if (serialized > maxChars) {
+        expect(notice.preview).toBe("");
+        expect(serialized).toBe(131);
+        continue;
+      }
+      const splitsPair = /[\ud800-\udbff]$/.test(notice.preview) && /^[\udc00-\udfff]/.test(text.slice(length));
+      expect(splitsPair).toBe(false);
+      if (length < text.length) {
+        const nextEnd = /^[\ud800-\udbff][\udc00-\udfff]/.test(text.slice(length)) ? length + 2 : length + 1;
+        expect(sizeWith(notice, text.slice(0, nextEnd))).toBeGreaterThan(maxChars);
+      }
+    }
+  });
+
   it("keeps the Dynamic Worker arm from skipping silently", () => {
     expect(inWorkerd ? workerExecutor !== undefined : true).toBe(true);
   });

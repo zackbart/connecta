@@ -83,7 +83,7 @@ import { sharedGuides } from "../src/skills.js";
 import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { GOOGLE_PRODUCTS, googleAccount, type GoogleAccountOptions } from "../src/google-account.js";
-import { scriptedExecutor } from "./fixtures/misc.js";
+import { deferred as pending, scriptedExecutor } from "./fixtures/misc.js";
 import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { accessTokens } from "../src/access-tokens.js";
 
@@ -3149,6 +3149,37 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect(await open.status!(bob())).toEqual({ state: "ok" });
     });
 
+    it(
+      "keeps Google's signing keys five minutes of elapsed time at most, whatever the wall clock reads",
+      NODE,
+      async () => {
+        vi.useFakeTimers({ toFake: ["Date", "performance"] });
+        try {
+          const people = ["alice", "bob", "carol"] as const;
+          const connector = restricted({ accounts: Object.fromEntries(people.map((id) => [id, `${id}@org.example`])) });
+          const registry = makeRegistry([connector]);
+          const signIn = async (id: (typeof people)[number]) => {
+            const person = await asPerson(registry, id);
+            await signsInAs(id, `${id}@org.example`);
+            await connect(connector, person, id);
+            expect((await connector.status!(person())).account).toBe(`${id}@org.example`);
+          };
+          vi.setSystemTime(Date.now() + 86_400_000);
+          await signIn("alice");
+          expect(google.jwksReads).toBe(1);
+          vi.setSystemTime(Date.now() - 600_000);
+          vi.advanceTimersByTime(299_999);
+          await signIn("bob");
+          expect(google.jwksReads).toBe(1);
+          vi.advanceTimersByTime(1);
+          await signIn("carol");
+          expect(google.jwksReads).toBe(2);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it("refuses another account, stores nothing, and names only the expected one", NODE, async () => {
       const connector = restricted({ accounts: { alice: ["alice@org.example", { domain: "alt.example" }] } });
       const registry = makeRegistry([connector]);
@@ -4002,6 +4033,83 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
           [files, "work_drive"],
         ] as const)
           expect((await connector.status!(as(alice!, id)())).state).toBe("auth_required");
+      },
+    );
+
+    it("names the account's callback in every product's consent and code exchange", NODE, async () => {
+      const connectors = workAccount({ products: ["gmail", "drive"] });
+      const registry = makeRegistry(connectors);
+      const principalKey = await identityStorageKey({ namespace: "synthetic", id: "alice" });
+      const as = (id: string) => () => registry.scoped({ connectorIds: "all", principalKey }).contextFor(id, BASE);
+      for (const [connector, id] of [
+        [connectors[1]!, "work_gmail"],
+        [connectors[2]!, "work_drive"],
+      ] as const) {
+        const url = await connect(connector, as(id), "alice");
+        expect(url.searchParams.get("redirect_uri")).toBe(`${BASE}/oauth/callback/work`);
+        expect(google.tokenRequests.at(-1)!.get("grant_type")).toBe("authorization_code");
+        expect(google.tokenRequests.at(-1)!.get("redirect_uri")).toBe(`${BASE}/oauth/callback/work`);
+        await connector.disconnectAuth!(as(id)());
+      }
+      expect(google.tokenRequests).toHaveLength(2);
+    });
+
+    it(
+      "renews once for every product that finds the token expired at the same moment, the later joining the first rather than its lease",
+      NODE,
+      async () => {
+        const connectors = workAccount({ products: ["gmail", "drive"] });
+        const [owner, mail, files] = connectors as [Connector, Connector, Connector];
+        const leases: string[] = [];
+        const base = memoryStorage();
+        const storage = new Proxy(base, {
+          get(target, name, receiver) {
+            const value = Reflect.get(target, name, receiver) as unknown;
+            if (typeof value !== "function") return value;
+            return (...args: unknown[]) => {
+              if (typeof args[0] === "string" && args[0].includes(":oauth:refresh:")) leases.push(String(name));
+              return (value as (...a: unknown[]) => unknown).apply(target, args);
+            };
+          },
+        });
+        const registry = makeRegistry(connectors, { storage });
+        const principalKey = await identityStorageKey({ namespace: "synthetic", id: "alice" });
+        const as = (id: string) => () => registry.scoped({ connectorIds: "all", principalKey }).contextFor(id, BASE);
+        await connect(owner, as("work"), "alice");
+        google.access.clear();
+        const answered = pending<void>();
+        const refreshing = pending<void>();
+        const held = pending<void>();
+        const answer = globalThis.fetch;
+        globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
+          if (String(input) === TOKEN_URL) {
+            refreshing.resolve();
+            await held.promise;
+            return answer(input as string, init);
+          }
+          const response = await answer(input as string, init);
+          if (google.api.length === 2) answered.resolve();
+          return response;
+        }) as unknown as typeof fetch;
+        const calls = Promise.all([
+          labels(mail, as("work_gmail")()),
+          files.callTool("get_file", { fileId: "f1" }, as("work_drive")()),
+        ]);
+        await answered.promise;
+        await refreshing.promise;
+        held.resolve();
+        await calls;
+        expect(google.tokenRequests.map((form) => form.get("grant_type"))).toEqual([
+          "authorization_code",
+          "refresh_token",
+        ]);
+        expect(google.api.map((call) => call.authorization)).toEqual([
+          "Bearer ya29.alice-1",
+          "Bearer ya29.alice-1",
+          "Bearer ya29.alice-2",
+          "Bearer ya29.alice-2",
+        ]);
+        expect(leases.filter((operation) => operation === "get")).toHaveLength(1);
       },
     );
 

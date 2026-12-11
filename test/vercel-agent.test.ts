@@ -253,6 +253,25 @@ describe("Vercel workload verification", () => {
     }
   });
 
+  it("INV-7: keeps cached keys five minutes of elapsed time at most, with the wall clock set back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    try {
+      const fetcher = mockKeys();
+      const provider = auth();
+      expect((await provider.authorize(request(await token()), BASE)).ok).toBe(true);
+      vi.setSystemTime(Date.now() - 600_000);
+      const value = await token();
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect((await provider.authorize(request(value), BASE)).ok).toBe(true);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await provider.authorize(request(value), BASE)).ok).toBe(true);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("INV-4 INV-7: a replaced key fetch cannot restore a removed signing key", async () => {
     const retired = await token();
     const rotated = await token({}, { kid: "second" }, second.privateKey);

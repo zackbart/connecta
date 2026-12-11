@@ -10,6 +10,7 @@ const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", keys.privateKe
 export const PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----`;
 export const PUBLIC_KEY = keys.publicKey;
 export const SENTINEL = "GITHUB_SECRET_ERROR_SENTINEL";
+export const INSTALLATION_TOKEN_PREFIX = "ghs_fixture_";
 export const SCOPES: GitHubOptions["scopes"] = [
   { org: "acme", access: "read-write" },
   { repo: "acme/locked", access: "read" },
@@ -60,7 +61,7 @@ export function apiFixture() {
     if (exchange.url.pathname === "/app/installations") return Response.json(installations);
     const mint = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(exchange.url.pathname);
     if (mint) {
-      const value = `ghs_fixture_${mint[1]}_${tokens.length + resolverTokens.length}`;
+      const value = `${INSTALLATION_TOKEN_PREFIX}${mint[1]}_${tokens.length + resolverTokens.length}`;
       const list = !body.repository_ids && Object.keys(body.permissions).join() === "metadata" ? resolverTokens : tokens;
       list.push({ installation: mint[1]!, value, body });
       return Response.json({ token: value, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
