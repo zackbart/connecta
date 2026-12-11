@@ -64,6 +64,7 @@ export interface ClerkClientOptions {
 export function createClerkClient(
   options: ClerkClientOptions & {
     fetch: typeof fetch;
+    signingKey: (kid: unknown) => Promise<JsonWebKey | undefined>;
     telemetry: { disabled: true };
   },
 ): ClerkSdkClient {
