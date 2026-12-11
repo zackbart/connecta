@@ -1786,6 +1786,37 @@ describe("api() oauth 401 challenge body", () => {
     },
   );
 
+  it("refuses a challenge declaring 1,048,577 bytes before reading any of it", async () => {
+    let pulls = 0;
+    const { outcome, events } = await challengeCall(
+      (log) =>
+        new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                pulls += 1;
+                controller.enqueue(new Uint8Array(16));
+              },
+              cancel() {
+                log.push("challenge cancelled");
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { status: 401, headers: { "content-length": "1048577" } },
+        ),
+    );
+    expect(outcome).toEqual({
+      error: expect.objectContaining({
+        code: "connector_call_failed",
+        retryable: false,
+        message: "The OAuth challenge exceeded its response ceiling.",
+      }),
+    });
+    expect(pulls).toBe(0);
+    expect(events).toEqual(["api", "challenge cancelled"]);
+  });
+
   it("renews a HEAD's 401 without reading its challenge, whatever length it declares", async () => {
     const { outcome, events } = await challengeCall(challenge("declared", 10_000_000), "HEAD");
     expect(outcome).toEqual({ status: 200 });
