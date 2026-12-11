@@ -409,6 +409,25 @@ export function sqlGetManyContract(open: () => Promise<Pick<SqlFixture, "storage
     await expect(many(["a", "bad\0key"])).rejects.toThrow(TypeError);
   });
 
+  it.each([0, 1, 63, 64, 65, 128, 200])(
+    "answers getMany for %i keys with repeats and absent keys in the caller's order",
+    async (count) => {
+      const storage = (await open()).storage();
+      for (let n = 0; n < 90; n += 3) await storage.set(`key-${n}`, `value-${n}`);
+      await storage.set("key-6", "expired", { expiresAtMs: 1 });
+      const keys = Array.from({ length: count }, (_, i) => `key-${(i * 7 + count) % 90}`);
+      const values = await runEdge(getNativeStorage(storage)!.getMany!(keys));
+      expect(values).toHaveLength(count);
+      expect(values).toEqual(
+        keys.map((key) => {
+          const n = Number(key.slice(4));
+          return n % 3 === 0 && n !== 6 ? `value-${n}` : null;
+        }),
+      );
+      expect(values).toEqual(await Promise.all(keys.map((key) => storage.get(key))));
+    },
+  );
+
   it("answers getMany through a replaced get, one key at a time", async () => {
     const storage = (await open()).storage();
     await storage.set("a", "1");
@@ -423,8 +442,157 @@ export function sqlGetManyContract(open: () => Promise<Pick<SqlFixture, "storage
   });
 }
 
+export function sqlListContract(open: () => Promise<SqlFixture>): void {
+  it("lists exactly the live keys under a prefix, sorted by UTF-16 code unit", async () => {
+    const storage = (await open()).storage();
+    const keys = [
+      "conn:crm",
+      "conn:crm:",
+      "conn:crm:a",
+      "conn:crm:z",
+      "conn:crm;",
+      "conn:crn:",
+      "p~",
+      "p\x7f",
+      "p\x7f~",
+      "p\x7f\x7f",
+      "p\x7f\u00e9",
+      "p\x80",
+      "n:\u00e8",
+      "n:\u00e9",
+      "n:\u00e9\u20ac",
+      "n:\u00e9\u20ad",
+      "n:\u00e9\u20ac\u{1f600}",
+      "n:\u00e9\u20ac\u{1f600}a",
+      "n:\u00e9\u20ac\u{1f600}\u{1f601}",
+      "n:\u00e9\u20ac\u{1f600}\uff61",
+      "n:\u00e9\u20ac\u{1f601}",
+      "n:\u00ea",
+      "a%_\\",
+      "a%_\\x",
+      "a%_]",
+      "a%x\\x",
+      "aX_\\x",
+      "m\u{10fffe}",
+      "m\u{10ffff}",
+      "m\u{10ffff}a",
+      "n",
+      "h\ud7fe",
+      "h\ud7ff",
+      "h\ud7ffa",
+      "h\ue000",
+    ];
+    for (const key of keys) await storage.set(key, "v");
+    await storage.set("conn:crm:expired", "v", { expiresAtMs: 1 });
+    await storage.set("n:\u00e9\u20ac\u{1f600}expired", "v", {
+      expiresAtMs: 1,
+    });
+
+    expect(await storage.list("")).toEqual([...keys].sort());
+    expect(await storage.list("conn:crm:")).toEqual(["conn:crm:", "conn:crm:a", "conn:crm:z"]);
+    expect(await storage.list("p\x7f")).toEqual(["p\x7f", "p\x7f\x7f", "p\x7f~", "p\x7f\u00e9"].sort());
+    expect(await storage.list("n:\u00e9")).toEqual([
+      "n:\u00e9",
+      "n:\u00e9\u20ac",
+      "n:\u00e9\u20ac\u{1f600}",
+      "n:\u00e9\u20ac\u{1f600}a",
+      "n:\u00e9\u20ac\u{1f600}\u{1f601}",
+      "n:\u00e9\u20ac\u{1f600}\uff61",
+      "n:\u00e9\u20ac\u{1f601}",
+      "n:\u00e9\u20ad",
+    ]);
+    expect(await storage.list("n:\u00e9\u20ac")).toEqual([
+      "n:\u00e9\u20ac",
+      "n:\u00e9\u20ac\u{1f600}",
+      "n:\u00e9\u20ac\u{1f600}a",
+      "n:\u00e9\u20ac\u{1f600}\u{1f601}",
+      "n:\u00e9\u20ac\u{1f600}\uff61",
+      "n:\u00e9\u20ac\u{1f601}",
+    ]);
+    expect(await storage.list("n:\u00e9\u20ac\u{1f600}")).toEqual([
+      "n:\u00e9\u20ac\u{1f600}",
+      "n:\u00e9\u20ac\u{1f600}a",
+      "n:\u00e9\u20ac\u{1f600}\u{1f601}",
+      "n:\u00e9\u20ac\u{1f600}\uff61",
+    ]);
+    expect(await storage.list("a%_\\")).toEqual(["a%_\\", "a%_\\x"]);
+    expect(await storage.list("m\u{10ffff}")).toEqual(["m\u{10ffff}", "m\u{10ffff}a"]);
+    expect(await storage.list("h\ud7ff")).toEqual(["h\ud7ff", "h\ud7ffa"]);
+  });
+
+  it("lists a prefix by searching the primary key between the prefix and the first key after it", async () => {
+    const db = await open();
+    const factory = vi.spyOn(sqlStores, "sqlStorage");
+    let storage: KVStorage;
+    let driver: sqlStores.SqlDriver;
+    try {
+      storage = db.storage();
+      driver = factory.mock.calls[0]![0];
+    } finally {
+      factory.mockRestore();
+    }
+    for (let index = 0; index < 40; index++) {
+      await storage.set(`conn:crm:${index}`, "v", index % 2 ? undefined : { expiresAtMs: 4_000_000_000_000 });
+      await storage.set(`results:result:${index}`, "v", { expiresAtMs: index % 3 ? 4_000_000_000_000 : 1 });
+    }
+    const all = vi.spyOn(nativeSqlDriver(driver), "all");
+    expect(await storage.list("conn:crm:2")).toEqual([
+      "conn:crm:2",
+      ...Array.from({ length: 10 }, (_, i) => `conn:crm:2${i}`),
+    ]);
+    expect(all).toHaveBeenCalledTimes(1);
+    const { sql, params } = all.mock.calls[0]![0];
+    all.mockRestore();
+    const plan = async () =>
+      (await db.rows<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params)).map((row) => row.detail);
+    const bounded = ["SEARCH connecta_kv USING INDEX sqlite_autoindex_connecta_kv_1 (key>? AND key<?)"];
+    expect(await plan()).toEqual(bounded);
+    await db.exec("ANALYZE");
+    expect(await plan()).toEqual(bounded);
+  });
+
+  it("lists the keys whose stored bytes start with a prefix that ends in a lone surrogate", async () => {
+    const db = await open();
+    const storage = db.storage();
+    await storage.set("s\ud800x", "v");
+    await storage.set("s\ufffdy", "v");
+    await storage.set("s\ufffe", "v");
+    const stored = await db.rows<{ key: string }>(
+      "SELECT key FROM connecta_kv WHERE substr(CAST(key AS BLOB), 1, length(CAST(? AS BLOB))) = CAST(? AS BLOB)",
+      "s\ud800",
+      "s\ud800",
+    );
+    expect(stored.length).toBeGreaterThanOrEqual(1);
+    expect(await storage.list("s\ud800")).toEqual(stored.map((row) => row.key).sort());
+  });
+
+  it("reads activity pages of 1 to 100 rows, and 50 for a limit that is not a finite number", async () => {
+    const activity = (await open()).activity();
+    for (let index = 0; index < 120; index++) await activity.record(event(index));
+    const newest = (count: number) => Array.from({ length: count }, (_, i) => id(119 - i));
+    for (const [limit, rows] of [
+      [0, 1],
+      [1, 1],
+      [1.9, 1],
+      [-3, 1],
+      [2, 2],
+      [100, 100],
+      [101, 100],
+      [Number.NaN, 50],
+      [Number.POSITIVE_INFINITY, 50],
+      [Number.NEGATIVE_INFINITY, 50],
+      [undefined, 50],
+    ] as const) {
+      const page = await activity.list!({ limit: limit as number });
+      expect(page.events.map((entry) => entry.id)).toEqual(newest(rows));
+      expect(page.nextCursor).toEqual(expect.any(String));
+    }
+  });
+}
+
 export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
   sqlOperationActivityContract(open);
+  sqlListContract(open);
   sqlGetManyContract(open);
   sqlCasExpiryContract(open);
   sqlBatchRollbackContract(open);
