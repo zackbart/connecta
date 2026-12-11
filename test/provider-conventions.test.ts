@@ -380,6 +380,12 @@ function unevaluable(address: string, schema: JsonSchema): boolean {
   return failure?.message.includes(UNEVALUABLE) ?? false;
 }
 
+function proxiesAmong(kinds: Readonly<Record<string, string>>): string[] {
+  return Object.entries(kinds)
+    .filter(([, kind]) => kind !== "api")
+    .map(([name]) => name);
+}
+
 interface Exemption {
   readonly auditedAs: Conventions;
   readonly exemptFrom: Readonly<Partial<Record<CheckedId, string>>>;
@@ -643,8 +649,8 @@ describe("the convention table", () => {
   });
 
   it("audits hand-written api() providers only, so P1–P13 wait for a hosted-MCP proxy to ship", () => {
-    const proxies = Object.entries(providerKinds).filter(([, kind]) => kind !== "api");
-    expect(proxies, (Object.keys(PROXY) as ProxyId[]).map(breaks).join("\n")).toEqual([]);
+    expect(proxiesAmong({ crm: "api", tickets: "hosted" })).toEqual(["tickets"]);
+    expect(proxiesAmong(providerKinds), (Object.keys(PROXY) as ProxyId[]).map(breaks).join("\n")).toEqual([]);
   });
 
   it("audits every provider except the recorded exemptions, each still needed", async () => {

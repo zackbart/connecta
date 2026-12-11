@@ -528,9 +528,8 @@ function standard(): ProviderFacts {
 
 describe("the provider standard's rules", () => {
   it("finds every provider convention decided in another suite still decided there", () => {
-    expect(conventionEvidenceGaps((suite) => (existsSync(suite) ? readFileSync(suite, "utf8") : undefined))).toEqual(
-      [],
-    );
+    const gaps = conventionEvidenceGaps((suite) => (existsSync(suite) ? readFileSync(suite, "utf8") : undefined));
+    expect(gaps, gaps.join("\n")).toEqual([]);
     const cited = Object.values(CONVENTION_EVIDENCE).flat().length;
     expect(cited).toBeGreaterThan(0);
     expect(conventionEvidenceGaps(() => "")).toHaveLength(cited);
