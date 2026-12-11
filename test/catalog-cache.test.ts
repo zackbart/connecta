@@ -2158,6 +2158,23 @@ describe("stale catalog listing", NODE, () => {
     });
   });
 
+  it("INV-8: a scoped search after a call relisted the catalog lists the new catalog, not the stale one", async () => {
+    const f = await fixture({ ttl: 1_000 });
+    const time = clock();
+    const root = f.registry();
+    await f.read(root);
+    f.mode("stalled");
+    time.now += 2_000;
+    await f.discover(f.viewFor(root), async (service) => {
+      expect((await search(service)).entries.map((entry) => entry.tool.name)).toEqual(["read"]);
+      f.mode("renamed");
+      expect(await service.resolveTool(`${f.id}.read_renamed`)).toMatchObject({ ok: true });
+      const relisted = await service.search({ query: "read", connector: f.id });
+      expect(relisted.entries.map((entry) => entry.tool.name)).toEqual(["read_renamed"]);
+      expect(relisted.catalogErrors).toEqual([]);
+    });
+  });
+
   it("INV-8: a scoped search beside its connector's stale listing reports unmatched terms, not a catalog failure", async () => {
     const f = await fixture({ ttl: 1_000 });
     const time = clock();

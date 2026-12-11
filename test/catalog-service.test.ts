@@ -24,6 +24,71 @@ import { oauthGrantKeys, scopes } from "../src/storage/keys.js";
 const BASE = "https://connecta.test";
 
 describe("request-scoped catalog cache", () => {
+  const counted = (respond: (listing: number) => Promise<ToolDef[]>) => {
+    let listings = 0;
+    const connector = connectorWith({ id: "crm", tools: () => respond(++listings) });
+    return { connector, listings: () => listings };
+  };
+  const notes: ToolDef[] = [{ name: "read_note", annotations: { readOnlyHint: true } }];
+
+  it("reads a catalog again after a failure, and an asker that retries on hearing of it starts that read", async () => {
+    const crm = counted(async (listing) => {
+      if (listing === 1) throw new ConnectorCallError("connector_call_failed", "Busy.", { retryable: true });
+      return notes;
+    });
+    const service = new CatalogService(makeRegistry([crm.connector]), BASE, { requestScope: {} });
+    try {
+      const retried = await runEdge(
+        Effect.catch(service.loadConnectorEffect("crm"), () => service.loadConnectorEffect("crm")),
+      );
+      expect(retried.map((tool) => tool.name)).toEqual(["read_note"]);
+      expect(crm.listings()).toBe(2);
+      expect((await service.loadConnector("crm")).map((tool) => tool.name)).toEqual(["read_note"]);
+      expect(crm.listings()).toBe(2);
+    } finally {
+      openRequest(service.requestScope).close();
+    }
+  });
+
+  it("keeps a read's success for the request though the asker that started it stopped waiting", async () => {
+    const crm = counted(() => new Promise((resolve) => setTimeout(() => resolve(notes), 50)));
+    const service = new CatalogService(makeRegistry([crm.connector]), BASE, { requestScope: {} });
+    try {
+      const impatient = service.loadConnector("crm", { signal: AbortSignal.timeout(10) });
+      const patient = service.loadConnector("crm");
+      await expect(impatient).rejects.toThrow();
+      expect((await patient).map((tool) => tool.name)).toEqual(["read_note"]);
+      expect((await service.loadConnector("crm")).map((tool) => tool.name)).toEqual(["read_note"]);
+      expect(crm.listings()).toBe(1);
+    } finally {
+      openRequest(service.requestScope).close();
+    }
+  });
+
+  it("hands each asker its own copy of a cached definition", async () => {
+    const schema = () => ({ type: "object", properties: { id: { type: "string" } } });
+    const connector = connectorWith({
+      id: "crm",
+      tools: [{ name: "list_notes", annotations: { readOnlyHint: true }, inputSchema: schema() }],
+    });
+    const service = new CatalogService(makeRegistry([connector]), BASE, { requestScope: {} });
+    try {
+      const loaded = await service.loadConnector("crm");
+      (loaded[0]!.inputSchema as { properties: Record<string, unknown> }).properties.id = { type: "boolean" };
+      const first = await service.search({ query: "", includeSchemas: "json" });
+      expect(first.entries[0]!.tool.inputSchema).toEqual(schema());
+      (first.entries[0]!.tool.inputSchema as { properties: Record<string, unknown> }).properties.id = {
+        type: "number",
+      };
+      expect((await service.search({ query: "", includeSchemas: "json" })).entries[0]!.tool.inputSchema).toEqual(
+        schema(),
+      );
+      expect((await service.loadConnector("crm"))[0]!.inputSchema).toEqual(schema());
+    } finally {
+      openRequest(service.requestScope).close();
+    }
+  });
+
   it("performs zero additional storage get/list calls on unchanged repeat searches", async () => {
     const storage = memoryStorage();
     const vault = new CredentialVault(storage, TEST_VAULT_KEY);
