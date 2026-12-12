@@ -41,7 +41,7 @@ import { openRequest } from "../src/runtime/call.js";
 import { runEdge } from "../src/runtime/run.js";
 import { sqlStorage, type SqlStatement, type SqlDriver } from "../src/storage/sql.js";
 import { sentSecretsForRequest } from "../src/sent-secrets.js";
-import { oauthGrantKeys, responseCacheKeys, scopes } from "../src/storage/keys.js";
+import { connectorHealthKeys, oauthGrantKeys, responseCacheKeys, scopes } from "../src/storage/keys.js";
 import { startTimingTrace } from "../src/timing-trace.js";
 import { UNSCOPED_DISCOVERY_BUDGET_MS, withDeadline } from "../src/timeout.js";
 import { LOCAL_CLOSE_BUDGET_MS } from "../src/connectors/remote-mcp/transport.js";
@@ -3721,7 +3721,7 @@ describe("stale catalog listing", NODE, () => {
     const f = await fixture({ ttl: 1_000 });
     const slot = (): HealthSlot => ({
       storage: f.store,
-      key: `conn:${f.id}:discovery-claim-probe`,
+      key: connectorHealthKeys.discovery(f.id, "probe"),
       logger: silentLogger,
       generation: null,
       raw: null,
@@ -3737,7 +3737,7 @@ describe("stale catalog listing", NODE, () => {
     { tags: ["workers"] },
     async () => {
       const f = await fixture({ ttl: 1_000 });
-      const key = `conn:${f.id}:discovery-claim-generation`;
+      const key = connectorHealthKeys.discovery(f.id, "generation");
       const old = JSON.stringify({ v: 1, code: "timeout", observedAt: 1, retryAt: 2, generation: "before" });
       await f.store.set(key, old);
       const slot: HealthSlot = { storage: f.store, key, logger: silentLogger, generation: "after", raw: old };
