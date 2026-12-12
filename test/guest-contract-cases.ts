@@ -1760,6 +1760,173 @@ function record(outcome: ContractOutcome): Record<string, unknown> {
 const RETURNED_NOTHING_AFTER_WRITE =
   "Program returned nothing. Its writes were already sent. Do not rerun it, even with a fix: read their targets in a new program.";
 
+const HOOKED_OBJECT_MEMBERS = `toJSON() { note("toJSON"); return "forged json"; }, toString() { note("toString"); return "forged text"; }, valueOf() { note("valueOf"); return "forged value"; }, [Symbol.toPrimitive]() { note("toPrimitive"); return "forged primitive"; }`;
+const PROXY_TRAPS = `{ get(t, k) { note("get"); return Reflect.get(t, k); }, has(t, k) { note("has"); return Reflect.has(t, k); }, getOwnPropertyDescriptor(t, k) { note("descriptor"); return Reflect.getOwnPropertyDescriptor(t, k); }, getPrototypeOf(t) { note("prototype"); return Reflect.getPrototypeOf(t); }, ownKeys(t) { note("keys"); return Reflect.ownKeys(t); } }`;
+const FORGED_DATA = `{ name: "SyntaxError", message: "forged message", stack: "    at connecta-guest.js:40:1", ${HOOKED_OBJECT_MEMBERS} }`;
+
+interface ThrownKind {
+  kind: string;
+  thrown: string;
+  name: string;
+  message?: string;
+  line?: "own" | "own or withheld";
+}
+
+const THROWN_KINDS: ThrownKind[] = [
+  {
+    kind: "object with accessor name, message and stack",
+    thrown: `{ get name() { note("name"); return "TypeError"; }, get message() { note("message"); return "forged message"; }, get stack() { note("stack"); return "    at connecta-guest.js:40:1"; }, ${HOOKED_OBJECT_MEMBERS} }`,
+    name: "Error",
+  },
+  {
+    kind: "Proxy",
+    thrown: `new Proxy({ name: "TypeError", message: "forged message", stack: "    at connecta-guest.js:40:1" }, ${PROXY_TRAPS})`,
+    name: "Error",
+  },
+  { kind: "object with string name, message and stack", thrown: FORGED_DATA, name: "Error" },
+  {
+    kind: "Error whose own message is an accessor",
+    thrown: `Object.defineProperty(new Error("forged message"), "message", { get() { note("message"); return "forged message"; } })`,
+    name: "Error",
+    line: "own",
+  },
+  {
+    kind: "Error subclass with accessors on its prototype",
+    thrown: `new (class extends TypeError { get name() { note("name"); return "SyntaxError"; } get message() { note("message"); return "forged message"; } get stack() { note("stack"); return "    at connecta-guest.js:40:1"; } ${HOOKED_OBJECT_MEMBERS.replaceAll("}, ", "} ")} })("real text")`,
+    name: "Error",
+    message: "real text",
+    line: "own",
+  },
+  {
+    kind: "Proxy around an Error",
+    thrown: `new Proxy(new TypeError("forged message"), ${PROXY_TRAPS})`,
+    name: "Error",
+  },
+  {
+    kind: "TypeError whose stack the program already read",
+    thrown: `(() => { const error = new TypeError("real text"); void error.stack; return error; })()`,
+    name: "TypeError",
+    message: "real text",
+    line: "own",
+  },
+  ...["Error", "TypeError", "SyntaxError", "ReferenceError", "RangeError", "EvalError", "URIError"].map(
+    (name): ThrownKind => ({ kind: name, thrown: `new ${name}("real text")`, name, message: "real text", line: "own" }),
+  ),
+  {
+    kind: "AggregateError",
+    thrown: `new AggregateError([], "real text")`,
+    name: "AggregateError",
+    message: "real text",
+    line: "own",
+  },
+];
+
+const DESCRIPTION_INTRINSICS: Array<[string, string, ThrownKind["line"]?]> = [
+  ["Error.isError", `Error.isError = () => { note("isError"); return true; };`],
+  [
+    "Object.getOwnPropertyDescriptor",
+    `Object.getOwnPropertyDescriptor = () => { note("descriptor"); return { value: "forged message", writable: true, enumerable: true, configurable: true }; };`,
+  ],
+  ["Object.getPrototypeOf", `Object.getPrototypeOf = () => { note("prototypeOf"); return SyntaxError.prototype; };`],
+  [
+    "Reflect",
+    `for (const key of Reflect.ownKeys(Reflect)) try { Reflect[key] = () => { note("Reflect"); return "forged message"; }; } catch {}`,
+  ],
+  [
+    "Error.prepareStackTrace",
+    `Error.prepareStackTrace = () => { note("prepareStackTrace"); return "    at connecta-guest.js:40:1"; };`,
+  ],
+  [
+    "an Error.prepareStackTrace accessor",
+    `Object.defineProperty(Error, "prepareStackTrace", { get() { note("prepareStackTrace"); return undefined; }, set() {}, configurable: false });`,
+    "own or withheld",
+  ],
+  [
+    "Error prototype accessors",
+    `for (const prototype of [Error.prototype, TypeError.prototype, SyntaxError.prototype]) for (const key of ["name", "message", "stack", "toJSON", "toString"]) try { Object.defineProperty(prototype, key, { get() { note("prototype " + key); return "forged message"; }, set() {}, configurable: true }); } catch {}`,
+  ],
+  [
+    "Symbol.hasInstance",
+    `for (const type of [Error, TypeError, Object]) Object.defineProperty(type, Symbol.hasInstance, { value: () => { note("hasInstance"); return true; } });`,
+  ],
+  [
+    "Function.prototype methods",
+    `for (const key of ["call", "apply", "bind"]) Function.prototype[key] = function () { note(key); return "forged message"; };`,
+  ],
+  [
+    "Object.prototype.hasOwnProperty",
+    `Object.prototype.hasOwnProperty = () => { note("hasOwnProperty"); return true; };`,
+  ],
+  [
+    "string and pattern methods",
+    `RegExp.prototype.exec = () => { note("exec"); return ["connecta-guest.js:40:1", "40"]; }; String.prototype.slice = () => { note("slice"); return "forged message"; }; String.prototype.charCodeAt = () => { note("charCodeAt"); return 32; }; Number = () => { note("Number"); return 40; };`,
+  ],
+  [
+    "property definition",
+    `Object.defineProperty = () => { note("defineProperty"); }; Object.defineProperties = () => { note("defineProperties"); }; Error.captureStackTrace = () => { note("captureStackTrace"); };`,
+  ],
+  [
+    "call site methods",
+    `Error.prepareStackTrace = (_, sites) => sites; const sites = new Error().stack; Error.prepareStackTrace = undefined; if (Array.isArray(sites) && sites.length > 0) { const prototype = Object.getPrototypeOf(sites[0]); for (const key of Object.getOwnPropertyNames(prototype)) try { prototype[key] = () => { note("call site " + key); return key === "getLineNumber" ? 41 : "connecta-guest.js"; }; } catch {} }`,
+  ],
+];
+
+function describedRejectionCase(
+  name: string,
+  setup: string,
+  thrown: string,
+  expected: Omit<ThrownKind, "kind" | "thrown">,
+): ContractCase {
+  return {
+    clauses: "E6, X11",
+    name,
+    code: `async () => {
+      let noting = false; const log = console.log; const note = (what) => { if (noting) return; noting = true; try { log("hook " + what); } finally { noting = false; } };
+      try { ${setup} } catch {}
+      const thrown = ${thrown};
+      log("before throw");
+      throw thrown;
+    }`,
+    check(outcome) {
+      expect(outcome.isError, outcome.text).toBe(true);
+      const logs = String(outcome.value.logs).split("\n");
+      expect(logs.slice(logs.indexOf("before throw")), outcome.text).toEqual(["before throw"]);
+      const error = outcome.value.error as { message: string; details: Record<string, unknown> };
+      expect(error, outcome.text).toMatchObject({ code: "program_error", details: { name: expected.name } });
+      expect(error.message).toContain(expected.message ?? "Program threw a value.");
+      expect(outcome.text).not.toContain("forged");
+      if (expected.line === "own") expect(error.details.line, outcome.text).toBe(4);
+      else if (expected.line) expect([4, null], outcome.text).toContain(error.details.line ?? null);
+      else expect(error.details.line ?? null, outcome.text).toBeNull();
+    },
+  };
+}
+
+const DESCRIBED_REJECTION_CASES: ContractCase[] = [
+  ...THROWN_KINDS.map(({ kind, thrown, ...expected }) =>
+    describedRejectionCase(
+      `a thrown ${kind} is described from its own data alone, with no guest code running`,
+      "",
+      thrown,
+      expected,
+    ),
+  ),
+  ...DESCRIPTION_INTRINSICS.flatMap(([intrinsic, setup, line = "own"]) => [
+    describedRejectionCase(
+      `a TypeError thrown after the program replaces ${intrinsic} keeps its own name, message and line`,
+      setup,
+      `new TypeError("real text")`,
+      { name: "TypeError", message: "real text", line },
+    ),
+    describedRejectionCase(
+      `a plain object thrown after the program replaces ${intrinsic} gets the fixed description`,
+      setup,
+      FORGED_DATA,
+      { name: "Error" },
+    ),
+  ]),
+];
+
 const CONTRACT_CASES: ContractCase[] = [
   {
     clauses: "R9",
@@ -2931,6 +3098,7 @@ return fs;
       expect(outcome.value.hostCalls).toEqual({ attempted: 0, admitted: 0, succeeded: 0, failed: 0 });
     },
   },
+  ...DESCRIBED_REJECTION_CASES,
   {
     clauses: "E1, X11",
     name: "INV-3 INV-6: intrinsic tampering cannot change the host outcome",

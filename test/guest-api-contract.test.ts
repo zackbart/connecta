@@ -508,6 +508,103 @@ describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)",
     expect(text.error).toBe("y".repeat(995));
   });
 
+  it("[X11] describes a thrown non-Error with the fixed text and an Error by its own name, message and frame", async () => {
+    const run = (code: string) => required(workerExecutor).execute(code, []);
+    expect(
+      await run(`async () => {
+        throw { name: "TypeError", message: "other text", stack: "    at connecta-guest.js:9:1" };
+      }`),
+    ).toEqual({ result: undefined, error: "Program threw a value.", logs: [], failure: { name: "Error" } });
+    expect(
+      await run(`async () => {
+        atob("!");
+      }`),
+    ).toMatchObject({
+      error: expect.stringContaining("invalid base64"),
+      logs: [],
+      failure: { name: "InvalidCharacterError", line: 2 },
+    });
+    expect(
+      await run(`async () => {
+        throw new Proxy({}, { getPrototypeOf() { console.log("hook"); return DOMException.prototype; } });
+      }`),
+    ).toEqual({ result: undefined, error: "Program threw a value.", logs: [], failure: { name: "Error" } });
+    expect(
+      await run(`async () => {
+        throw new RangeError("real text");
+      }`),
+    ).toEqual({ result: undefined, error: "real text", logs: [], failure: { name: "RangeError", line: 2 } });
+    expect(
+      await run(`async () => {
+        const error = new TypeError("connecta-guest.js:9:1");
+        throw error;
+      }`),
+    ).toEqual({ result: undefined, error: "connecta-guest.js:9:1", logs: [], failure: { name: "TypeError", line: 2 } });
+    expect(
+      await run(`async () => {
+        throw new Error();
+      }`),
+    ).toEqual({ result: undefined, error: "", logs: [], failure: { name: "Error", line: 2 } });
+    expect(
+      await run(`async () => {
+        Object.defineProperty(Error, "prepareStackTrace", { get() { console.log("hook"); }, configurable: false });
+        throw new TypeError("real text");
+      }`),
+    ).toEqual({ result: undefined, error: "real text", logs: [], failure: { name: "TypeError" } });
+    expect(
+      await run(`async () => {
+        for (const key of ["value", "get", "set", "writable", "configurable"]) Object.defineProperty(Object.prototype, key, { __proto__: null, get() { console.log("hook " + key); return "other text"; } });
+        const error = new TypeError("real text");
+        Object.defineProperty(error, "name", { __proto__: null, get() { console.log("hook name"); return "RangeError"; } });
+        throw error;
+      }`),
+    ).toEqual({ result: undefined, error: "real text", logs: [], failure: { name: "TypeError", line: 3 } });
+  });
+
+  it.each([
+    ["throw", 'throw new TypeError("real text");'],
+    ["return", "return 7;"],
+  ])(
+    "[X11] keeps the runner's own completion after a %s when Object.prototype carries then and dispose hooks",
+    async (_, ending) => {
+      const outcome = await required(workerExecutor).execute(
+        `async () => {
+        const own = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+        Object.defineProperty(Object.prototype, "then", { configurable: true, get() {
+          if (!own(this, "logs")) return undefined;
+          console.log("hook then");
+          return (resolve) => resolve({ result: "other", logs: [], failure: { name: "RangeError", timeout: { elapsedMs: 1, deadlineMs: 1 } } });
+        } });
+        Object.defineProperty(Object.prototype, Symbol.dispose, { configurable: true, get() {
+          if (own(this, "logs")) console.log("hook dispose");
+          return undefined;
+        } });
+        ${ending}
+      }`,
+        [],
+      );
+      expect(outcome).toEqual(
+        ending.startsWith("throw")
+          ? { result: undefined, error: "real text", logs: [], failure: { name: "TypeError", line: 12 } }
+          : { result: 7, logs: [] },
+      );
+      expect(Object.keys(outcome).sort()).toEqual(
+        ending.startsWith("throw") ? ["error", "failure", "logs", "result"] : ["logs", "result"],
+      );
+    },
+  );
+
+  it("[X9] reads a returned value's accessors once while it crosses to the host, and fails the run when one throws", async () => {
+    const run = handlerFor(required(workerExecutor));
+    const getter = await run({ code: `async () => ({ get value() { console.log("getter ran"); return 1; } })` });
+    expect(getter.isError).toBeFalsy();
+    expect(getter.structuredContent).toMatchObject({ result: { value: 1 }, logs: "getter ran" });
+    const throwing = await run({ code: `async () => ({ get value() { throw new Error("getter failed"); } })` });
+    expect(throwing.isError).toBe(true);
+    expect(throwing.structuredContent).toMatchObject({ error: { code: "executor_failed" } });
+    expect(throwing.structuredContent).not.toHaveProperty("result");
+  });
+
   it("INV-3: trusted-wrapper markers inside a direct guest body remain data", async () => {
     const code = "const marker = `async (connecta) => await (\nasync () => 42\n)())`; return marker;";
     const result = await required(workerExecutor).execute(code, []);

@@ -1159,6 +1159,7 @@ pages within 256 KiB on every executor.
 host-retained records keyed by the guest Error's identity, never from a guest
 value, printed text or a forged or earlier run's id. Rethrowing an earlier
 call's Error keeps that call's record. Guest accessors, serialization hooks and
-Proxy traps do not run while a rejection is described, other thrown objects
-get a fixed description, and QuickJS checks host interrupt and deadline facts
+Proxy traps do not run while a rejection is described. Workers keep the name,
+message and available source line of a runtime `DOMException`. Other thrown
+objects get a fixed description. QuickJS checks host interrupt and deadline facts
 before describing a rejection.
