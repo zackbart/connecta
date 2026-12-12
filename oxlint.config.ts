@@ -102,6 +102,7 @@ export default defineConfig({
   jsPlugins: ["./scripts/oxlint-plugin.mjs"],
   categories: { correctness: "error" },
   rules: {
+    "vitest/no-commented-out-tests": "error",
     "promise/no-callback-in-promise": "off",
     "promise/valid-params": "off",
     "vitest/expect-expect": "off",
