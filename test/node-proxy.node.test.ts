@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, URL } from "node:url";
 import { once } from "node:events";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { Agent, RetryAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createNodeGuardedTransport } from "../src/http/node-transport.js";
@@ -360,6 +360,67 @@ it("frames text bodies with Content-Length and decodes at most five content codi
   }
   const head = await sender.send(new URL(`${base}/?codings=1&coding=compress`), { method: "HEAD" });
   expect([head.status, head.body]).toEqual([401, null]);
+});
+
+it("reads content coding names without regard to case, alone and in a list", async () => {
+  const encoders: Record<string, (input: Buffer) => Buffer> = {
+    gzip: gzipSync,
+    "x-gzip": gzipSync,
+    deflate: deflateSync,
+    br: brotliCompressSync,
+    identity: (input) => input,
+  };
+  const server = createServer((request, response) => {
+    const header = new URL(request.url!, "http://local").searchParams.get("encoding")!;
+    let reply: Buffer = Buffer.from("decoded");
+    for (const name of header.split(",")) {
+      const encode = encoders[name.trim().toLowerCase()];
+      if (encode) reply = encode(reply);
+    }
+    response.writeHead(200, { "content-encoding": header }).end(reply);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const sender = createNodeGuardedTransport();
+  const read = async (encoding: string) => {
+    const response = await sender.send(new URL(`${base}/?encoding=${encodeURIComponent(encoding)}`), {});
+    return response.text();
+  };
+  for (const encoding of [
+    "gzip",
+    "GZIP",
+    "Gzip",
+    "x-gzip",
+    "X-GZIP",
+    "br",
+    "Br",
+    "BR",
+    "deflate",
+    "Deflate",
+    "identity",
+    "Identity",
+    "IDENTITY",
+    "Deflate, GZIP",
+    "Br, identity, X-Gzip",
+    "deflate, Br, gzip, IDENTITY, x-gzip",
+  ]) {
+    await expect(read(encoding), encoding).resolves.toBe("decoded");
+  }
+  for (const encoding of [
+    "compress",
+    "COMPRESS",
+    "Compress",
+    "GZIP, Compress",
+    "Compress, gzip",
+    "br, x-compress, Deflate",
+  ]) {
+    await expect(read(encoding), encoding).rejects.toThrow("Unsupported response content encoding.");
+  }
 });
 
 it("INV-7: a cancelled learned send settles only after its own DNS resolver drains", async () => {

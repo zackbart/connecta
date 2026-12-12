@@ -1,10 +1,16 @@
 import { recordToolActivity } from "../src/activity.js";
 import { describe, expect, it, vi } from "vitest";
 import { connectorWith } from "./fixtures/connectors.js";
-import { CallAdmissionError, ConnectorCallAdmissionController } from "../src/call-admission.js";
+import {
+  CallAdmissionError,
+  ConnectorCallAdmissionController,
+  type CallAdmissionPermit,
+} from "../src/call-admission.js";
 import { chargeConnectorCall } from "../src/call-admission-context.js";
 import { buildSandboxProviders } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
+import { startCallAdmission } from "../src/runtime/call-admission.js";
+import { runEdge } from "../src/runtime/run.js";
 import type { Connector, ConnectorCallAdmissionPolicy, ConnectorContext, ToolDef } from "../src/types.js";
 import { createTestConnecta, required, makeRegistry, silentLogger } from "./helpers.js";
 
@@ -209,6 +215,253 @@ describe("connector call admission controller", () => {
           }),
         ).acquire({ toolName: "read", args: {} }),
       ).rejects.toBeInstanceOf(CallAdmissionError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("connector call admission queue", () => {
+  const input = { toolName: "read", args: {} };
+
+  it("reports zero wait for an immediate permit and the queued time for a queued one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(5_000);
+      const admission = new ConnectorCallAdmissionController(
+        "limited",
+        policy({ maxConcurrency: 1, queueTimeoutMs: 60_000 }),
+      );
+      const first = await admission.acquire(input);
+      const queued = admission.acquire(input);
+      vi.setSystemTime(5_250);
+      first.release();
+      const second = await queued;
+      expect([first.waitMs, second.waitMs]).toEqual([0, 250]);
+      expect(admission.snapshot().queueWaitMs).toEqual({ count: 1, total: 250, max: 250 });
+      second.release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("decides a grant, a queue place and a refusal before acquire returns", () => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, maxQueueSize: 1, queueTimeoutMs: 60_000 }),
+    );
+    const outcomes = [admission.acquire(input), admission.acquire(input), admission.acquire(input)];
+    expect(admission.snapshot()).toMatchObject({
+      active: 1,
+      queued: 1,
+      totals: { admitted: 1, queued: 1, rejected: 1 },
+    });
+    admission.close();
+    return Promise.allSettled(outcomes).then(async ([held]) => {
+      if (held?.status === "fulfilled") held.value.release();
+    });
+  });
+
+  it("refuses a caller whose partitionKey callback aborted it, spending no slot or budget", async () => {
+    const caller = new AbortController();
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({
+        maxConcurrency: 1,
+        budget: { kind: "rolling-window", maxCalls: 1, windowMs: 60_000 },
+        partitionKey: () => {
+          caller.abort(new Error("caller left"));
+          return "tenant";
+        },
+      }),
+    );
+    await expect(admission.acquire({ ...input, signal: caller.signal })).rejects.toMatchObject({
+      admissionKind: "cancelled",
+      code: "timeout",
+    });
+    expect(admission.snapshot()).toMatchObject({
+      partitions: 0,
+      active: 0,
+      totals: { admitted: 0, cancelled: 1 },
+    });
+    (await admission.acquire(input)).release();
+  });
+
+  it("refuses every queued caller as closed the moment the controller closes", async () => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, queueTimeoutMs: 60_000 }),
+    );
+    const held = await admission.acquire(input);
+    const queued = [admission.acquire(input), admission.acquire(input)].map((call) =>
+      call.catch((error: unknown) => error),
+    );
+    admission.close();
+    expect(admission.snapshot()).toMatchObject({ queued: 0, closed: true });
+    for (const refusal of await Promise.all(queued)) {
+      expect(refusal).toMatchObject({ admissionKind: "closed", code: "unavailable" });
+    }
+    held.release();
+  });
+
+  it("refuses a queued caller whose partition's budget ran out while it waited", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_000);
+      const admission = new ConnectorCallAdmissionController(
+        "limited",
+        policy({
+          maxConcurrency: 1,
+          queueTimeoutMs: 60_000,
+          budget: { kind: "rolling-window", maxCalls: 2, windowMs: 60_000 },
+        }),
+      );
+      const first = await admission.acquire(input);
+      const second = admission.acquire(input);
+      const third = admission.acquire(input).catch((error: unknown) => error);
+      expect(admission.snapshot()).toMatchObject({ active: 1, queued: 2 });
+      vi.setSystemTime(1_100);
+      first.release();
+      const granted = await second;
+      vi.setSystemTime(1_200);
+      granted.release();
+      expect(await third).toMatchObject({ admissionKind: "budget", code: "rate_limited", retryAfterMs: 59_800 });
+      expect(admission.snapshot()).toMatchObject({
+        active: 0,
+        queued: 0,
+        totals: { admitted: 2, queued: 2, rateLimited: 1 },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands a caller the permit granted before its abort was heard, and leaves the slot to its release", async () => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, queueTimeoutMs: 60_000 }),
+    );
+    const held = await admission.acquire(input);
+    const caller = new AbortController();
+    const queued = admission.acquire({ ...input, signal: caller.signal });
+    held.release();
+    caller.abort(new Error("caller left"));
+    const permit = await queued.catch((error: unknown) => error);
+    expect(permit).not.toBeInstanceOf(CallAdmissionError);
+    expect(admission.snapshot()).toMatchObject({ active: 1, queued: 0, totals: { admitted: 2, cancelled: 0 } });
+    (permit as CallAdmissionPermit).release();
+    expect(admission.snapshot()).toMatchObject({ active: 0 });
+  });
+
+  it("refuses as cancelled a queued caller that aborts as soon as acquire returns", async () => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, queueTimeoutMs: 60_000 }),
+    );
+    const held = await admission.acquire(input);
+    const caller = new AbortController();
+    const queued = admission.acquire({ ...input, signal: caller.signal });
+    caller.abort(new Error("caller left"));
+    await expect(queued).rejects.toMatchObject({ admissionKind: "cancelled", code: "timeout" });
+    expect(admission.snapshot()).toMatchObject({ active: 1, queued: 0, totals: { cancelled: 1 } });
+    held.release();
+  });
+
+  it("refuses as cancelled a queued Effect caller whose signal aborted before its wait began", async () => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, queueTimeoutMs: 60_000 }),
+    );
+    const held = await admission.acquire(input);
+    const caller = new AbortController();
+    const wait = startCallAdmission(admission, { ...input, signal: caller.signal });
+    expect(admission.snapshot().queued).toBe(1);
+    caller.abort(new Error("caller left"));
+    const outcome = runEdge(wait).catch((error: unknown) => error);
+    held.release();
+    expect(await outcome).toMatchObject({ admissionKind: "cancelled", code: "timeout" });
+    expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0, totals: { admitted: 1, cancelled: 1 } });
+  });
+
+  it("withdraws an interrupted queued caller and counts it cancelled", async () => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, queueTimeoutMs: 60_000 }),
+    );
+    const held = await admission.acquire(input);
+    const scope = new AbortController();
+    const interrupted = runEdge(startCallAdmission(admission, input), { signal: scope.signal }).catch(
+      (error: unknown) => error,
+    );
+    expect(admission.snapshot().queued).toBe(1);
+    scope.abort("scope closed");
+    expect(await interrupted).toBe("scope closed");
+    expect(admission.snapshot()).toMatchObject({ active: 1, queued: 0, totals: { cancelled: 1 } });
+    held.release();
+    expect(admission.snapshot()).toMatchObject({ active: 0 });
+  });
+
+  it("gives back a permit granted to a queued caller interrupted before it heard of the grant", async () => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, queueTimeoutMs: 60_000 }),
+    );
+    const held = await admission.acquire(input);
+    const scope = new AbortController();
+    const interrupted = runEdge(startCallAdmission(admission, input), { signal: scope.signal }).catch(
+      (error: unknown) => error,
+    );
+    held.release();
+    expect(admission.snapshot()).toMatchObject({ active: 1, queued: 0 });
+    scope.abort("scope closed");
+    expect(await interrupted).toBe("scope closed");
+    expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0, totals: { admitted: 2, cancelled: 0 } });
+  });
+
+  it.each([
+    ["admits a 128-byte ASCII", "x".repeat(128), true],
+    ["refuses a 129-byte ASCII", "x".repeat(129), false],
+    ["admits a 128-byte multibyte", "€".repeat(42) + "xx", true],
+    ["refuses a 129-byte multibyte", "€".repeat(43), false],
+  ])("%s partition key, bounding keys at 128 UTF-8 bytes", async (_case, key, admitted) => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, partitionKey: () => key }),
+    );
+    const outcome = await admission.acquire(input).catch((error: unknown) => error);
+    if (admitted) {
+      expect(outcome).not.toBeInstanceOf(CallAdmissionError);
+      expect(admission.snapshot()).toMatchObject({ partitions: 1, active: 1 });
+    } else {
+      expect(outcome).toMatchObject({
+        admissionKind: "partition",
+        code: "connector_call_failed",
+        message: 'Connector "limited" call-admission partitionKey must return a string of at most 128 UTF-8 bytes.',
+      });
+      expect(admission.snapshot()).toMatchObject({ partitions: 0, active: 0, totals: { rejected: 1 } });
+    }
+  });
+
+  it("reports idle only once no permit is held and no budget entry remains in its window", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_000);
+      const limited = new ConnectorCallAdmissionController("limited", policy({ maxConcurrency: 1 }));
+      expect(limited.isIdle()).toBe(true);
+      const held = await limited.acquire(input);
+      expect(limited.isIdle()).toBe(false);
+      held.release();
+      expect(limited.isIdle()).toBe(true);
+
+      const budgeted = new ConnectorCallAdmissionController(
+        "budgeted",
+        policy({ budget: { kind: "rolling-window", maxCalls: 5, windowMs: 100 } }),
+      );
+      (await budgeted.acquire(input)).release();
+      vi.setSystemTime(1_099);
+      expect(budgeted.isIdle()).toBe(false);
+      vi.setSystemTime(1_100);
+      expect(budgeted.isIdle()).toBe(true);
     } finally {
       vi.useRealTimers();
     }

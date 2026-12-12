@@ -517,6 +517,20 @@ describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)",
     ).toEqual({ result: undefined, error: "Program threw a value.", logs: [], failure: { name: "Error" } });
     expect(
       await run(`async () => {
+        atob("!");
+      }`),
+    ).toMatchObject({
+      error: expect.stringContaining("invalid base64"),
+      logs: [],
+      failure: { name: "InvalidCharacterError", line: 2 },
+    });
+    expect(
+      await run(`async () => {
+        throw new Proxy({}, { getPrototypeOf() { console.log("hook"); return DOMException.prototype; } });
+      }`),
+    ).toEqual({ result: undefined, error: "Program threw a value.", logs: [], failure: { name: "Error" } });
+    expect(
+      await run(`async () => {
         throw new RangeError("real text");
       }`),
     ).toEqual({ result: undefined, error: "real text", logs: [], failure: { name: "RangeError", line: 2 } });

@@ -46,15 +46,6 @@ export interface CallAdmissionPermit {
   release(): void;
 }
 
-/**
- * One queued call. Its outcome is settled by exactly one party: the pump with
- * a permit or a refusal, close() with a shutdown error, or the waiting fiber
- * itself on timeout or abort. removeWaiter() arbitrates — only the party that
- * takes the waiter out of the queue may settle it. Whichever request settles
- * it, the waiter resumes in its own (src/runtime/settlement.ts). A waiter
- * holds a clock and a continuation; never the call's arguments, and never its
- * signal, which belongs to the waiter's request and is watched from there.
- */
 interface Waiter {
   readonly queuedAt: number;
   readonly now: () => number;
@@ -155,9 +146,6 @@ export class ConnectorCallAdmissionController {
   }
 
   acquire(input: Readonly<ConnectorCallAdmissionInput> & { signal?: AbortSignal }): Promise<CallAdmissionPermit> {
-    // The checks run now and the returned effect only waits. It closes over
-    // the partition key, not `input`, so a queued call does not retain its
-    // `args` — the limiter's payload-free state contract.
     return runEdge(startCallAdmission(this, input));
   }
 
@@ -263,14 +251,6 @@ export class ConnectorCallAdmissionController {
     if (this.closed || this.maxConcurrency === undefined) return;
     while (state.active < this.maxConcurrency && state.waiters.length > 0) {
       const waiter = state.waiters.shift()!;
-      // The waiter's signal is not read here. This runs in whichever request
-      // released a slot, and on Workers reading an AbortSignal that another
-      // request created throws, failing the releaser and stranding the
-      // waiter. Nor does it need reading: a waiter whose signal aborted took
-      // itself out of the queue when it did, from its own abort listener.
-      //
-      // The waiter's own clock: the fiber's Clock for an Effect caller, the
-      // live `Date.now` for a Promise one.
       const now = waiter.now();
       if (now - waiter.queuedAt >= this.queueTimeoutMs) {
         this.rejectedTotal++;
@@ -333,11 +313,6 @@ export class ConnectorCallAdmissionController {
     return true;
   }
 
-  // The waiting fiber was interrupted — an Effect caller's scope closed, not a
-  // signal. Withdraw the waiter if it is still queued; if the pump handed it a
-  // permit in the same breath, give the slot back, because nobody is left to
-  // receive it. (A line comment, not JSDoc: TypeScript copies a private
-  // member's JSDoc into the published declaration.)
   private cleanupWaiter(key: string, state: PartitionState, waiter: Waiter): Effect.Effect<void> {
     if (this.removeWaiter(state, waiter)) {
       this.cancelledTotal++;
@@ -377,22 +352,8 @@ export class ConnectorCallAdmissionController {
     );
   }
 
-  // The admission program, handed to src/runtime/call-admission.ts. It lives
-  // in a static block because the class declaration ships, private member
-  // names and all: a new method or field would change the published `.d.ts`,
-  // and a static block is the one place outside an instance method that may
-  // read this bookkeeping while emitting nothing there.
-  //
-  // Calling the program decides: everything up to a grant, a refusal, or a
-  // place in the queue happens synchronously, and only the queued wait is left
-  // for a fiber. Semaphore does not fit that wait — permits here are
-  // per-partition, the queue is bounded and counted, and each waiter carries
-  // its own timeout and budget recheck — so the queue stays explicit, as in
-  // AdmissionController, with a Settlement per waiter.
   static {
     provideCallAdmissionProgram((controller, input, now) => {
-      // Copy the signal out before building the wait: the effect returned
-      // below must not reach `input`, or a queued call would retain `args`.
       const signal = input.signal;
       if (controller.closed) {
         return Effect.fail(
@@ -437,9 +398,6 @@ export class ConnectorCallAdmissionController {
           ),
         );
       }
-      // A partition callback is operator code and may synchronously abort the
-      // caller. Recheck after it returns so that cancellation cannot consume a
-      // budget entry or concurrency slot.
       if (signal?.aborted) {
         controller.cancelledTotal++;
         return Effect.fail(controller.cancelled(signal));
@@ -486,9 +444,6 @@ export class ConnectorCallAdmissionController {
       state.waiters.push(waiter);
       controller.queuedTotal++;
 
-      // A timeout or abort settles the waiter only if it takes it out of the
-      // queue first. Otherwise the pump or close() got there first, and the
-      // outcome they recorded is the answer, rechecked once heard.
       const giveUp = (
         count: () => void,
         error: () => CallAdmissionError,
@@ -503,9 +458,6 @@ export class ConnectorCallAdmissionController {
           return Effect.fail(refusal);
         });
 
-      // One flat race; each contender is a forked fiber. The abort contender
-      // checks the signal as it starts, which closes the check-to-listener
-      // race an AbortSignal would not replay.
       const contenders = [
         waiter.outcome.wait(),
         Effect.sleep(Duration.millis(controller.queueTimeoutMs)).pipe(
@@ -529,10 +481,6 @@ export class ConnectorCallAdmissionController {
           ),
         );
       }
-      // A grant is recorded in the releasing request and heard here a turn
-      // later. A shutdown in that gap wins, so no call dispatches after
-      // close(): give the permit back. A grant that beat the caller's abort
-      // stays the caller's to release, as it always has.
       const received = (permit: CallAdmissionPermit): Effect.Effect<CallAdmissionPermit, CallAdmissionError> =>
         Effect.suspend(() => {
           if (!controller.closed) return Effect.succeed(permit);

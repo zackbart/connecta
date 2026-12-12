@@ -882,7 +882,7 @@ export class AccessTokenManager {
 }
 
 /** accessTokens() takes no options: the agents declared in code bound its slots. */
-type AccessTokensOptions = Record<never, never>;
+export type AccessTokensOptions = Record<never, never>;
 const ACCESS_TOKENS_OPTIONS = optionsOf<AccessTokensOptions>()({});
 
 function moduleFor(storage: KVStorage, agents: readonly string[]): AccessTokensModule {

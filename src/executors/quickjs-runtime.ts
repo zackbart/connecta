@@ -96,6 +96,8 @@ function formatGuestError(dumped: unknown): string {
   return typeof dumped === "string" ? dumped : JSON.stringify(dumped);
 }
 
+type GuestRunner = <T>(operation: () => T) => T;
+
 interface HostBridge {
   pending: number;
   aborted: boolean;
@@ -130,6 +132,7 @@ function installBridge(
   ctx: QuickJSContext,
   providers: ExecutorProvider[],
   logs: string[],
+  runGuest: GuestRunner,
   onLog?: (entry: string) => void,
 ): HostBridge {
   const bridge: HostBridge = {
@@ -218,7 +221,7 @@ function installBridge(
         } else {
           const error = ctx.newError();
           const message = ctx.unwrapResult(ctx.evalCode(JSON.stringify(tokenPrefix(msg(reply.error), 4_000))));
-          ctx.setProp(error, "message", message);
+          runGuest(() => ctx.setProp(error, "message", message));
           message.dispose();
           if (reply.error instanceof InvocationFailure) {
             const call = reply.error.details;
@@ -230,7 +233,7 @@ function installBridge(
               data: call,
             })) {
               const property = ctx.unwrapResult(ctx.evalCode(`(${JSON.stringify(value)})`));
-              ctx.setProp(error, key, property);
+              runGuest(() => ctx.setProp(error, key, property));
               property.dispose();
             }
           }
@@ -262,8 +265,10 @@ export interface QuickJsExecutionResult extends ExecuteResult {
 /**
  * Execute one program inside the child. Wall time includes host waits; guest
  * CPU accrues only while the runtime synchronously drives QuickJS (evaluating
- * code, running pending jobs, calling a guest function or dumping a guest
- * value), so a slow downstream does not consume the short CPU budget.
+ * code, running pending jobs, calling a guest function, dumping a guest value
+ * or delivering a failed host call), so a slow downstream does not consume the
+ * short CPU budget. A run whose CPU or wall budget is spent never returns a
+ * result.
  */
 export async function executeQuickJs(
   code: string,
@@ -284,7 +289,7 @@ export async function executeQuickJs(
   let inGuest = false;
   let cpuInterrupted = false;
   let wallInterrupted = false;
-  const runGuest = <T>(operation: () => T): T => {
+  const runGuest: GuestRunner = (operation) => {
     segmentStarted = Date.now();
     inGuest = true;
     try {
@@ -306,7 +311,7 @@ export async function executeQuickJs(
   let describeError: QuickJSHandle | undefined;
   let encodeTextChunk: QuickJSHandle | undefined;
   const logs: string[] = [];
-  const bridge = installBridge(ctx, providers, logs, onLog);
+  const bridge = installBridge(ctx, providers, logs, runGuest, onLog);
   const dispose = (): boolean => {
     try {
       ctx.dispose();
@@ -334,9 +339,14 @@ export async function executeQuickJs(
           })();
     return { ...r, ...(logs.length > 0 ? { logs } : {}), tornDown };
   };
-  const rejected = (error: QuickJSHandle): QuickJsExecutionResult => {
+  const spentBudget = (): QuickJsExecutionResult | undefined => {
     if (wallInterrupted || Date.now() >= deadline) return timedOut();
     if (cpuInterrupted || cpuUsedMs >= cpuTimeMs) return { result: undefined, error: cpuTimeoutError };
+    return undefined;
+  };
+  const rejected = (error: QuickJSHandle): QuickJsExecutionResult => {
+    const spentBefore = spentBudget();
+    if (spentBefore) return spentBefore;
     const call = bridge.failures.find((failure) => ctx.eq(failure.error, error))?.call;
     let description: unknown = { name: "Error", message: "Program threw a value." };
     const type = ctx.typeof(error);
@@ -355,8 +365,8 @@ export async function executeQuickJs(
         description = parsed ?? description;
         described.value.dispose();
       }
-      if (wallInterrupted || Date.now() >= deadline) return timedOut();
-      if (cpuInterrupted || cpuUsedMs >= cpuTimeMs) return { result: undefined, error: cpuTimeoutError };
+      const spentDescribing = spentBudget();
+      if (spentDescribing) return spentDescribing;
     }
     const name =
       description && typeof description === "object" && "name" in description && typeof description.name === "string"
@@ -439,7 +449,9 @@ export async function executeQuickJs(
   }
   const encodeChunk = textEncoder.value;
   encodeTextChunk = encodeChunk;
-  const readText = (text: QuickJSHandle): { value: string } | { error: QuickJSHandle } | { exhausted: true } => {
+  const readText = (
+    text: QuickJSHandle,
+  ): { value: string } | { error: QuickJSHandle } | { spent: QuickJsExecutionResult } => {
     const parts: string[] = [];
     for (let start = 0; ; start += TEXT_CHUNK_CHARS) {
       const startHandle = ctx.newNumber(start);
@@ -448,7 +460,8 @@ export async function executeQuickJs(
       if (encoded.error) return { error: encoded.error };
       const part = JSON.parse(ctx.getString(encoded.value)) as string;
       encoded.value.dispose();
-      if (cpuUsedMs >= cpuTimeMs) return { exhausted: true };
+      const spent = spentBudget();
+      if (spent) return { spent };
       parts.push(part);
       if (part.length < TEXT_CHUNK_CHARS) return { value: parts.join("") };
     }
@@ -485,16 +498,18 @@ export async function executeQuickJs(
         jobs.error.dispose();
         return rejection;
       }
+      const spentInJobs = spentBudget();
+      if (spentInJobs) return spentInJobs;
       const state = ctx.getPromiseState(promiseHandle);
       if (state.type === "fulfilled") {
         if (ctx.typeof(state.value) !== "string") {
           const result: unknown = runGuest(() => ctx.dump(state.value));
           state.value.dispose();
-          return { result };
+          return spentBudget() ?? { result };
         }
         const text = readText(state.value);
         state.value.dispose();
-        if ("exhausted" in text) return { result: undefined, error: cpuTimeoutError };
+        if ("spent" in text) return text.spent;
         if ("error" in text) {
           const rejection = rejected(text.error);
           text.error.dispose();

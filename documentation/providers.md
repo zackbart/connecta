@@ -8,7 +8,8 @@ ships with each connection's usage guide.
 
 Options common to maintained providers: `purpose`, optional `title`,
 `instructions` (appended deployment guidance), `maxResultBytes` (inline result
-budget), `callAdmission` (per-runtime call budget), `members`, `authScope`
+budget), `callAdmission` (per-runtime call budget), `members`,
+[`account`](./integrating.md#name-accounts-of-one-product), `authScope`
 where a section offers it (`"shared"` by default, or `"personal"` to partition
 credentials by admitted owner) and `readOnly: true`, which lists writes as not callable and
 [refuses them on every endpoint](./auth.md#writable-and-read-only-endpoints).
