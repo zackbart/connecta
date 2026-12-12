@@ -32,7 +32,7 @@ import { MAX_CATALOG_CHUNK_BYTES } from "../src/catalog-limits.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { callerOf } from "../src/connector-caller.js";
 import { d1Storage, type D1DatabaseBinding } from "../src/d1.js";
-import { claimDiscoveryProbe, type HealthSlot } from "../src/discovery-health.js";
+import { claimDiscoveryProbe, settleDiscoveryHealth, type HealthSlot } from "../src/discovery-health.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { Registry } from "../src/registry.js";
@@ -3715,6 +3715,20 @@ describe("stale catalog listing", NODE, () => {
     await Promise.all(deferred);
     expect(stale).toMatchObject({ code: "timeout" });
     expect(f.listings() - listed).toBe(1);
+  });
+
+  it.each([true, false])("releases a completed probe after a fast failure (refresh %s)", async (refresh) => {
+    const f = await fixture({ ttl: 1_000 });
+    const key = connectorHealthKeys.discovery(f.id, "probe");
+    const raw = refresh ? null : JSON.stringify({ v: 1, code: "timeout", observedAt: 1, retryAt: 2, generation: null });
+    if (raw) await f.store.set(key, raw);
+    const slot: HealthSlot = { storage: f.store, key, logger: silentLogger, generation: null, raw };
+    expect(await runEdge(claimDiscoveryProbe(slot, Date.now() + 5_000, { refresh }))).toBe(true);
+    await runEdge(
+      settleDiscoveryHealth(slot, { ok: false, failure: new Error("failed"), timedOut: false, elapsedMs: 15 }),
+    );
+    expect(await f.store.get(key)).toBeNull();
+    expect(slot.raw).toBeNull();
   });
 
   it("INV-7: only one of two requests claims a record neither of them saw", { tags: ["workers"] }, async () => {

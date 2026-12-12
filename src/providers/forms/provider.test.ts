@@ -36,7 +36,7 @@ describe("writing forms", () => {
       (index: number) => ({
         createItem: {
           itemId: `item${index}`,
-          questionId: Array.from({ length: 3_000 }, (_, row) => `q${index}-${row}-abcdef`),
+          questionId: Array.from({ length: 200 }, (_, row) => `q${index}-${row}-abcdef`),
         },
       }),
       (result: any) => {

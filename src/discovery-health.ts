@@ -23,6 +23,7 @@ export interface HealthSlot {
   readonly generation: string | null;
   /** The stored value this request last saw or wrote; null when absent. */
   raw: string | null;
+  claimed?: boolean;
 }
 
 /**
@@ -205,7 +206,10 @@ export function claimDiscoveryProbe(
     return storageCompareAndSet(slot.key, slot.raw, claim.raw, { expiresAtMs: claim.expiresAtMs }).pipe(
       Effect.provideService(Storage, slot.storage),
       Effect.map((claimed) => {
-        if (claimed) slot.raw = claim.raw;
+        if (claimed) {
+          slot.raw = claim.raw;
+          slot.claimed = true;
+        }
         return claimed;
       }),
       Effect.catchCause(() => Effect.succeed(false)),
@@ -256,10 +260,11 @@ export function settleDiscoveryHealth(
           generation: slot.generation,
           ...(classified?.retryAfterMs !== undefined ? { downstreamWait: true as const } : {}),
         };
-      } else {
+      } else if (!slot.claimed) {
         return Effect.succeed({ slot });
       }
     }
+    slot.claimed = false;
     if (!fact) {
       if (slot.raw === null) return Effect.succeed({ slot });
       return storageCompareAndSet(slot.key, slot.raw, null).pipe(

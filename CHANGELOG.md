@@ -2,6 +2,27 @@
 
 All notable changes to this package are documented here.
 
+## 1.0.0-rc.2 — 2026-12-12
+
+This second release candidate updates the Node transport, executor limits, discovery and management routes. Node deployments that provide undici must install 6.29.2. QuickJS programs with deep recursion may need to use iteration. Browser management clients must send the exact deployment origin on writes.
+
+Core and the Eve helper move together to 1.0.0-rc.2. The edge-auth package stays at 0.2.2.
+
+For contributors, TypeScript now checks provider convention coverage and requires validated storage keys in discovery, cache generation and GitHub skill records. Lint reports commented-out Vitest tests. These checks leave the public API unchanged.
+
+### Changed
+
+- QuickJS limits guest stacks to 128 KiB, including when configured higher. Programs that recurse deeply may need to use iteration. A parent timer bounds guest work between host waits. Worker admission counts an interrupted evaluation until it settles. Worker admission rejects the request-only `maxDurationMs` option. Use the executor’s `timeout` instead.
+
+### Fixed
+
+- Discovery checks catalog names, addresses, key lists, declared schemas and compact input schemas against private values already sent in the request. A match withholds that connector’s catalog and suggestions for this request while keeping its tools callable.
+- Browser management writes require an exact same-origin `Origin` header. Invalid credential input returns 400. Credential storage, OAuth disconnect and access-token storage failures return 500 with fixed messages. Operator logs record the error class.
+- Output checks cover additional encoded and nested values. Mutable caller data is copied from the fields read during the check. A large encoded result can reach the work limit earlier and be withheld.
+- Invalid Cloudflare Access and executor limits now throw `ConfigError`. A completed discovery probe releases its claim after a fast failure. Clerk resumes normal retry timing after a clock recovers.
+- On Node, a connection reset while reading a response body now rejects the read. The optional `undici` peer is pinned to 6.29.2.
+- The Worker executor describes rejections without invoking guest accessors, Proxy traps or formatting hooks. Errors and runtime DOM exceptions retain their name, message and available source line. Other thrown objects receive the fixed message `Program threw a value.`
+
 ## 1.0.0-rc.1 — 2026-12-11
 
 1.0.0-rc.1 is the first release candidate for 1.0.0. It is published under the npm `rc` dist-tag, so `latest` stays at 0.63.0 and nothing moves to it unasked: install it with `pnpm add @zackbart/connecta@rc`, or pin `1.0.0-rc.1`.

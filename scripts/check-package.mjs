@@ -23,7 +23,7 @@ async function checkContainerTransport() {
   const { createConnecta, customExecutor, remoteMcp } = await import("@zackbart/connecta");
   const { listen } = await import("@zackbart/connecta/node");
   const { createRequire } = await import("node:module");
-  assert.equal(createRequire(import.meta.url)("undici/package.json").version, "6.29.1");
+  assert.equal(createRequire(import.meta.url)("undici/package.json").version, "6.29.2");
   for (const challenge of [421, 503, "reset"]) {
     let sends = 0;
     const downstream = createServer(async (request, response) => {
@@ -87,7 +87,7 @@ async function checkContainerTransport() {
       await Promise.all([server, downstream].map((socket) => new Promise((resolve) => socket.close(resolve))));
     }
   }
-  console.log("container owned transport: undici 6.29.1; one physical write after 421, 503 and reset");
+  console.log("container owned transport: undici 6.29.2; one physical write after 421, 503 and reset");
 }
 
 async function checkAbsoluteExpiry(storage) {
@@ -1476,7 +1476,7 @@ if (packedSecret !== "sk_packed_0123456789") throw new Error("packed deadboltSou
       "--ignore-scripts",
       "@clerk/backend@3.23.1",
       "quickjs-emscripten@^0.32.0",
-      "undici@6.29.1",
+      "undici@6.29.2",
       "yaml@^2.9.0",
     ],
     work,

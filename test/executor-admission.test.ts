@@ -1,3 +1,4 @@
+import { ConfigError } from "../src/config-schema.js";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +11,12 @@ import { admit } from "../src/runtime/admission.js";
 import { runEdge } from "../src/runtime/run.js";
 
 describe("AdmissionController", () => {
+  it("reports invalid admission limits as configuration errors", () => {
+    expect(() => new AdmissionController({ concurrency: 0, maxQueueSize: 1, queueTimeoutMs: 100 })).toThrow(
+      ConfigError,
+    );
+  });
+
   it("reclaims an expired response lease before a new admission without releasing its successor", async () => {
     vi.useFakeTimers();
     try {

@@ -898,7 +898,7 @@ error carries `hostCalls` (`attempted` normally 21, `admitted` 20,
 
 **L5.** The guest is memory-, stack- and CPU-bounded; exhausting a bound ends
 the run with an error and never degrades the host. QuickJS enforces an explicit
-heap (64 MiB by default), stack (1 MiB) and guest-CPU budget (250 ms, host
+heap (64 MiB by default), stack (128 KiB maximum) and guest-CPU budget (250 ms, host
 waits excluded); the Dynamic
 Worker inherits isolate limits (`X2`). A third executor must bound all three.
 
@@ -1116,7 +1116,9 @@ Worker uses workerd's isolate limits untuned.
 **X3. Mid-flight cancellation.** QuickJS kills the child (SIGTERM, then SIGKILL
 after a second), including for a run the watchdog abandoned. On Workers,
 releasing the lease disposes the run's RPC and loader handles and settles the
-host result; guest computation may continue briefly, but no late return,
+host result. The slot stays occupied until evaluation settles. Worker executor
+admission rejects the request-only `maxDurationMs` option. Set `timeout` on the
+executor to bound a program. No late return,
 callback, call or emit changes the finished result. If freeing a finished
 QuickJS runtime fails, the run keeps its answer and the child is replaced
 before it can take another run.

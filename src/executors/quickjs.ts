@@ -1,3 +1,4 @@
+import { ConfigError } from "../config-schema.js";
 import { AsyncResource } from "node:async_hooks";
 import { Buffer } from "node:buffer";
 import { fork, type ChildProcess } from "node:child_process";
@@ -46,7 +47,7 @@ export interface QuickJsExecutorOptions {
   cpuTimeMs?: number;
   /** Guest heap limit per child execution. Default 64 MiB. */
   memoryLimitBytes?: number;
-  /** Guest stack limit. Default 1 MiB. */
+  /** Guest stack limit. Default and ceiling 128 KiB. */
   maxStackSizeBytes?: number;
   /** Maximum simultaneous executions/child processes. Default 1. */
   concurrency?: number;
@@ -62,6 +63,7 @@ interface ActiveRun {
   logChars: number;
   resultChunks: string[];
   resultBytes: number;
+  watchdog: NodeJS.Timeout | undefined;
   providers: Map<string, ExecutorProvider>;
   outcome: Deferred.Deferred<ExecuteResult, Error>;
   readonly hosts: Scope.Closeable;
@@ -89,7 +91,7 @@ interface ChildSlot {
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_CPU_TIME_MS = 250;
 const DEFAULT_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024;
-const DEFAULT_STACK_LIMIT_BYTES = 1024 * 1024;
+const DEFAULT_STACK_LIMIT_BYTES = 128 * 1024;
 
 const liveChildren = new Set<ChildProcess>();
 const killLiveChildren = (): void => {
@@ -135,7 +137,7 @@ function childExitError(message: string, stderrTail: Buffer): Error {
 function positiveWhole(value: number | undefined, fallback: number, name: string): number {
   const resolved = value ?? fallback;
   if (!Number.isFinite(resolved) || !Number.isInteger(resolved) || resolved < 1) {
-    throw new TypeError(`${name} must be a positive whole number.`);
+    throw new ConfigError(`${name} must be a positive whole number.`);
   }
   return resolved;
 }
@@ -143,7 +145,7 @@ function positiveWhole(value: number | undefined, fallback: number, name: string
 function nonNegativeWhole(value: number | undefined, fallback: number, name: string): number {
   const resolved = value ?? fallback;
   if (!Number.isFinite(resolved) || !Number.isInteger(resolved) || resolved < 0) {
-    throw new TypeError(`${name} must be a non-negative whole number.`);
+    throw new ConfigError(`${name} must be a non-negative whole number.`);
   }
   return resolved;
 }
@@ -371,6 +373,7 @@ class QuickJsChildPool implements AdmittingExecutor {
         logChars: 0,
         resultChunks: [],
         resultBytes: 0,
+        watchdog: undefined,
         providers: providerMap,
         outcome: Deferred.makeUnsafe(),
         hosts: Scope.makeUnsafe(),
@@ -511,7 +514,10 @@ class QuickJsChildPool implements AdmittingExecutor {
   private forkChild(slot: ChildSlot, scope: Scope.Closeable, childPath: string, sourceMode: boolean): Child {
     const subprocess = fork(childPath, [], {
       env: { TZ: "UTC" },
-      execArgv: sourceMode ? ["--import", "tsx"] : [],
+      execArgv: [
+        ...(sourceMode ? ["--import", "tsx"] : []),
+        `--wasm-max-mem-pages=${Math.min(32768, Math.ceil(this.runtimeOptions.memoryLimitBytes / 65536) + 256)}`,
+      ],
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
     const child: Child = {
@@ -573,6 +579,25 @@ class QuickJsChildPool implements AdmittingExecutor {
     }
     const active = slot.active;
     if (!active || slot.child !== child) return;
+    if (message.type === "guest") {
+      if (message.jobId !== active.id) return;
+      clearTimeout(active.watchdog);
+      active.watchdog = undefined;
+      if (message.remainingMs !== null && message.remainingMs < this.runtimeOptions.timeoutMs) {
+        active.watchdog = setTimeout(
+          () => {
+            if (slot.active !== active || slot.child !== child) return;
+            this.resolveActive(slot, {
+              result: undefined,
+              error: `Execution exceeded the ${this.runtimeOptions.cpuTimeMs}ms guest CPU budget.`,
+            });
+            this.recycle(slot);
+          },
+          Math.min(2_147_483_647, message.remainingMs + 50),
+        );
+      }
+      return;
+    }
     if (typeof message.payloadJson !== "string") return;
     if (message.type === "log") {
       if (message.jobId !== active.id) return;
@@ -735,6 +760,7 @@ class QuickJsChildPool implements AdmittingExecutor {
   private clearActive(slot: ChildSlot): void {
     const active = slot.active;
     slot.active = undefined;
+    clearTimeout(active?.watchdog);
     active?.providers.clear();
     if (active) void detach(Scope.close(active.hosts, Exit.void));
     slot.child?.process.unref();

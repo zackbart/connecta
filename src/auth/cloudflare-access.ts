@@ -1,3 +1,4 @@
+import { ConfigError } from "../config-schema.js";
 import { isRecord } from "../json-record.js";
 import { type AccessResult, type Claims, createAccessVerifier, decodeJwt, type KeyResolver } from "@zackbart/edge-auth";
 import { Effect } from "effect";
@@ -172,18 +173,18 @@ const OPTIONS_ERROR =
 function assertionSettings(options: unknown): { issuer: string; audience: string } | undefined {
   if (options === undefined) return undefined;
   if (!isRecord(options) || Object.keys(options).some((key) => key !== "assertion"))
-    throw new TypeError("cloudflareAccessAuth: the only option is `assertion`");
+    throw new ConfigError("cloudflareAccessAuth: the only option is `assertion`");
   const assertion = options.assertion;
   if (assertion === undefined) return undefined;
   if (!isRecord(assertion) || Object.keys(assertion).sort().join() !== "audience,teamDomain")
-    throw new TypeError(OPTIONS_ERROR);
+    throw new ConfigError(OPTIONS_ERROR);
   const { teamDomain, audience } = assertion;
   const team =
     typeof teamDomain === "string"
       ? /^(?:https:\/\/)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.cloudflareaccess\.com\/?$/i.exec(teamDomain)?.[1]
       : undefined;
   if (!team || typeof audience !== "string" || !/^[\x21-\x7e]{1,256}$/.test(audience))
-    throw new TypeError(OPTIONS_ERROR);
+    throw new ConfigError(OPTIONS_ERROR);
   return { issuer: `https://${team.toLowerCase()}.cloudflareaccess.com`, audience };
 }
 

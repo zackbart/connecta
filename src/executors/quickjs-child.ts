@@ -98,12 +98,17 @@ async function run(payload: RunPayload): Promise<void> {
   activeJobId = payload.id;
   try {
     const providers = payload.providers.map(({ name, prelude }) => provider(name, payload.id, prelude));
-    const raw = await executeQuickJs(payload.code, providers, payload.options, (entry) =>
-      send({
-        type: "log",
-        jobId: payload.id,
-        payloadJson: stringifyBounded(entry, "QuickJS log entry"),
-      }),
+    const raw = await executeQuickJs(
+      payload.code,
+      providers,
+      payload.options,
+      (entry) =>
+        send({
+          type: "log",
+          jobId: payload.id,
+          payloadJson: stringifyBounded(entry, "QuickJS log entry"),
+        }),
+      (remainingMs) => send({ type: "guest", jobId: payload.id, remainingMs }),
     );
     settlePending();
     const tornDown = await raw.tornDown;
@@ -155,7 +160,7 @@ process.on("message", (message: ParentToChildMessage) => {
   }
   const payload = JSON.parse(message.payloadJson) as RunPayload;
   void run(payload).catch((err) => {
-    const payloadJson = JSON.stringify(fixedTransportFailure(`QuickJS child failed: ${msg(err)}`));
+    const payloadJson = JSON.stringify({ ...fixedTransportFailure(`QuickJS child failed: ${msg(err)}`), retire: true });
     sendResult(payload.id, payloadJson);
     activeJobId = undefined;
   });

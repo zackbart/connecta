@@ -51,6 +51,15 @@ it("INV-13: native dispatch bypasses the shell while a replaced method may deleg
 const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
 const workerModule = inWorkerd ? await import("../src/worker.js") : undefined;
 describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
+  it("refuses request lease expiry for Worker evaluation slots", () => {
+    expect(() =>
+      workerModule!.workerExecutor({
+        loader: {} as WorkerLoader,
+        admission: { concurrency: 1, maxQueueSize: 1, queueTimeoutMs: 1_000, maxDurationMs: 1 },
+      }),
+    ).toThrow(expect.objectContaining({ name: "ConfigError" }));
+  });
+
   async function harness(options: { failEntryDispose?: boolean; failLoad?: unknown } = {}) {
     if (!workerModule) throw new Error("Worker tests require workerd.");
     const { workerExecutor } = workerModule;
@@ -106,7 +115,7 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     };
   }
 
-  it("INV-7: release synchronously disposes entrypoint then loader despite a failed disposer and never-settling evaluation", async () => {
+  it("INV-7: release synchronously disposes entrypoint then loader and holds capacity until evaluation settles", async () => {
     const h = await harness({ failEntryDispose: true });
     const lease = await h.executor.acquire();
     const pending = lease.execute("async () => 1", []);
@@ -114,7 +123,8 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     await vi.waitFor(() => expect(h.evaluations()).toBe(1));
     lease.release();
     expect(h.events).toEqual(["load", "entry disposed", "worker disposed"]);
-    expect(h.executor.admissionSnapshot?.()).toMatchObject({ active: 0 });
+    expect(h.executor.admissionSnapshot?.()).toMatchObject({ active: 1 });
+    await expect(h.executor.acquire({ wait: false })).rejects.toMatchObject({ code: "executor_overloaded" });
     lease.release();
     expect(h.events).toHaveLength(3);
     expect(await settled).toMatchObject({ code: "executor_cancelled" });
@@ -307,12 +317,13 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     controller.abort(reason);
     expect(await outcome).toBe(reason);
     expect(h.events).toEqual(["load", "entry disposed", "worker disposed"]);
-    expect(h.executor.admissionSnapshot?.()).toMatchObject({ active: 0 });
+    expect(h.executor.admissionSnapshot?.()).toMatchObject({ active: 1 });
     const disposed = vi.fn(() => h.events.push("late result disposed"));
     h.resolve(Object.defineProperty({ result: { f: "stub" } }, Symbol.dispose, { value: disposed }));
     await vi.waitFor(() => expect(disposed).toHaveBeenCalledOnce());
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(disposed).toHaveBeenCalledOnce();
+    expect(h.executor.admissionSnapshot?.()).toMatchObject({ active: 0 });
     expect(h.events).toEqual(["load", "entry disposed", "worker disposed", "late result disposed"]);
     await h.executor.close?.();
   });

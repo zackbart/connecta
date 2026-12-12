@@ -1,6 +1,6 @@
 {
   "name": "@zackbart/connecta",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "type": "module",
   "sideEffects": false,
   "description": "One MCP to rule them all — a single MCP endpoint aggregating many downstream connectors behind a code-first surface of six meta-tools.",
@@ -271,7 +271,7 @@
     "@clerk/backend": "^3.12.0",
     "@cloudflare/codemode": "^0.5.5",
     "quickjs-emscripten": "^0.32.0",
-    "undici": "6.29.1",
+    "undici": "6.29.2",
     "yaml": "^2.9.0"
   },
   "peerDependenciesMeta": {
@@ -314,7 +314,7 @@
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "typescript-native": "npm:typescript@7.0.2",
-    "undici": "6.29.1",
+    "undici": "6.29.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2",
     "wrangler": "^4.170.0",

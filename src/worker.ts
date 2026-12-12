@@ -1,4 +1,5 @@
 import { Deferred, Effect, Exit, Scope } from "effect";
+import { ConfigError } from "./config-schema.js";
 import { admit } from "./runtime/admission.js";
 import { detach, runEdge } from "./runtime/run.js";
 import { awaitExecutorLease, provideExecutorProgram, executorProgram } from "./runtime/executor.js";
@@ -52,6 +53,10 @@ const DEFAULT_QUEUE_TIMEOUT_MS = 40_000;
 
 /** Loader-only upstream sandbox whose lease disposes handles at run end. */
 export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecutor {
+  if (options.admission?.maxDurationMs !== undefined)
+    throw new ConfigError(
+      "Worker executor admission cannot expire while a program is running. Use timeout instead of maxDurationMs.",
+    );
   const timeoutMs = options.timeout ?? DEFAULT_TIMEOUT_MS;
   const admission = new AdmissionController(
     options.admission ?? {
@@ -71,6 +76,11 @@ export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecuto
       let released = false;
       let executed = false;
       let runEnded = false;
+      let evaluatingGuest = false;
+      const evaluationEnded = () => {
+        evaluatingGuest = false;
+        if (released) permit.release();
+      };
       let hostProviders: ExecutorProvider[] | undefined;
       const hostFailures = new Map<string, InvocationFailure["details"]>();
       const forward =
@@ -480,17 +490,20 @@ const settled = (outcome) => defineProperties(outcome, inertResult);
                 );
                 yield* open();
                 return yield* Effect.tryPromise({
-                  try: () =>
-                    Promise.resolve(
-                      Reflect.apply(
+                  try: async () => {
+                    evaluatingGuest = true;
+                    try {
+                      const result = await (Reflect.apply(
                         Reflect.get(entrypoint, "evaluate"),
                         entrypoint,
                         args ?? [],
-                      ) as Promise<WorkerRunResult>,
-                    ).then((result) => {
+                      ) as Promise<WorkerRunResult>);
                       disposeNow(result);
                       return result;
-                    }),
+                    } finally {
+                      evaluationEnded();
+                    }
+                  },
                   catch: (error) => error,
                 });
               }).pipe(Scope.provide(resources), Effect.ensuring(Effect.sync(endUpstream)));
@@ -567,7 +580,7 @@ const settled = (outcome) => defineProperties(outcome, inertResult);
             ),
           );
           active.delete(lease);
-          permit.release();
+          if (!evaluatingGuest) permit.release();
         },
       };
       provideExecutorProgram(lease, execute);

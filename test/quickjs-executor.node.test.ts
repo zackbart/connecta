@@ -705,6 +705,17 @@ describe("quickJsExecutor memory growth during a job pass", () => {
     },
   );
 
+  it("keeps the pool usable across repeated stack limits and promise results", async () => {
+    const executor = pool();
+    for (let index = 0; index < 12; index++) {
+      const failed = await executor.execute("async () => { const deep = (n) => 1 + deep(n + 1); return deep(0); }", []);
+      expect(failed.error).toContain("stack overflow");
+    }
+    const promise = await executor.execute("async () => Object.assign(Promise.resolve(1), { then: undefined })", []);
+    expect(promise.error).toBeUndefined();
+    expect(await executor.execute("async () => 42", [])).toEqual({ result: 42 });
+  });
+
   it("a job that ends on the CPU budget after growing reports it and keeps the child", async () => {
     const executor = pool({ cpuTimeMs: 300 });
     const providers = [{ name: "h", fns: { noop: async () => "ok" } }];
@@ -819,7 +830,10 @@ describe("the QuickJS child process", () => {
     const { until, run } = start();
     await until((message) => message.type === "ready");
     const failed = await run(1, "host call, then a runtime failure");
-    expect(failed.payload).toEqual({ outcome: { result: undefined, error: "QuickJS child failed: runtime failed" } });
+    expect(failed.payload).toEqual({
+      outcome: { result: undefined, error: "QuickJS child failed: runtime failed" },
+      retire: true,
+    });
     const probe = await run(2, "earlier host call");
     expect(probe.payload).toEqual({ outcome: { result: "Execution ended before the host call settled." } });
   });
@@ -1010,6 +1024,33 @@ describe("the QuickJS runtime inside the child", () => {
       };
     }`);
     expect(outcome.result).toEqual({ console: true, bridge: [], log: "undefined", call: "undefined" });
+  });
+
+  it("pauses the guest timer for host parsing and still charges a large result against the wall deadline", async () => {
+    let watching = false;
+    let now = 0;
+    const parse = JSON.parse;
+    const parsing: boolean[] = [];
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.spyOn(JSON, "parse").mockImplementation((text: string) => {
+      if (text.includes("parse-here")) {
+        parsing.push(watching);
+        if (text.startsWith("{")) now = OPTIONS.timeoutMs;
+      }
+      return parse(text);
+    });
+    const result = await executeQuickJs(
+      'async () => ({ value: "parse-here".repeat(3000) })',
+      [],
+      OPTIONS,
+      undefined,
+      (remaining) => {
+        watching = remaining !== null;
+      },
+    );
+    expect(await result.tornDown).toBe(true);
+    expect(parsing).toEqual([false, false, false]);
+    expect(result.timedOut).toBe(true);
   });
 
   it("gives the guest no network, process, timer or module access", async () => {
@@ -1207,6 +1248,37 @@ describe("the QuickJS runtime inside the child", () => {
     ],
   ])("returns %s", async (_label, value, result) => {
     expect(await finished(`async () => ${value}`)).toEqual({ result });
+  });
+
+  it.each([
+    ["getter", `({ get a() { return deep(0); } })`],
+    ["toJSON", `({ toJSON() { return deep(0); } })`],
+    ["toString", `({ toJSON() { throw new Error("unreadable"); }, toString() { return deep(0); } })`],
+    ["inherited name", `Object.create({ get name() { return deep(0); } })`],
+  ])(
+    "reports the stack limit when the returned value's %s exhausts it while the value is read",
+    async (_where, value) => {
+      const outcome = await finished(`async () => { const deep = (n) => 1 + deep(n + 1); return ${value}; }`, [], {
+        maxStackSizeBytes: 64 << 10,
+      });
+      expect(outcome).toEqual({ result: undefined, error: "stack overflow", failure: { name: "Error", line: 1 } });
+    },
+  );
+
+  it("returns the value whose getter catches its own stack overflow while the value is read", async () => {
+    const outcome = await finished(
+      `async () => ({ get a() { const deep = () => deep(); try { return deep(); } catch { return "handled"; } } })`,
+      [],
+      { maxStackSizeBytes: 64 << 10 },
+    );
+    expect(outcome).toEqual({ result: { a: "handled" } });
+  });
+
+  it("reports the heap limit when the returned value's getter exhausts it while the value is read", async () => {
+    const outcome = await finished(`async () => ({ get a() { return new Array(1 << 22).fill(0).length; } })`, [], {
+      memoryLimitBytes: 8 << 20,
+    });
+    expect(outcome).toEqual({ result: undefined, error: "out of memory", failure: { name: "Error", line: 1 } });
   });
 
   it.each(budgetEnds)(
