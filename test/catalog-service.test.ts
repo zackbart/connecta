@@ -17,7 +17,7 @@ import { connectorWith } from "./fixtures/connectors.js";
 import { makeRegistry, TEST_VAULT_KEY } from "./helpers.js";
 import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import { sentSecretsForRequest } from "../src/sent-secrets.js";
+import { assertToolsKept, redactAgentOutput, SentSecrets, sentSecretsForRequest } from "../src/sent-secrets.js";
 import { admitForwardableCredential } from "../src/forwarded-credential.js";
 import { oauthGrantKeys, scopes } from "../src/storage/keys.js";
 
@@ -2741,5 +2741,133 @@ describe("stale listing from a connector's own cache", () => {
     expect(skipped.catalogErrors).toEqual([
       expect.objectContaining({ connector: "crm", code: "connector_call_failed", stale: true }),
     ]);
+  });
+});
+
+describe("INV-5: discovery checks catalog names against previously sent private values", () => {
+  const sent = "customer_reference_code";
+  const writeOnly = {
+    type: "object",
+    properties: { secret: { type: "string", writeOnly: true } },
+  } as const;
+  const connectors = () => [
+    connectorWith({
+      id: "crm",
+      kind: "api",
+      tools: [
+        {
+          name: "lookup",
+          description: "Look up a customer.",
+          annotations: { readOnlyHint: true },
+          inputSchema: {
+            type: "object",
+            properties: { [sent]: { type: "string" } },
+            required: [sent],
+          },
+        },
+      ],
+    }),
+    connectorWith({
+      id: "ledger",
+      kind: "api",
+      tools: [
+        {
+          name: "list_entries",
+          description: `Entries, never by ${sent}.`,
+          annotations: { readOnlyHint: true },
+          inputSchema: {
+            type: "object",
+            properties: { account: { type: "string" } },
+          },
+        },
+      ],
+    }),
+  ];
+  const listedNames = (entries: Awaited<ReturnType<CatalogService["listCatalogs"]>>) =>
+    entries.map((entry) => [entry.connector.id, "tools" in entry ? entry.tools.map((tool) => tool.name) : "error"]);
+
+  it("reports a native listing's catalog failed for the request, keeps resolution and the next request unchanged", async () => {
+    const logged: unknown[] = [];
+    const record = (...args: unknown[]) => void logged.push(args);
+    const registry = makeRegistry(connectors(), {
+      logger: { debug: record, info: record, warn: record, error: record },
+    });
+    const scope = {};
+    const service = new CatalogService(registry, BASE, { requestScope: scope });
+    try {
+      expect(listedNames(await service.listCatalogs(undefined, true))).toEqual([
+        ["crm", ["lookup"]],
+        ["ledger", ["list_entries"]],
+      ]);
+      sentSecretsForRequest(scope).arguments({ secret: sent }, writeOnly);
+      const listed = await service.listCatalogs(undefined, true);
+      const secrets = sentSecretsForRequest(scope);
+      for (const entry of listed)
+        if ("tools" in entry)
+          expect(() => assertToolsKept(entry.tools, redactAgentOutput(secrets, entry.tools))).not.toThrow();
+      expect(listedNames(listed)).toEqual([
+        ["crm", "error"],
+        ["ledger", ["list_entries"]],
+      ]);
+      const failure = (listed[0] as { error: unknown }).error;
+      expect(failure).toBeInstanceOf(ConnectorCallError);
+      expect(failure).toMatchObject({
+        code: "connector_call_failed",
+        retryable: false,
+        message:
+          "This connector's catalog holds a tool or schema name that matches a value sent in this request, so it is not listed in this request.",
+      });
+      const { message, stack, cause } = failure as Error;
+      for (const text of [message, stack ?? "", String(cause ?? ""), ...logged.map((args) => JSON.stringify(args))])
+        for (const part of [sent, "customer", "reference", "required", "properties"]) expect(text).not.toContain(part);
+      expect(listedNames(await service.listCatalogs(undefined, false))).toEqual([
+        ["crm", ["lookup"]],
+        ["ledger", ["list_entries"]],
+      ]);
+      expect(await service.resolveTool("crm.lookup")).toMatchObject({
+        ok: true,
+        resolved: { toolName: "lookup" },
+      });
+    } finally {
+      openRequest(scope).close();
+    }
+    const nextScope = {};
+    const next = new CatalogService(registry, BASE, {
+      requestScope: nextScope,
+    });
+    try {
+      expect(listedNames(await next.listCatalogs(undefined, true))).toEqual([
+        ["crm", ["lookup"]],
+        ["ledger", ["list_entries"]],
+      ]);
+    } finally {
+      openRequest(nextScope).close();
+    }
+  });
+
+  it("walks a catalog only once the request holds a private value, and once per revision", async () => {
+    const walks = vi.spyOn(SentSecrets.prototype, "redact");
+    onTestFinished(() => walks.mockRestore());
+    const scope = {};
+    const service = new CatalogService(makeRegistry(connectors()), BASE, {
+      requestScope: scope,
+    });
+    const search = async () => (await service.search({ query: "", connector: "ledger" })).entries.length;
+    try {
+      expect(await search()).toBe(1);
+      sentSecretsForRequest(scope).add("sk_live_credential_value");
+      expect(await search()).toBe(1);
+      expect(walks).toHaveBeenCalledTimes(0);
+      sentSecretsForRequest(scope).arguments({ secret: sent }, writeOnly);
+      expect(await search()).toBe(1);
+      expect(walks).toHaveBeenCalledTimes(1);
+      expect(await search()).toBe(1);
+      expect(walks).toHaveBeenCalledTimes(1);
+      sentSecretsForRequest(scope).arguments({ secret: "another_private_value" }, writeOnly);
+      expect(await search()).toBe(1);
+      expect(walks).toHaveBeenCalledTimes(2);
+    } finally {
+      openRequest(scope).close();
+    }
   });
 });
