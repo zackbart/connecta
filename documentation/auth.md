@@ -2011,8 +2011,8 @@ match encodes `[redacted]`, which the next page refuses. Text paging refuses to
 continue when a changed secret set changes the text it counted.
 
 Redaction returns only checked JSON data and never mutates the caller's value.
-Verified plain objects and arrays pass as they stand unless a `toJSON` or error
-getter ran after they were read, which makes them copies of what was read. An
+Mutable caller data is copied from the fields the check read. Frozen plain
+data can pass unchanged. An
 error is copied as its own class, its stack and class accessors read once into
 checked fields, and its `toJSON` never read. An object's own accessor is never
 invoked and is left out; an array index read through one is `[redacted]`.
@@ -2065,21 +2065,18 @@ The encoding lattice is exactly this:
   Text matching also reads through up to eight JSON escape layers and matches
   registered percent forms.
 - In every text view, base64 and base64url runs (maximal spans of
-  `A-Z a-z 0-9 + / - _`, up to two `=` of padding) are decoded from their
-  first unit: a whole view from six units, a run inside one from six units
+  `A-Z a-z 0-9 + / - _`, up to two `=` of padding) are checked at each
+  alignment. A whole view starts at six units, an inner run at six units
   when a four-to-seven-unit private value is registered and otherwise eleven.
 - Decoded bytes are matched as bytes, as UTF-8 when a form is not ASCII, and
   through their own JSON escapes. Typed-array bytes are checked as bytes,
   through their JSON escapes, as UTF-8 and through the base64 they carry.
   Every decode is charged to the call's work budget; content the budget cannot
   check is withheld.
-- Out of scope: two or more text-layer decodes chained (percent inside JSON
-  escapes, two JSON layers before base64); base64 of base64; a base64 encoding
-  glued to preceding alphabet units with no separator, such as a path segment
-  after `/`; HTML entities; compression; custom alphabets; encryption; bytes
-  written as a JSON array of numbers; and one encoding split across separate
-  leaves. Raw text and JSON escapes match across adjacent leaves, but base64
-  decoding works within each string.
+- The check also looks for matches spanning the base64 at the edges of
+  adjacent text fields. It does not guarantee detection across three or more
+  fields, chained text encodings, custom alphabets, compressed or encrypted
+  data, HTML entities or JSON arrays of byte values.
 - Redaction removes echoes of values Connecta sent. A downstream already holds
   them and can return them in a form outside this lattice; redaction is not a
   defense against a downstream that reshapes a value on purpose.

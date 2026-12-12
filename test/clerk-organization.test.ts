@@ -671,6 +671,27 @@ describe("clerkAuth membership cache under clock steps", () => {
       expect(lookups()).toHaveLength(3);
     });
 
+    it("INV-6: a 429 back-off is timed on both clocks again once the monotonic clock reads a number", async () => {
+      members.add(`${ORG}/${ALICE}`);
+      const auth = orgAuth();
+      expect((await auth.authorize(mcp(), BASE)).ok).toBe(true);
+      oauth(jwt({ sub: BOB }), BOB);
+      const unreadable = vi.spyOn(performance, "now").mockReturnValue(Number.NaN);
+      mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "2" } }));
+      await busy(await auth.authorize(mcp(), BASE), "2");
+      unreadable.mockRestore();
+      vi.advanceTimersByTime(2_000);
+      mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "2" } }));
+      await busy(await auth.authorize(mcp(), BASE), "2");
+      vi.setSystemTime(start - HOUR);
+      vi.advanceTimersByTime(1_999);
+      await busy(await auth.authorize(mcp(), BASE));
+      expect(lookups()).toHaveLength(3);
+      vi.advanceTimersByTime(1);
+      expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
+      expect(lookups()).toHaveLength(4);
+    });
+
     it("INV-4: a member's answer is asked again when the monotonic clock reads no number", async () => {
       const auth = await removedAfterAdmission();
       vi.spyOn(performance, "now").mockReturnValue(Number.NaN);

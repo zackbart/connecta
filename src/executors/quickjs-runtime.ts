@@ -275,6 +275,7 @@ export async function executeQuickJs(
   providers: ExecutorProvider[],
   options: QuickJsRuntimeOptions,
   onLog?: (entry: string) => void,
+  watchGuest?: (remainingMs: number | null) => void,
 ): Promise<QuickJsExecutionResult> {
   const { timeoutMs, cpuTimeMs, memoryLimitBytes, maxStackSizeBytes } = options;
   const QuickJS = await getQuickJS();
@@ -287,9 +288,18 @@ export async function executeQuickJs(
   let cpuUsedMs = 0;
   let segmentStarted = 0;
   let inGuest = false;
+  let watched = false;
+  const pauseWatch = () => {
+    if (watched) watchGuest?.(null);
+    watched = false;
+  };
   let cpuInterrupted = false;
   let wallInterrupted = false;
   const runGuest: GuestRunner = (operation) => {
+    if (!watched) {
+      watchGuest?.(Math.max(0, cpuTimeMs - cpuUsedMs));
+      watched = true;
+    }
     segmentStarted = Date.now();
     inGuest = true;
     try {
@@ -300,7 +310,7 @@ export async function executeQuickJs(
     }
   };
   ctx.runtime.setMemoryLimit(memoryLimitBytes);
-  ctx.runtime.setMaxStackSize(maxStackSizeBytes);
+  ctx.runtime.setMaxStackSize(Math.min(maxStackSizeBytes, 128 * 1024));
   ctx.runtime.setInterruptHandler(() => {
     if (!inGuest) return false;
     wallInterrupted = Date.now() >= deadline;
@@ -310,6 +320,7 @@ export async function executeQuickJs(
 
   let describeError: QuickJSHandle | undefined;
   let encodeTextChunk: QuickJSHandle | undefined;
+  let serializeValue: QuickJSHandle | undefined;
   const logs: string[] = [];
   const bridge = installBridge(ctx, providers, logs, runGuest, onLog);
   const dispose = (): boolean => {
@@ -321,9 +332,11 @@ export async function executeQuickJs(
     }
   };
   const finish = <T extends ExecuteResult>(r: T): T & { tornDown: Promise<boolean> } => {
+    pauseWatch();
     bridge.aborted = true;
     describeError?.dispose();
     encodeTextChunk?.dispose();
+    serializeValue?.dispose();
     for (const failure of bridge.failures) failure.error.dispose();
     bridge.failures.length = 0;
     const tornDown =
@@ -449,6 +462,50 @@ export async function executeQuickJs(
   }
   const encodeChunk = textEncoder.value;
   encodeTextChunk = encodeChunk;
+  const serializer = runGuest(() =>
+    ctx.evalCode(`(() => {
+        const stringify = JSON.stringify;
+        const parse = JSON.parse;
+        const text = String;
+        const isError = Error.isError;
+        const descriptor = Object.getOwnPropertyDescriptor;
+        const prototypeOf = Object.getPrototypeOf;
+        const hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+        const internalError = InternalError.prototype;
+        const copied = ["name", "message", "stack"];
+        const exhausted = (error) => {
+          if (!isError(error) || prototypeOf(error) !== internalError) return false;
+          const message = descriptor(error, "message");
+          if (!message || !hasOwn(message, "value")) return false;
+          return message.value === "stack overflow" || message.value === "out of memory" || message.value === "interrupted";
+        };
+        return (value) => {
+          let json;
+          try { json = stringify(value); } catch (error) { if (exhausted(error)) throw error; }
+          if (typeof json !== "string") {
+            try { return text(value); } catch (error) { if (exhausted(error)) throw error; return ""; }
+          }
+          const props = parse(json);
+          for (let i = 0; i < copied.length; i++) {
+            const key = copied[i];
+            try {
+              if (props[key] === undefined) {
+                const own = value[key];
+                if (own !== undefined) props[key] = own;
+              }
+            } catch (error) { if (exhausted(error)) throw error; }
+          }
+          try { return text(stringify(props)); } catch (error) { if (exhausted(error)) throw error; return ""; }
+        };
+      })()`),
+  );
+  if (serializer.error) {
+    const rejection = rejected(serializer.error);
+    serializer.error.dispose();
+    return finish(rejection);
+  }
+  const serialize = serializer.value;
+  serializeValue = serialize;
   const readText = (
     text: QuickJSHandle,
   ): { value: string } | { error: QuickJSHandle } | { spent: QuickJsExecutionResult } => {
@@ -458,6 +515,7 @@ export async function executeQuickJs(
       const encoded = runGuest(() => ctx.callFunction(encodeChunk, ctx.undefined, text, startHandle));
       startHandle.dispose();
       if (encoded.error) return { error: encoded.error };
+      pauseWatch();
       const part = JSON.parse(ctx.getString(encoded.value)) as string;
       encoded.value.dispose();
       const spent = spentBudget();
@@ -492,7 +550,9 @@ export async function executeQuickJs(
       if (Date.now() >= deadline) {
         return timedOut();
       }
-      const jobs = runGuest(() => ctx.runtime.executePendingJobs());
+      const spent = spentBudget();
+      if (spent) return spent;
+      const jobs = runGuest(() => ctx.runtime.executePendingJobs(64));
       if (jobs.error) {
         const rejection = rejected(jobs.error);
         jobs.error.dispose();
@@ -502,26 +562,45 @@ export async function executeQuickJs(
       if (spentInJobs) return spentInJobs;
       const state = ctx.getPromiseState(promiseHandle);
       if (state.type === "fulfilled") {
-        if (ctx.typeof(state.value) !== "string") {
+        const type = ctx.typeof(state.value);
+        if (type !== "string" && type !== "object" && type !== "function" && type !== "boolean") {
           const result: unknown = runGuest(() => ctx.dump(state.value));
           state.value.dispose();
           return spentBudget() ?? { result };
         }
-        const text = readText(state.value);
-        state.value.dispose();
+        const serialized =
+          type === "string"
+            ? { value: state.value, error: undefined }
+            : runGuest(() => ctx.callFunction(serialize, ctx.undefined, state.value));
+        if (type !== "string") state.value.dispose();
+        if (serialized.error) {
+          const rejection = rejected(serialized.error);
+          serialized.error.dispose();
+          return rejection;
+        }
+        const text = readText(serialized.value);
+        serialized.value.dispose();
         if ("spent" in text) return text.spent;
         if ("error" in text) {
           const rejection = rejected(text.error);
           text.error.dispose();
           return rejection;
         }
-        return { result: text.value };
+        const json = text.value;
+        let result: unknown = json;
+        if (type !== "string") {
+          try {
+            result = JSON.parse(json);
+          } catch {}
+        }
+        return spentBudget() ?? { result };
       }
       if (state.type === "rejected") {
         const rejection = rejected(state.error);
         state.error.dispose();
         return rejection;
       }
+      if (ctx.runtime.hasPendingJob()) continue;
       if (bridge.pending === 0) {
         return {
           result: undefined,
@@ -532,6 +611,7 @@ export async function executeQuickJs(
       if (remaining <= 0) {
         return timedOut();
       }
+      pauseWatch();
       const settled = await waitForHostOrDeadline(bridge.waitForSettle, remaining);
       if (settled) armWake(bridge);
       else {

@@ -1,5 +1,6 @@
 // Node-only: mocks Node child-process forks to script child lifecycles.
 
+import { ConfigError } from "../src/config-schema.js";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { Deferred } from "effect";
@@ -161,6 +162,11 @@ describe("QuickJS pool child process", () => {
     await executor.close?.();
   });
 
+  it("reports invalid child limits as configuration errors", () => {
+    expect(() => quickJsExecutor({ concurrency: 0 })).toThrow(ConfigError);
+    expect(() => quickJsExecutor({ maxQueueSize: -1 })).toThrow(ConfigError);
+  });
+
   it("forks its child with TZ=UTC as the whole environment, its own exec arguments, and only stderr and IPC open", async () => {
     vi.stubEnv("TZ", "America/New_York");
     vi.stubEnv("CONNECTA_VAULT_KEY", "vault-key-from-the-deployment");
@@ -177,9 +183,31 @@ describe("QuickJS pool child process", () => {
     expect(args).toEqual([]);
     expect(options).toEqual({
       env: { TZ: "UTC" },
-      execArgv: ["--import", "tsx"],
+      execArgv: ["--import", "tsx", "--wasm-max-mem-pages=1280"],
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
+    await executor.close?.();
+  });
+
+  it("replaces a child that stops reporting guest progress and excludes waits for the host", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const pending = executor.execute("async () => 1", []);
+    await settle();
+    const child = children[0]!;
+    const watch = (remainingMs: number | null) => child.emit("message", { type: "guest", jobId: 1, remainingMs });
+    watch(250);
+    watch(null);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(child.kills).toEqual([]);
+    watch(100);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await pending).toEqual({ result: undefined, error: "Execution exceeded the 250ms guest CPU budget." });
+    expect(child.kills).toHaveLength(1);
+    behaviour = "succeed";
+    expect(await executor.execute("async () => 2", [])).toMatchObject({ result: 2 });
+    expect(children).toHaveLength(2);
     await executor.close?.();
   });
 

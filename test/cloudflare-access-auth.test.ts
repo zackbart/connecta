@@ -1,3 +1,4 @@
+import { ConfigError } from "../src/config-schema.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { authenticate, authenticationSnapshot } from "../src/auth-admission.js";
 import { cloudflareAccessAuth } from "../src/auth/cloudflare-access.js";
@@ -1390,7 +1391,7 @@ describe("Access assertion verification without context", () => {
       { assertion: "team.cloudflareaccess.com" },
       { teamDomain: "team.cloudflareaccess.com", audience: AUD },
     ]) {
-      expect(() => cloudflareAccessAuth(options as never)).toThrow(TypeError);
+      expect(() => cloudflareAccessAuth(options as never)).toThrow(ConfigError);
       try {
         cloudflareAccessAuth(options as never);
       } catch (error) {

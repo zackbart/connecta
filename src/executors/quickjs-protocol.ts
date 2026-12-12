@@ -28,6 +28,7 @@ export type ParentToChildMessage =
 
 export type ChildToParentMessage =
   | { type: "ready" }
+  | { type: "guest"; jobId: number; remainingMs: number | null }
   | {
       type: "host-call";
       jobId: number;

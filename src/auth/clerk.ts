@@ -556,9 +556,8 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   let activeOrganizationLookups = 0;
   const organizationLookupsByIdentity = new Map<string, number>();
   let organizationRetryUntil: ClockReading | undefined;
-  const organizationRetryMs = (): number => {
+  const organizationRetryMs = (now: ClockReading): number => {
     if (organizationRetryUntil === undefined) return 0;
-    const now = readClocks();
     const remaining = Math.min(
       organizationRetryUntil.wall - now.wall,
       organizationRetryUntil.monotonic - now.monotonic,
@@ -568,7 +567,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
 
   const organizationLookup = authMethod(<T>(userId: string, signal: AbortSignal, lookup: () => Promise<T>) => {
     return authFlow<T>(function* () {
-      const retryMs = organizationRetryMs();
+      const retryMs = organizationRetryMs(readClocks());
       if (retryMs > 0) throw new OrganizationLookupBusy(Math.ceil(retryMs / 1000));
       const activeForIdentity = organizationLookupsByIdentity.get(userId) ?? 0;
       if (
@@ -595,15 +594,9 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
       } catch (error) {
         if (error instanceof BackendRateLimited) {
           const now = readClocks();
-          const until = { wall: now.wall + error.retryMs, monotonic: now.monotonic + error.retryMs };
-          organizationRetryUntil =
-            organizationRetryUntil === undefined
-              ? until
-              : {
-                  wall: Math.max(organizationRetryUntil.wall, until.wall),
-                  monotonic: Math.max(organizationRetryUntil.monotonic, until.monotonic),
-                };
-          throw new OrganizationLookupBusy(Math.ceil(Math.max(organizationRetryMs(), error.retryMs) / 1000));
+          const wait = Math.max(organizationRetryMs(now), error.retryMs);
+          organizationRetryUntil = { wall: now.wall + wait, monotonic: now.monotonic + wait };
+          throw new OrganizationLookupBusy(Math.ceil(wait / 1000));
         }
         throw error;
       } finally {

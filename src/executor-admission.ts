@@ -1,3 +1,4 @@
+import { ConfigError } from "./config-schema.js";
 import { Duration, Effect, Exit } from "effect";
 import { admit, provideAdmissionProgram } from "./runtime/admission.js";
 import { fromSignal, runEdge } from "./runtime/run.js";
@@ -70,14 +71,14 @@ const EMPTY_LEASE_MAP_RECHECK_MS = 250;
 
 function positiveWhole(value: number, name: string): number {
   if (!Number.isFinite(value) || !Number.isInteger(value) || value < 1) {
-    throw new TypeError(`${name} must be a positive whole number.`);
+    throw new ConfigError(`${name} must be a positive whole number.`);
   }
   return value;
 }
 
 function nonNegativeWhole(value: number, name: string): number {
   if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
-    throw new TypeError(`${name} must be a non-negative whole number.`);
+    throw new ConfigError(`${name} must be a non-negative whole number.`);
   }
   return value;
 }
@@ -115,7 +116,7 @@ export class AdmissionController {
     this.maxDurationMs =
       options.maxDurationMs === undefined ? undefined : positiveWhole(options.maxDurationMs, "maxDurationMs");
     if (this.maxDurationMs !== undefined && this.maxDurationMs > 2_147_483_647) {
-      throw new TypeError("maxDurationMs must be at most 2,147,483,647 milliseconds.");
+      throw new ConfigError("maxDurationMs must be at most 2,147,483,647 milliseconds.");
     }
   }
 

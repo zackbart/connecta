@@ -224,6 +224,20 @@ const BASE64_UNIT = new Uint8Array(65_536);
 for (const unit of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_")
   BASE64_UNIT[unit.charCodeAt(0)] = 1;
 
+function leadingRun(text: string, reach: number): string {
+  let end = 0;
+  while (end < text.length && end < reach && BASE64_UNIT[text.charCodeAt(end)]) end++;
+  return text.slice(0, end);
+}
+
+function trailingRun(text: string, reach: number): string {
+  let end = text.length;
+  while (end > 0 && text.length - end < 2 && text.charCodeAt(end - 1) === 0x3d) end--;
+  let start = end;
+  while (start > 0 && BASE64_UNIT[text.charCodeAt(start - 1)]) start--;
+  return text.slice(start + Math.max(0, Math.ceil((end - start - reach) / 4) * 4), end);
+}
+
 function encodedRuns(text: string, minimum: number): string[] {
   const runs: string[] = [];
   for (let at = 0; at < text.length;) {
@@ -1218,7 +1232,7 @@ export class SentSecrets {
   /** A plain-data snapshot of `value` with every match removed: own data properties, enumerable
    * or not, read once each. Accessors are never invoked, except an error's stack and the
    * accessors its class defines, read once into the copy. A caller's object is returned as it
-   * stands only when it is verified plain data, nothing in it changed, and no toJSON or error
+   * stands only when it is frozen or owned, nothing in it changed, and no toJSON or error
    * getter the walk called ran after it was read; any other object is a copy of what was read.
    * Payload rules apply where downstream or guest data enters; the envelope pass at the
    * agent boundary repeats every check except short private values, which would rewrite
@@ -1503,7 +1517,11 @@ export class SentSecrets {
       if (view.length <= this.widestForm && this.forms.has(view.includes("%") ? wireForms(view)[0]! : view))
         return true;
       if (layer === MAX_DECODE_LEVELS) return view.includes("\\") && unescapeLayer(view) !== undefined;
-      if (view.length > ESCAPE_UNITS ** (MAX_DECODE_LEVELS - layer) * this.widestSmallForm || !view.includes("\\"))
+      if (
+        !view.includes("\\") ||
+        (view.length > ESCAPE_UNITS ** (MAX_DECODE_LEVELS - layer) * this.widestSmallForm &&
+          (this.fragments().size || this.shortMatcher() || this.wholeMatcher()))
+      )
         return false;
       if (!spend(scan, Math.ceil(view.length / 8))) return true;
       view = unescapeLayer(view)?.text;
@@ -1674,6 +1692,15 @@ export class SentSecrets {
     const pairGroups: number[] = [];
     let size = 0;
     const minimum = this.runUnits(scan);
+    const alignments = (run: string) => {
+      if (!this.fragments().size && !this.wholeMatcher() && !(scan.payload && this.shortMatcher())) return 1;
+      if (run.length > 1 && run[0] === run[1]) {
+        let index = 2;
+        while (index < run.length && run[index] === run[0]) index++;
+        if (index === run.length) return 1;
+      }
+      return 4;
+    };
     const add = (binary: string, group: number, level: number, self = true): boolean => {
       if (self) {
         views.push(binary);
@@ -1685,19 +1712,28 @@ export class SentSecrets {
         viewGroups.push(group);
       }
       if (level < MAX_ENCODED_LEVELS)
-        for (const run of encodedRuns(binary, minimum)) {
-          if (!spend(scan, Math.ceil(run.length / 8))) return false;
-          const inner = decodeBase64(run);
-          if (inner && !add(inner, group, level + 1)) return false;
-        }
+        for (const run of encodedRuns(binary, minimum))
+          for (let shift = 0, count = alignments(run); shift < count && run.length - shift >= minimum; shift++) {
+            const text = run.slice(shift);
+            if (!spend(scan, Math.ceil(text.length / 8))) return false;
+            const inner = decodeBase64(text);
+            if (inner && !add(inner, group, level + 1)) return false;
+          }
       return true;
     };
     const groupOf = (run: string): number => {
       let group = groups.get(run);
       if (group === undefined) {
         group = size++;
-        const bytes = spend(scan, Math.ceil(run.length / 8)) ? decodeBase64(run) : null;
-        if (bytes === null || (bytes && !add(bytes, group, 1))) group = -1;
+        for (
+          let shift = 0, count = alignments(run);
+          shift < count && group >= 0 && (shift === 0 || run.length - shift >= minimum);
+          shift++
+        ) {
+          const text = run.slice(shift);
+          const bytes = spend(scan, Math.ceil(text.length / 8)) ? decodeBase64(text) : null;
+          if (bytes === null || (bytes && !add(bytes, group, 1))) group = -1;
+        }
         groups.set(run, group);
       }
       return group;
@@ -1711,6 +1747,7 @@ export class SentSecrets {
       }
       return group;
     };
+    const edges: string[][] = [];
     leaves: for (let index = 0; index < parts.length; index++) {
       const kind = kinds[index]!;
       const text = safe[index]!;
@@ -1734,9 +1771,47 @@ export class SentSecrets {
         safe[index] = REDACTED;
         continue;
       }
+      if (kind === TEXT) edges[index] = textViews;
       for (const view of textViews)
         for (const run of encodedRuns(view, minimum)) if (!pair(groupOf(run))) continue leaves;
       if (kind === BINARY) pair(groupOf(unpadded(text)));
+    }
+    const reach =
+      4 *
+      (Math.ceil(
+        Math.max(
+          FRAGMENT_LENGTH,
+          this.wholeMatcher()?.widest ?? 0,
+          scan.payload ? (this.shortMatcher()?.widest ?? 0) : 0,
+        ) / 3,
+      ) +
+        1);
+    for (let index = 0; index + 1 < parts.length; index++) {
+      if (!edges[index] || !edges[index + 1] || safe[index] === REDACTED || safe[index + 1] === REDACTED) continue;
+      const tails = edges[index]!.map((view) => trailingRun(view, reach)).filter((run) => run.length > 1);
+      const heads = edges[index + 1]!.map((view) => leadingRun(view, reach)).filter((run) => run.length > 1);
+      for (const tail of tails)
+        for (const head of heads) {
+          if (tail.length + head.length < minimum) continue;
+          const crosses = (bytes: string, middle: number) => {
+            const matches = this.spansOf(bytes, scan, scan.payload);
+            if (!matches) return true;
+            for (let at = 0; at < matches.spans.length; at += 2)
+              if (matches.spans[at]! < middle && matches.spans[at + 1]! > middle) return true;
+            return false;
+          };
+          const left = decodeBase64(tail) ?? "";
+          const right = decodeBase64(head) ?? "";
+          const joined = tail.length % 4 ? decodeBase64(tail + head) : undefined;
+          if (
+            !spend(scan, Math.ceil((tail.length + head.length) / 4)) ||
+            crosses(left + right, left.length) ||
+            (joined && crosses(joined, (tail.length * 3) / 4))
+          ) {
+            safe[index] = REDACTED;
+            safe[index + 1] = REDACTED;
+          }
+        }
     }
     if (!views.length) return;
     const matched = new Uint8Array(size);
@@ -1946,10 +2021,16 @@ export class SentSecrets {
    * string, or in a number literal that reads back as the number it parses to, is a leaf's,
    * already matched in the projection; the walk checks any other number literal as written. */
   private spansTokens(text: string, scan: Scan): boolean {
-    if (!this.fragments().size) return false;
-    if (!spend(scan, 2 * text.length)) return true;
+    const fragments = this.fragments();
+    const matchers = [this.wholeMatcher(), scan.payload ? this.shortMatcher() : null].filter(
+      (matcher): matcher is Matcher => matcher !== null,
+    );
+    const scanners = Number(fragments.size > 0) + matchers.length;
+    if (!scanners) return false;
+    if (!spend(scan, 2 * text.length * scanners)) return true;
     const spans: number[] = [];
-    this.fragments().scan(text, 0, text.length, spans, undefined);
+    fragments.scan(text, 0, text.length, spans, undefined);
+    for (const matcher of matchers) if (!matcher.scan(text, 0, text.length, { spans }, scan.budget)) return true;
     if (!spans.length) return false;
     const tokens = jsonTokens(text);
     const ranges = merged(spans);
@@ -1980,8 +2061,8 @@ export class SentSecrets {
    *
    * What returns is what was checked, and only JSON data: strings, numbers, booleans, null,
    * plain objects and arrays, a fresh built-in Uint8Array, and error copies. A caller's container
-   * is returned as it stands only as verified plain data, so a later read returns the same
-   * values: its prototype is Object.prototype, Array.prototype or null, nothing on its chain is a
+   * is reused only for frozen plain data or a trusted value Connecta owns and freezes.
+   * Its prototype is Object.prototype, Array.prototype or null, nothing on its chain is a
    * toJSON, it holds no symbol field and an array no field but its indices (a hole checked
    * through its prototypes), every field is a data property this walk read, nothing in it
    * changed, and no toJSON or error getter the walk called ran after it was read. Anything else
@@ -2263,7 +2344,7 @@ export class SentSecrets {
       if (read) read.length = length;
       for (let index = 0; index < length; index++) {
         const descriptor = Object.getOwnPropertyDescriptor(item, index);
-        if (read && descriptor) read[index] = "value" in descriptor ? descriptor.value : REDACTED;
+        if (read) read[index] = descriptor ? ("value" in descriptor ? descriptor.value : REDACTED) : undefined;
         if (!descriptor) {
           if (!owned) dense = false;
           const found = owned ? undefined : inherited(item, String(index), WITHHELD_ACCESSOR);
@@ -2427,7 +2508,7 @@ export class SentSecrets {
       put(writable(frame), slot, child && child.target === next && child.copy ? child.copy : next);
     }
     for (const frame of copied) writable(frame);
-    for (const [frame, at] of standing) if (at < calls) writable(frame);
+    for (const [frame, at] of standing) if (at < calls || (!reached && !frozen)) writable(frame);
     for (let index = 0; index < parts.length; index++) {
       const next = safe[index]!;
       const kind = kinds[index]!;

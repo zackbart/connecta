@@ -354,7 +354,7 @@ Eve 0.88.1 and later pin undici 8.12.3, so the app no longer needs its own undic
 override. Remove `"eve": { "undici": "8.12.3" }` from an npm app's `overrides`, or
 `"eve@0.86.0>undici": "8.12.3"` from a pnpm app's `pnpm-workspace.yaml`, then
 reinstall, commit the lockfile and audit the app. The server's optional undici
-6.29.1 peer is a separate dependency and keeps its exact pin.
+6.29.2 peer is a separate dependency and keeps its exact pin.
 
 Eve 0.87 through 0.90 also changed app code the helper does not own. Review every
 intervening release in the

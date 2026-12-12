@@ -423,6 +423,48 @@ it("reads content coding names without regard to case, alone and in a list", asy
   }
 });
 
+it("rejects the read of a decoded body whose connection resets mid-body and raises nothing on the process", async () => {
+  const raised: unknown[] = [];
+  let signalRaised = () => {};
+  const raisedOnce = new Promise<void>((resolve) => (signalRaised = resolve));
+  const note = (error: unknown) => {
+    raised.push(error);
+    signalRaised();
+  };
+  process.on("uncaughtException", note);
+  process.on("unhandledRejection", note);
+  onTestFinished(() => {
+    process.off("uncaughtException", note);
+    process.off("unhandledRejection", note);
+  });
+  const encoded = gzipSync(
+    Buffer.from(Array.from({ length: 200_000 }, (_, index) => `w${index % 4000}-${(index * 7919) % 65521}`).join(" ")),
+  );
+  const server = createServer((_, response) => {
+    response.writeHead(200, { "content-encoding": "gzip" });
+    response.write(encoded.subarray(0, encoded.length / 2), () =>
+      setTimeout(() => response.socket?.resetAndDestroy(), 20),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+  const url = new URL(`http://127.0.0.1:${(server.address() as { port: number }).port}/`);
+  const sender = createNodeGuardedTransport();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const response = await sender.send(url, {});
+    const read = response.text().then(
+      () => "resolved",
+      () => "rejected",
+    );
+    expect(await Promise.race([read, raisedOnce.then(() => "raised")]), `attempt ${attempt}`).toBe("rejected");
+  }
+  expect(raised).toEqual([]);
+});
+
 it("INV-7: a cancelled learned send settles only after its own DNS resolver drains", async () => {
   let drained = false;
   const queries: Array<() => void> = [];

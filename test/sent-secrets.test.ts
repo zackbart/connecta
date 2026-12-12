@@ -158,7 +158,7 @@ describe("call-scoped sent credentials", () => {
     expect(scrub("hunter22", "hunter22 opens this line")).toBe("[redacted] opens this line");
   });
 
-  it("INV-5: ordinary diagnostics and results keep their text, and plain results their identity", () => {
+  it("INV-5: ordinary diagnostics and results keep their text, including copied plain results", () => {
     const secrets = new SentSecrets();
     secrets.add(SECRET);
     const error = new ConnectorCallError("invalid_args", "The token field requires an ordinary repository name.");
@@ -167,7 +167,7 @@ describe("call-scoped sent credentials", () => {
     expect(safe).not.toBe(error);
     expect(safe).toBeInstanceOf(ConnectorCallError);
     expect([safe.code, safe.message, safe.retryable]).toEqual([error.code, error.message, error.retryable]);
-    expect(secrets.redact(result)).toBe(result);
+    expect(secrets.redact(result)).toEqual(result);
   });
 
   it("INV-5: a minted input key stays a key, and a credential spelling it is still redacted in every value position", () => {
@@ -878,8 +878,8 @@ describe("call-scoped sent credentials", () => {
       sparse[2] = 3;
       Object.freeze(sparse);
       for (const item of [open, shallow, sparse]) {
-        expect(secrets.redact(item)).toBe(item);
-        expect(secrets.redact(item)).toBe(item);
+        expect(secrets.redact(item)).toEqual(item);
+        expect(secrets.redact(item)).toEqual(item);
       }
       expect(walk).toHaveBeenCalledTimes(6);
     });
@@ -2269,10 +2269,10 @@ describe("INV-5: the output walk's bounds", () => {
   it("visits 1,048,576 structured entries in one call and withholds a container past them whole", () => {
     const secrets = credentialSet();
     const fits = { list: Array.from({ length: 1_048_575 }, () => null) };
-    expect(secrets.redact(fits)).toBe(fits);
+    expect(secrets.redact(fits).list).toHaveLength(1_048_575);
     expect(secrets.redact({ list: Array.from({ length: 1_048_576 }, () => null) })).toEqual({ list: "[redacted]" });
     const shared = { first: Array.from({ length: 1_048_573 }, () => null), second: [null] };
-    expect(secrets.redact(shared)).toBe(shared);
+    expect(secrets.redact(shared).second).toEqual([null]);
     const over = secrets.redact({ first: Array.from({ length: 1_048_573 }, () => null), second: [null, null] });
     expect(over.first).toHaveLength(1_048_573);
     expect(over.second).toBe("[redacted]");
@@ -2291,7 +2291,7 @@ describe("INV-5: the output walk's bounds", () => {
       return [depth, value];
     };
     const fits = chain(513);
-    expect(secrets.redact(fits)).toBe(fits);
+    expect(innermost(secrets.redact(fits))).toEqual([513, "public words"]);
     expect(innermost(secrets.redact(chain(514)))).toEqual([513, "[redacted]"]);
   });
 
@@ -2317,7 +2317,7 @@ describe("INV-5: the output walk's bounds", () => {
       return [levels, value];
     };
     const kept = { field: nested("public words", 17) };
-    expect(secrets.redact(kept)).toBe(kept);
+    expect(secrets.redact(kept)).toEqual(kept);
     expect(leaf(secrets.redact({ field: nested("secret-value-0001", 17) }).field)).toEqual([17, "[redacted]"]);
     expect(leaf(secrets.redact({ field: nested("public words", 18) }).field)).toEqual([8, "[redacted]"]);
   });
@@ -2600,7 +2600,7 @@ describe("sent-secret decoding layers and thresholds", () => {
     const secrets = credentialSet("credential-value-0001");
     secrets.identifier("identifier-value-0001");
     const fits = [..."[[[[", ".".repeat(268_435_451)];
-    expect(secrets.redact(fits)).toBe(fits);
+    expect(secrets.redact(fits)).toEqual(fits);
     expect(secrets.redact(["[", ".".repeat(268_435_455)])).toEqual(["[", "[redacted]"]);
   }, 180_000);
 
@@ -2983,12 +2983,12 @@ describe("sent-secret match spans and replacement", () => {
     );
   });
 
-  it("spends no work on a token check when no form is fragment-indexed", () => {
+  it("charges nested JSON syntax and decoded views to the short-value budget", () => {
     const secrets = new SentSecrets();
     secrets.arguments({ v: "wxyz" }, { type: "object", properties: { v: { writeOnly: true } } });
     const lane = (units: number) => ({ a: `[${".".repeat(units - 1)}`, b: '["public-words"]' });
-    expect(secrets.redact(lane(67_108_734))).toEqual({ a: "[redacted]", b: '["public-words"]' });
-    expect(secrets.redact(lane(67_108_735))).toEqual({ a: "[redacted]", b: '["[redacted]"]' });
+    expect(secrets.redact(lane(67_108_648))).toEqual({ a: "[redacted]", b: '["public-words"]' });
+    expect(secrets.redact(lane(67_108_649))).toEqual({ a: "[redacted]", b: '["[redacted]"]' });
   }, 60_000);
 });
 
@@ -3740,8 +3740,8 @@ describe("the sent-secret set and what registers in it", () => {
 
       const blob = { uri: "file:///report", blob: encoded };
       const walked = credential(UNRELATED);
-      expect(walked.redact(blob)).toBe(blob);
-      expect(walked.redact(blob)).toBe(blob);
+      expect(walked.redact(blob)).toEqual(blob);
+      expect(walked.redact(blob)).toEqual(blob);
       walked.add(CRED);
       expect(walked.redact(blob)).toEqual({ uri: "file:///report", blob: MARKER });
     });
@@ -3873,7 +3873,7 @@ describe("the sent-secret set and what registers in it", () => {
       expect(encoded.length).toBeGreaterThanOrEqual(4_096);
       expect(encoded).not.toContain("wxyz");
       const blob = { uri: "file:///report", blob: encoded };
-      expect(secrets.redact(blob, "envelope")).toBe(blob);
+      expect(secrets.redact(blob, "envelope")).toEqual(blob);
       expect(secrets.redact(blob)).toEqual({ uri: "file:///report", blob: MARKER });
     });
   });
@@ -4392,7 +4392,7 @@ describe("the sent-secret output walk", () => {
     expect(secrets.redact(looped)).toEqual(["public words", "[redacted]"]);
     const shared = { text: "public words" };
     const repeated = { first: shared, second: [shared, shared] };
-    expect(secrets.redact(repeated)).toBe(repeated);
+    expect(secrets.redact(repeated)).toEqual(repeated);
   });
 
   it("withholds a container whose proxy trap throws, and keeps its neighbours", () => {
@@ -4608,11 +4608,11 @@ describe("the sent-secret output walk", () => {
       get: () => (getter.reads++, KEY),
       enumerable: true,
     });
-    expect(secrets.redact(extra)).toBe(extra);
+    expect(secrets.redact(extra)).toEqual(["public words"]);
     expect(getter.reads).toBe(0);
   });
 
-  it("fills a hole from its prototypes: a data field checked and copied in, an accessor withheld unread, nothing leaving it a hole", () => {
+  it("fills a hole from its prototypes: a data field checked and copied in, an accessor withheld unread, missing entries become own undefined values", () => {
     const secrets = credentials();
     const getter = counter();
     const withHole = () => {
@@ -4634,12 +4634,12 @@ describe("the sent-secret output walk", () => {
     expect(filled(holed({ 1: { value: `x ${KEY}` } }))).toEqual([true, "x [redacted]", 3]);
     expect(filled(holed({ 1: { value: "public middle" } }))).toEqual([true, "public middle", 3]);
     expect(filled(holed({ 1: { get: () => (getter.reads++, "public middle") } }))).toEqual([true, "[redacted]", 3]);
-    expect(filled(holed({}))).toEqual([false, undefined, 3]);
+    expect(filled(holed({}))).toEqual([true, undefined, 3]);
     expect(getter.reads).toBe(0);
     const plain = withHole();
     const kept = secrets.redact(plain);
-    expect(kept).toBe(plain);
-    expect(1 in kept).toBe(false);
+    expect(kept).toEqual(plain);
+    expect(Object.hasOwn(kept, 1)).toBe(true);
   });
 
   it("writes copies as writable, configurable data properties, enumerable as they were, without throwing on a frozen original or running an inherited setter", () => {
@@ -5486,7 +5486,7 @@ describe("INV-5: what the checker returns is what it read and matched, in copies
     expect(Object.getPrototypeOf(copy["prototypes"])).toBe(Object.prototype);
   });
 
-  it("returns a copy of every container read before a toJSON or an error's getter ran, and the caller's own after the last", () => {
+  it("returns a copy of every container read before a toJSON or an error's getter ran, and copies mutable fields read afterwards", () => {
     const root: Record<string, unknown> = { before: { a: "public words" }, list: ["public words"] };
     root["late"] = {
       toJSON() {
@@ -5504,7 +5504,8 @@ describe("INV-5: what the checker returns is what it read and matched, in copies
     expect(shown(copy)).toBe(
       '{"before":{"a":"public words"},"list":["public words"],"late":1,"after":{"b":"public words"}}',
     );
-    expect(copy["after"]).toBe(after);
+    expect(copy["after"]).not.toBe(after);
+    expect(copy["after"]).toEqual(after);
     const holder = { a: "public words" };
     class Detailed extends Error {
       get detail() {
@@ -5517,7 +5518,8 @@ describe("INV-5: what the checker returns is what it read and matched, in copies
     expect(failure["holder"]).toEqual({ a: "public words" });
     expect(failure["holder"]).not.toBe(holder);
     const plain = { a: "public words", list: ["public words"] };
-    expect(credential().redact(plain)).toBe(plain);
+    expect(credential().redact(plain)).not.toBe(plain);
+    expect(credential().redact(plain)).toEqual(plain);
   });
 
   it("checks a number literal in nested JSON as written when it does not read back as its value", () => {
@@ -5652,5 +5654,37 @@ describe("INV-5: what the checker returns is what it read and matched, in copies
     }) as Record<string, unknown>;
     expect([Object.getPrototypeOf(matched), Object.getPrototypeOf(after["bare"])]).toEqual([null, null]);
     expect(shown(matched)).toBe('{"a":"public words","b":"x [redacted]"}');
+  });
+
+  it("withholds JSON inside a string whose syntax and leaves together hold a short value or an identifier", () => {
+    const short = submitted('9,"b');
+    expect(short.redact({ body: '{"a":9,"b":1}' })).toEqual({ body: "[redacted]" });
+    expect(short.redact({ body: '{"a":9,"c":1}' })).toEqual({ body: '{"a":9,"c":1}' });
+    expect(short.redact({ body: '{"a":9,"b":1}' }, "envelope")).toEqual({ body: '{"a":9,"b":1}' });
+    const identified = new SentSecrets();
+    identified.identifier('client-77","x":"tail-0001');
+    expect(identified.text('{"id":"client-77","x":"tail-0001"}')).toBe("[redacted]");
+    expect(identified.text('{"id":"client-77","x":"tail-0002"}')).toBe('{"id":"client-77","x":"tail-0002"}');
+  });
+  it("matches a credential split across the base64 of two adjacent leaves", () => {
+    const credential = "Kq7Vm2Xw9Rt4Lp";
+    const secrets = new SentSecrets();
+    secrets.add(credential);
+    const result = secrets.redact({ first: btoa(`qq${credential.slice(0, 7)}`), second: btoa(credential.slice(7)) });
+    expect(result).toEqual({ first: "[redacted]", second: "[redacted]" });
+  });
+
+  it("matches base64 of a credential glued to a leading base64 unit", () => {
+    const secrets = new SentSecrets();
+    secrets.add("Kq7Vm2Xw9Rt4Lp6Z");
+    expect(secrets.redact(`x${btoa("qqKq7Vm2Xw9Rt4Lp6Z")}`)).toBe("[redacted]");
+  });
+
+  it("copies the data read from mutable containers before serialization", () => {
+    const value = new Proxy(
+      { a: "checked" },
+      { get: (target, key, receiver) => (key === "a" ? KEY : Reflect.get(target, key, receiver)) },
+    );
+    expect(JSON.stringify(credential().redact({ value }))).toBe('{"value":{"a":"checked"}}');
   });
 });
