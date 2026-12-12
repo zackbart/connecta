@@ -10,6 +10,7 @@ import fixture from "./fixtures/access-tokens-v023.json";
 import { calcApi, fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
 import { machineAuth, TEST_MACHINE_NAMESPACE } from "./helpers/machine-auth.js";
+import { carries, recordingLogger, refusingStorage } from "./helpers/refusing-storage.js";
 
 const BASE = "https://connecta.test";
 const REVISION = expect.stringMatching(/^[A-Za-z0-9_-]{22}$/u);
@@ -286,6 +287,44 @@ describe("token slot mutations over HTTP", () => {
     return body.agents[0]!;
   }
   const answer = async (response: Response) => ({ status: response.status, body: await response.json() });
+
+  it("answers a list, rotation or revocation the store cannot serve with fixed text and 500", async () => {
+    const marker = "backend-detail-3a8e";
+    const { storage, refuse } = refusingStorage(memoryStorage(), marker);
+    const { logger, lines } = recordingLogger();
+    const app = createTestConnecta({
+      connectors: [],
+      auth: human,
+      maintainers,
+      agents: ["simon"],
+      storage,
+      logger,
+      accessTokens: accessTokens(storage),
+    });
+    try {
+      const { revision: rev } = await revision(app);
+      refuse(true);
+      const json = "application/json";
+      for (const request of [
+        mutation("GET", "/ui/access-tokens"),
+        mutation("POST", "/ui/access-tokens/simon", { body: JSON.stringify({ expect: rev }), contentType: json }),
+        mutation("DELETE", "/ui/access-tokens/simon", { body: JSON.stringify({ expect: rev }), contentType: json }),
+      ]) {
+        const response = await app.fetch(request);
+        expect({ status: response.status, body: await response.text() }, request.method).toEqual({
+          status: 500,
+          body: '{"error":"Access token operation failed; check storage"}',
+        });
+        expect(carries(response.headers, marker)).toBe(false);
+      }
+      expect(lines.filter(([event]) => event === "[connecta] access token operation failed")).toHaveLength(3);
+      expect(carries(lines, marker)).toBe(false);
+      refuse(false);
+      expect(await revision(app)).toEqual({ name: "simon", state: "none", revision: rev });
+    } finally {
+      await app.close();
+    }
+  });
 
   it("INV-4: names the slot revision once, as a small JSON body or a DELETE query, read only for an authorized maintainer", async () => {
     const storage = memoryStorage();

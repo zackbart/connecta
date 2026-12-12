@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { accessTokens } from "../src/access-tokens.js";
 import { api } from "../src/connectors/api.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
-import { mcpRpc } from "./fixtures/http.js";
+import { fakeClerkAuth, mcpRpc } from "./fixtures/http.js";
 import { bindCallback, callbackAuth } from "./fixtures/oauth.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
@@ -478,6 +479,126 @@ describe("server route contracts", () => {
       expectPrivateJson(preflight);
       expect(preflight.status).toBe(405);
       expect(await preflight.text()).toBe('{"error":"method not allowed"}');
+    }
+  });
+
+  it("admits a management write only with an Origin equal to the deployment's serialized origin", async () => {
+    const owner = { namespace: "clerk:test", id: "owner" };
+    const refusal = '{"error":"same-origin request required"}';
+    const writes = (base: string): Array<[string, string, string | undefined]> => [
+      ["PUT", `${base}/ui/credentials/surface`, JSON.stringify({ value: "origin-check-secret-2207" })],
+      ["POST", `${base}/ui/credentials/surface/test`, undefined],
+      ["DELETE", `${base}/ui/credentials/surface`, undefined],
+      ["POST", `${base}/ui/oauth/surface`, undefined],
+      ["DELETE", `${base}/ui/oauth/surface`, undefined],
+      ["POST", `${base}/ui/access-tokens/simon`, JSON.stringify({ expect: "A".repeat(22) })],
+      ["DELETE", `${base}/ui/access-tokens/simon`, JSON.stringify({ expect: "A".repeat(22) })],
+    ];
+    const deployment = (publicUrl?: string) => {
+      const storage = memoryStorage();
+      const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
+      const connecta = createTestConnecta({
+        connectors: [surfaceConnector()],
+        auth: { ...fakeClerkAuth({ userId: owner.id }), activityActorNamespace: owner.namespace },
+        maintainers: [owner],
+        agents: ["simon"],
+        storage,
+        logger: silentLogger,
+        vault,
+        accessTokens: accessTokens(storage),
+        ...(publicUrl === undefined ? {} : { publicUrl }),
+      });
+      return { connecta, vault };
+    };
+    const send = async (
+      connecta: ReturnType<typeof createTestConnecta>,
+      [method, url, body]: [string, string, string | undefined],
+      origins: readonly string[],
+    ) => {
+      const headers = new Headers({ Authorization: "Bearer clerk-operator", "Content-Type": "application/json" });
+      for (const origin of origins) headers.append("Origin", origin);
+      const response = await connecta.fetch(new Request(url, { method, headers, ...(body ? { body } : {}) }));
+      return { status: response.status, body: await response.text() };
+    };
+    const answers = async (
+      connecta: ReturnType<typeof createTestConnecta>,
+      base: string,
+      origins: readonly string[],
+    ): Promise<Array<number | "refused">> => {
+      const outcomes: Array<number | "refused"> = [];
+      for (const write of writes(base)) {
+        const answer = await send(connecta, write, origins);
+        outcomes.push(answer.status === 403 && answer.body === refusal ? "refused" : answer.status);
+      }
+      return outcomes;
+    };
+    const mcpRefuses = async (connecta: ReturnType<typeof createTestConnecta>, origins: readonly string[]) => {
+      const headers = new Headers({ "Content-Type": "application/json" });
+      for (const origin of origins) headers.append("Origin", origin);
+      const response = await connecta.fetch(new Request(`${BASE}/mcp`, { method: "POST", headers, body: "{}" }));
+      return response.status === 403 && (await response.text()).includes("-33005");
+    };
+
+    const refused: Array<readonly string[]> = [
+      [],
+      [""],
+      ["null"],
+      ["https://connecta.test/"],
+      ["https://connecta.test/ui/credentials"],
+      ["https://connecta.test?from=page"],
+      ["https://connecta.test#top"],
+      ["https://alice:secret@connecta.test"],
+      ["https://connecta.test:443"],
+      ["https://CONNECTA.TEST"],
+      ["HTTPS://connecta.test"],
+      ["http://connecta.test"],
+      ["https://connecta.test.attacker.example"],
+      ["https://connecta.test", "https://connecta.test"],
+    ];
+    const admitted: Array<readonly string[]> = [["https://connecta.test"], [" https://connecta.test\t"]];
+    const allRefused = writes(BASE).map(() => "refused");
+    const allServed = [200, 400, 204, 200, 204, 409, 409];
+
+    const { connecta, vault } = deployment(BASE);
+    try {
+      for (const origins of refused) {
+        expect(await answers(connecta, BASE, origins), JSON.stringify(origins)).toEqual(allRefused);
+        expect(await mcpRefuses(connecta, origins), JSON.stringify(origins)).toBe(origins.length > 0);
+      }
+      expect(await vault.metadata("surface")).toBeNull();
+      for (const origins of admitted) {
+        expect(await answers(connecta, BASE, origins), JSON.stringify(origins)).toEqual(allServed);
+        expect(await mcpRefuses(connecta, origins), JSON.stringify(origins)).toBe(false);
+      }
+    } finally {
+      await connecta.close();
+    }
+
+    const casedPublicUrl = deployment("https://Connecta.TEST/app/");
+    try {
+      expect(await answers(casedPublicUrl.connecta, BASE, ["https://connecta.test"])).toEqual(allServed);
+      expect(await answers(casedPublicUrl.connecta, BASE, ["https://Connecta.TEST"])).toEqual(allRefused);
+    } finally {
+      await casedPublicUrl.connecta.close();
+    }
+
+    const fromRequest = deployment();
+    try {
+      for (const [base, accepted, refusedOrigins] of [
+        [BASE, "https://connecta.test", ["https://connecta.test/", "https://other.example", "http://connecta.test"]],
+        [
+          "http://localhost:8787",
+          "http://localhost:8787",
+          ["http://localhost", "http://localhost:8787/", "http://127.0.0.1:8787"],
+        ],
+      ] as const) {
+        expect(await answers(fromRequest.connecta, base, [accepted]), accepted).toEqual(allServed);
+        for (const origin of refusedOrigins) {
+          expect(await answers(fromRequest.connecta, base, [origin]), origin).toEqual(allRefused);
+        }
+      }
+    } finally {
+      await fromRequest.connecta.close();
     }
   });
 

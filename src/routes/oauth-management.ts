@@ -84,7 +84,7 @@ function oauthManagementRequest(context: RouteContext, connectorId: string): Eff
       if (error instanceof OAuthRevocationError && !Result.isFailure(invalidated)) {
         return privateJson({ state: "auth_required", code: "oauth_revocation_failed" });
       }
-      return yield* refuse("OAuth disconnect failed", 400);
+      return yield* refuse("OAuth disconnect failed", 500);
     }
     return new Response(null, {
       status: 204,

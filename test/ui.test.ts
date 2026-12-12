@@ -29,6 +29,7 @@ import { connectRequest, oauthVault } from "./fixtures/oauth.js";
 import { BASE, CLERK_OPTIONS, credentialRequest, makeCredentialConnecta, TOKEN } from "./fixtures/ui.js";
 import { createTestConnecta, fetchTestUiDetails, makeRegistry, required } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
+import { carries, recordingLogger, refusingStorage } from "./helpers/refusing-storage.js";
 
 const CALC_OPTIONS = { title: "Calculator", inputSchema: "object" } as const;
 
@@ -312,11 +313,64 @@ describe("status UI", () => {
 
     const disconnected = await credentialRequest(connecta, "/ui/oauth/oauth", { method: "DELETE" });
 
-    expect(disconnected.status).toBe(400);
+    expect(disconnected.status).toBe(500);
     await expect(disconnected.json()).resolves.toEqual({
       error: "OAuth disconnect failed",
     });
     expect(await storage.get(responseCacheKeys.generation("oauth"))).not.toBe("stale catalog");
+  });
+
+  it("answers OAuth management over a store that refuses every call with fixed text only", async () => {
+    const marker = "backend-detail-91c4";
+    const { storage, refuse } = refusingStorage(memoryStorage(), marker);
+    const { logger, lines } = recordingLogger();
+    const connector: Connector = {
+      id: "oauth",
+      kind: "mcp",
+      async listTools() {
+        return [];
+      },
+      async callTool() {
+        return null;
+      },
+      async disconnectAuth(ctx) {
+        await ctx.storage.delete("grant");
+      },
+      async finishAuth() {},
+      async verifyState() {
+        return true;
+      },
+      async startAuth() {
+        return { state: "auth_required" };
+      },
+    };
+    const connecta = createTestConnecta({
+      connectors: [connector],
+      auth: fakeClerkAuth(CLERK_OPTIONS),
+      storage,
+      vault: oauthVault(storage),
+      publicUrl: BASE,
+      logger,
+    });
+    try {
+      refuse(true);
+      const disconnected = await credentialRequest(connecta, "/ui/oauth/oauth", { method: "DELETE" });
+      expect({ status: disconnected.status, body: await disconnected.text() }).toEqual({
+        status: 500,
+        body: '{"error":"OAuth disconnect failed"}',
+      });
+      expect(carries(disconnected.headers, marker)).toBe(false);
+      const started = await credentialRequest(connecta, "/ui/oauth/oauth", { method: "POST" });
+      expect(started.status).toBe(200);
+      expect(carries(started.headers, marker)).toBe(false);
+      expect(carries(await started.json(), marker)).toBe(false);
+      expect(lines.filter(([event]) => event === "[connecta] OAuth disconnect failed")).toEqual([
+        ["[connecta] OAuth disconnect failed", expect.objectContaining({ connector: "oauth" })],
+      ]);
+      expect(carries(lines, marker)).toBe(false);
+    } finally {
+      await connecta.close();
+    }
   });
 
   it("keeps OAuth mutation same-origin, Clerk-only, and connector-scoped", async () => {

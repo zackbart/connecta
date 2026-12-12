@@ -9,6 +9,7 @@ import { observeAgentAdmission } from "../agent-observation.js";
 import { bindActivityRequest } from "../activity-request.js";
 import { closeScope } from "../runtime/connector-scope.js";
 import { executeLimits } from "../config.js";
+import { isExactOrigin } from "../exact-origin.js";
 import {
   oauthConnectUrl,
   oauthConnectLink,
@@ -656,15 +657,6 @@ export function createMcpRoute(opts: ServerOptions): {
   rejectOrigin(request: Request): Response | null;
 } {
   const configuredOrigins = opts.config.allowedOrigins;
-  const isExactOrigin = (value: unknown): value is string => {
-    if (typeof value !== "string") return false;
-    try {
-      const url = new URL(value);
-      return (url.protocol === "http:" || url.protocol === "https:") && url.origin === value;
-    } catch {
-      return false;
-    }
-  };
   const origins = new Set(
     configuredOrigins === undefined
       ? opts.config.publicUrl

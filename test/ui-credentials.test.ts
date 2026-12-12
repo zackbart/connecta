@@ -22,6 +22,8 @@ import {
 } from "./fixtures/ui.js";
 import { createTestConnecta, fetchTestUiDetails, TEST_VAULT_KEY } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
+import { carries, recordingLogger, refusingStorage } from "./helpers/refusing-storage.js";
+import { fakeSecretSource } from "./helpers/secret-source.js";
 
 describe("status UI credential management", () => {
   it("keeps a stored superset usable, testable, and flagged as leftover", async () => {
@@ -511,6 +513,107 @@ describe("credential writes", () => {
       const cleared = await credentialRequest(connecta, "/ui/credentials/vaulted", { method: "DELETE" });
       expect(cleared.status).toBe(204);
       expect(await vault.metadata("vaulted")).toBeNull();
+    } finally {
+      await connecta.close();
+    }
+  });
+
+  it("answers a save or clear the vault cannot complete with fixed text and 500, and its own input refusals with 400", async () => {
+    const marker = "backend-detail-6d1f";
+    const value = "valid-secret-9876";
+    const reference = "fake://team/crm/api-key";
+    const base = memoryStorage();
+    const { storage, refuse } = refusingStorage(base, marker);
+    const { logger, lines } = recordingLogger();
+    const connecta = createTestConnecta({
+      connectors: [
+        credentialConnector(),
+        api("multi", {
+          credential: {
+            label: "Service credentials",
+            fields: [
+              { name: "email", label: "Account email" },
+              { name: "apiKey", label: "API key" },
+            ],
+          },
+          tools: [],
+        }),
+      ],
+      auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
+      storage,
+      publicUrl: BASE,
+      logger,
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
+      secretSources: [fakeSecretSource({ entries: { [reference]: "resolved-secret-5521" } })],
+    });
+    const put = (path: string, body: unknown) =>
+      credentialRequest(connecta, path, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const answer = async (response: Response) => ({
+      status: response.status,
+      body: await response.text(),
+      headers: response.headers,
+    });
+    try {
+      expect((await put("/ui/credentials/vaulted", { value: "stored-before-7310" })).status).toBe(200);
+      refuse(true);
+      const saveRefused = { status: 500, body: '{"error":"credential could not be saved"}' };
+      const attempts: Array<[() => Promise<Response>, { status: number; body: string }]> = [
+        [() => put("/ui/credentials/vaulted", { value }), saveRefused],
+        [() => put("/ui/credentials/vaulted", { value, verify: "test" }), saveRefused],
+        [() => put("/ui/credentials/multi", { values: { email: "alice@example.com", apiKey: value } }), saveRefused],
+        [() => put("/ui/credentials/vaulted", { binding: { source: "fake", reference } }), saveRefused],
+        [
+          () => credentialRequest(connecta, "/ui/credentials/vaulted", { method: "DELETE" }),
+          { status: 500, body: '{"error":"credential could not be cleared"}' },
+        ],
+        [
+          () => credentialRequest(connecta, "/ui/credentials/vaulted/test", { method: "POST" }),
+          { status: 200, body: '{"ok":false,"failure":"failed"}' },
+        ],
+      ];
+      for (const [send, expected] of attempts) {
+        const response = await send().then(answer, () => ({ status: 0, body: "unanswered", headers: new Headers() }));
+        expect({ status: response.status, body: response.body }).toEqual(expected);
+        expect(carries(response.headers, marker)).toBe(false);
+      }
+      expect(lines.filter(([event]) => event === "[connecta] credential save failed")).toEqual(
+        ["vaulted", "vaulted", "multi", "vaulted"].map((connector) => [
+          "[connecta] credential save failed",
+          expect.objectContaining({ connector }),
+        ]),
+      );
+      expect(lines.filter(([event]) => event === "[connecta] credential clear failed")).toEqual([
+        ["[connecta] credential clear failed", expect.objectContaining({ connector: "vaulted" })],
+      ]);
+      expect(carries(lines, marker)).toBe(false);
+      expect(carries(lines, value)).toBe(false);
+      expect(carries(lines, "alice@example.com")).toBe(false);
+
+      refuse(false);
+      expect(await new CredentialVault(base, TEST_VAULT_KEY).getAll("vaulted")).toEqual({
+        value: "stored-before-7310",
+      });
+      const oversized = `sk_oversize_${"z".repeat(16_400)}`;
+      const tooLarge = await answer(await put("/ui/credentials/vaulted", { value: oversized }));
+      expect({ status: tooLarge.status, body: tooLarge.body }).toEqual({
+        status: 400,
+        body: '{"error":"Credential cannot exceed 16384 bytes"}',
+      });
+      const tooLargeFields = await answer(
+        await put("/ui/credentials/multi", { values: { email: "alice@example.com", apiKey: oversized } }),
+      );
+      expect({ status: tooLargeFields.status, body: tooLargeFields.body }).toEqual({
+        status: 400,
+        body: '{"error":"Credential cannot exceed 16384 bytes"}',
+      });
+      expect(carries(lines, "sk_oversize_")).toBe(false);
+      expect(await new CredentialVault(base, TEST_VAULT_KEY).getAll("vaulted")).toEqual({
+        value: "stored-before-7310",
+      });
     } finally {
       await connecta.close();
     }

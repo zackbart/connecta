@@ -1,5 +1,7 @@
 import type { ConnectorCredentialValues } from "./types.js";
 
+export class CredentialInputError extends Error {}
+
 /** A credential field read from a configured secret source instead of stored. */
 export interface CredentialBinding {
   /** The `id` of a source in `secretSources`. */

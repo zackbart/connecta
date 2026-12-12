@@ -10,14 +10,14 @@ import {
 } from "../credential-verification.js";
 import { closeScope } from "../runtime/connector-scope.js";
 import { withDeadlineEffect } from "../runtime/run.js";
-import type { CredentialBindings } from "../credential-contract.js";
+import { CredentialInputError, type CredentialBindings } from "../credential-contract.js";
 import { offersReferences, readCandidateIn, type StoredCredential } from "../credential-reads.js";
 import { ConnectorCallError } from "../errors.js";
 import { secretSourceMap, unresolvableBinding } from "../secret-resolution.js";
 import { admitReference, type SecretSources } from "../secret-source.js";
 import type { ConnectorCredentialConfig, ConnectorCredentialValues, CredentialFailureClass } from "../types.js";
 import { Answer, authorizedPerson, refuse, serveOperator, managementRegistry } from "./operator.js";
-import { boundedText, mayManageConnector, isSameOrigin, msg, privateJson, type RouteContext } from "./shared.js";
+import { boundedText, mayManageConnector, isSameOrigin, privateJson, type RouteContext } from "./shared.js";
 
 interface CredentialInput {
   kind: "single" | "multiple";
@@ -350,7 +350,13 @@ function credentialRequest(
               ? vault.set(connectorId, input.values.value!, updatedBy, owner)
               : vault.setAll(connectorId, input.values, updatedBy, owner),
         catch: (error) => error,
-      }).pipe(Effect.catch((error) => refuse(msg(error), 400)));
+      }).pipe(
+        Effect.catch((error) => {
+          if (error instanceof CredentialInputError) return refuse(error.message, 400);
+          logFailure(opts.config.logger, "credential save failed", failureRecord({ connector: connectorId }, error));
+          return refuse("credential could not be saved", 500);
+        }),
+      );
       const { revision, ...saved } = metadata;
       const verification = yield* record(verify === "test" ? "ok" : "unverified", revision);
       yield* Effect.promise(() => registry.invalidateStored(connectorId));
@@ -367,7 +373,15 @@ function credentialRequest(
           { status: 409 },
         );
       }
-      yield* Effect.promise(() => vault.delete(connectorId, owner));
+      yield* Effect.tryPromise({
+        try: () => vault.delete(connectorId, owner),
+        catch: (error) => error,
+      }).pipe(
+        Effect.catch((error) => {
+          logFailure(opts.config.logger, "credential clear failed", failureRecord({ connector: connectorId }, error));
+          return refuse("credential could not be cleared", 500);
+        }),
+      );
       yield* record(null);
       yield* Effect.promise(() => registry.invalidateStored(connectorId));
       return new Response(null, {
