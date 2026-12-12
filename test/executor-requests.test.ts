@@ -197,3 +197,8 @@ describe.skipIf(!worker)("execute_code across separate Worker requests", () => {
     expect(await status()).toMatchObject({ tight: { active: 0, queued: 0 }, failures: [] });
   }, 30_000);
 });
+
+it("runs execute_code across separate requests against the executor Worker whenever it runs in workerd, never skipping silently", () => {
+  const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  expect(inWorkerd ? worker !== undefined : true).toBe(true);
+});

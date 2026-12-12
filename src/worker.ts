@@ -1,5 +1,3 @@
-// The upstream sandbox, with request-owned loader/RPC handles. A guest's
-// deadline cannot clean up after the parent response has already ended.
 import { Deferred, Effect, Exit, Scope } from "effect";
 import { admit } from "./runtime/admission.js";
 import { detach, runEdge } from "./runtime/run.js";
@@ -14,12 +12,10 @@ import { parse, type Node } from "acorn";
 import { guestInitializer, guestPrelude, guestPromiseInitializer, isolateGuestProgram } from "./guest-runtime.js";
 import { bestEffort } from "./failure.js";
 
-/** Private RPC identity; published executor results contain only host facts. */
 type WorkerRunResult = ExecuteResult & {
   failure?: NonNullable<ExecuteResult["failure"]> & { failureId?: string };
 };
 
-/** Parse guest syntax before rewriting imports; strings and regexes are data. */
 function routeGuestImports(source: string): string {
   const offsets: number[] = [];
   const visit = (node: Node) => {
@@ -35,9 +31,6 @@ function routeGuestImports(source: string): string {
     sourceType: "module",
     locations: true,
   });
-  // Closing the parentheses and adding statements must never create module
-  // code outside this one expression. Check the assembled splice, including
-  // comments and all grouping parentheses, before the loader sees any source.
   if (module.body.length !== 1 || module.body[0]?.type !== "ExportDefaultDeclaration") {
     throw new SyntaxError("A Worker program must contain exactly one expression.");
   }
@@ -48,28 +41,18 @@ function routeGuestImports(source: string): string {
   return source;
 }
 
-interface WorkerExecutorOptions {
+export interface WorkerExecutorOptions {
   loader: DynamicWorkerExecutorOptions["loader"];
   timeout?: number;
   admission?: AdmissionControllerOptions;
 }
 
-/**
- * The guest deadline when `timeout` is unset: below `execute.watchdogMs`, and
- * so below the 60 s MCP clients give one request. Upstream's own default is
- * that 60 s, which races them.
- */
 const DEFAULT_TIMEOUT_MS = 50_000;
 const DEFAULT_QUEUE_TIMEOUT_MS = 40_000;
 
 /** Loader-only upstream sandbox whose lease disposes handles at run end. */
 export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecutor {
   const timeoutMs = options.timeout ?? DEFAULT_TIMEOUT_MS;
-  // One pool per executor, so per isolate. A queued run may wait most of a
-  // default guest deadline: programs spend it awaiting host calls, and a
-  // five-second wait refused nearly every run queued behind one. The wait
-  // spends the request's response ceiling, so it stops short enough to leave
-  // the run time to work and the refusal time to reach the client.
   const admission = new AdmissionController(
     options.admission ?? {
       concurrency: 2,
@@ -90,8 +73,6 @@ export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecuto
       let runEnded = false;
       let hostProviders: ExecutorProvider[] | undefined;
       const hostFailures = new Map<string, InvocationFailure["details"]>();
-      // An upstream evaluation can remain pending after disposal. Its
-      // dispatchers retain only these forwarders, detached on lease release.
       const forward =
         (index: number, name: string) =>
         (...args: unknown[]) =>
@@ -114,7 +95,6 @@ export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecuto
                   if (error instanceof InvocationFailure && !released && !runEnded) {
                     const failureId = crypto.randomUUID();
                     hostFailures.set(failureId, error.details);
-                    // Guest hooks receive a copy; authority remains in this map.
                     return {
                       ok: false,
                       error: {
@@ -131,13 +111,7 @@ export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecuto
               }),
             ),
           );
-      // The SDK prepares its source/dispatchers against this inert loader.
-      // Actual Loader and RPC acquisition belongs to the native program below.
       let prepared: { load: () => object; args?: unknown[] | undefined } | undefined;
-      // Upstream 0.5.5+ answers every host call that settles after its
-      // evaluate() with a late-call error. Its inert evaluate stays pending
-      // until the native evaluation ends, so the SDK's gate stays open for the
-      // whole run and closes once the run is over or the lease is released.
       let evaluating: (() => void) | undefined;
       const evaluated = new Promise<void>((resolve) => {
         evaluating = resolve;
@@ -166,8 +140,6 @@ export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecuto
               if (released) throw new Error("Executor lease was already released.");
               const definition = args[0] as { modules?: Record<string, unknown> };
               const source = definition?.modules?.["executor.js"];
-              // Keep guest source in its own module, outside the lexical scope of
-              // RPC dispatchers and retained host-failure identities.
               if (typeof source !== "string" || !executableCode || !hostProviders)
                 throw new Error("Worker executable module was unavailable.");
               const index = source.indexOf(executableCode);
@@ -252,13 +224,10 @@ export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecuto
                 isolated = isolated.replace(provider.prelude, call);
                 firstInitializer ||= call;
               }
-              // Successive preludes share lexical bindings in both executors.
               const captureGuest = preludes.includes(guestPrelude());
               const initializer = preludes.length
                 ? `const __connecta_initialize = (${names}) => {\n${preludes.map((prelude) => (prelude === guestPrelude() ? "__connecta_guest_initialize(connecta);" : prelude)).join("\n")}\n};\n`
                 : "";
-              // Runner modules are inaccessible to guest imports. The callback has
-              // no lexical access to initialization or RPC dispatchers.
               const programName = guest ? "__connecta_user_program" : "__connecta_program";
               const imports =
                 'import Runner from "./connecta-runner.js";\nimport program from "./connecta-guest.js";\n';
@@ -271,9 +240,6 @@ if (typeof process !== "undefined" && typeof process.getBuiltinModule === "funct
     value: name => builtinAllowed(name) ? getBuiltin(name) : undefined });
 }
 `;
-              // ESM evaluates the first dependency completely before the next.
-              // This module has no guest dependency; its references and retained
-              // failures stay private, and guest imports cannot reach its export.
               const captures = `
 const {
   NativeError, NativeWeakMap, NativeProxy, NativePromise, NativeUint8Array, NativeArrayBuffer,
@@ -340,7 +306,6 @@ const {
                 )
                 .replaceAll("Promise.race(", "race(")
                 .replaceAll("new Promise(", "new NativePromise(");
-              // Recompute the insertion point after changing the generated runner.
               const setup = firstInitializer
                 ? isolated.indexOf(firstInitializer)
                 : isolated.indexOf("    try {\n      const result = await race");
@@ -403,9 +368,6 @@ const {
           executed = true;
           return Effect.gen(function* () {
             hostProviders = providers;
-            // Extract the fixed wrapper from the original source. Upstream may
-            // wrap invalid syntax as a bare body; that must not turn an attempted
-            // module escape into runnable statements or shift guest locations.
             guestProgram = isolateGuestProgram(code.trim());
             executableCode = normalizeCode(code);
             const original = executableCode.indexOf(code.trim());
@@ -423,14 +385,11 @@ const {
                     loader,
                     timeout: timeoutMs,
                   }).execute(code, detached);
-                  // The SDK's own result, which settles only after endUpstream(),
-                  // carries nothing; the native evaluation below owns the outcome.
                   upstream.catch(() => undefined);
                   return Promise.race([upstream, evaluated.then(() => undefined)]);
                 },
                 catch: (error) => error,
               });
-              // Provider validation can return before the SDK reaches its loader.
               if (setup !== undefined || !prepared) return setup ?? { result: undefined };
               const load = prepared.load;
               const args = prepared.args;
@@ -461,10 +420,6 @@ const {
                 );
                 yield* open();
                 return yield* Effect.tryPromise({
-                  // The RPC result owns any stubs the guest returned. Dispose it
-                  // on the native fulfillment itself, so a result that settles
-                  // after release or cancellation is disposed too, exactly once.
-                  // The plain fields the run reads stay intact.
                   try: () =>
                     Promise.resolve(
                       Reflect.apply(
@@ -484,8 +439,6 @@ const {
               if (outcome.failure) {
                 const failure = { ...outcome.failure };
                 const call = typeof failure.failureId === "string" ? hostFailures.get(failure.failureId) : undefined;
-                // Neither an unknown id nor a guest/RPC-supplied call record
-                // supplies typed host details. Strip the private id at the edge.
                 delete failure.call;
                 delete failure.failureId;
                 outcome.failure = { ...failure, ...(call ? { call } : {}) };
@@ -496,8 +449,6 @@ const {
             return yield* operation.pipe(
               Effect.catch((error) => {
                 const message = error instanceof Error ? error.message : "";
-                // Worker Loader erases the native SyntaxError type at its RPC edge.
-                // Match its startup diagnostic only; guest/downstream failures return normally.
                 const syntax =
                   /^Failed to start Worker:\nUncaught SyntaxError: ([^\n]*)\n\s+at connecta-guest\.js:(\d+):\d+$/.exec(
                     message,
@@ -548,8 +499,6 @@ const {
           hostProviders = undefined;
           prepared = undefined;
           hostFailures.clear();
-          // Only synchronous SDK disposers inhabit this scope. They run before
-          // release returns, even if evaluate never settles or a disposer throws.
           void detach(Scope.close(resources, Exit.void));
           Deferred.doneUnsafe(
             stopped,

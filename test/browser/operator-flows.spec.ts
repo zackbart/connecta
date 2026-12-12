@@ -629,7 +629,7 @@ test("INV-5: credential save encrypts the vault value and Test sends the saved s
   deployment.refuseSave(true);
   await card.getByRole("button", { name: "Save without testing", exact: true }).click();
   await expect(card.locator("#credentialNotice-vaulted")).toHaveText(
-    "Not saved. A value is empty or in the wrong format.",
+    "Not saved. Try again, or check the deployment log.",
   );
   expect(await page.content()).not.toContain("private storage failure");
   expect(deployment.credentialWrites()).toEqual(["insert"]);

@@ -4,6 +4,7 @@ import {
   type CredentialBinding,
   type CredentialBindings,
   type CredentialMetadata,
+  type CredentialSnapshot,
   type CredentialVault as Vault,
 } from "./credential-contract.js";
 import type { ConnectorCredentialValues, KVStorage } from "./types.js";
@@ -16,7 +17,7 @@ import { registerCredentialReads } from "./credential-reads.js";
 export { checkSecretSource, type SecretSourceConformanceCases } from "./secret-source-conformance.js";
 export { SecretSourceError } from "./secret-source.js";
 export type { SecretSource, SecretSourceFailure, SecretReferenceCheck, SecretResolveOptions } from "./secret-source.js";
-export type { CredentialBinding, CredentialBindings } from "./credential-contract.js";
+export type { CredentialBinding, CredentialBindings, CredentialSnapshot } from "./credential-contract.js";
 
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
@@ -41,8 +42,6 @@ interface CredentialPlaintext {
   revision: string;
   bindings?: CredentialBindings;
 }
-
-type Snapshot = { values: ConnectorCredentialValues; metadata: CredentialMetadata; bindings?: CredentialBindings };
 
 const SEALED_VERSION = "v1";
 
@@ -309,7 +308,7 @@ export class CredentialVault implements Vault {
   }
 
   /** The values, bindings and metadata of one save, from a single envelope read. */
-  async snapshot(connectorId: string, owner?: string): Promise<Snapshot | null> {
+  async snapshot(connectorId: string, owner?: string): Promise<CredentialSnapshot | null> {
     return snapshotOf(await this.read(connectorId, owner));
   }
 
@@ -420,7 +419,7 @@ const canonicalReads = {
   snapshot: CredentialVault.prototype.snapshot,
 };
 
-function snapshotOf(credential: CredentialPlaintext | null): Snapshot | null {
+function snapshotOf(credential: CredentialPlaintext | null): CredentialSnapshot | null {
   return (
     credential && {
       values: { ...credential.values },

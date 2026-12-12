@@ -64,3 +64,40 @@ describe("documentation byte budget", () => {
     expect(result.output).toContain('scripts/doc-budget.json:1: entry "documentation/gone.md" names no Markdown file');
   });
 });
+
+describe("changelog fragment links", () => {
+  const guide = "# Guide\n\n## Agent tokens\n";
+  const fragment = (target: string) => `---\ntype: fixed\n---\n\nSee [tokens](${target}).\n`;
+  const loose = { defaultCeiling: 1000, exempt: ["CHANGELOG.md"], ceilings: {} };
+
+  it("resolves a fragment's links from the repository root, where CHANGELOG.md lives", async () => {
+    const result = await check(
+      {
+        "CHANGELOG.md": "",
+        "documentation/auth.md": guide,
+        ".changes/tokens.md": fragment("documentation/auth.md#agent-tokens"),
+        "guides/notes.md": "See [tokens](../documentation/auth.md#agent-tokens).\n",
+      },
+      loose,
+    );
+    expect(result).toMatchObject({ status: 0, output: expect.stringContaining("documentation check passed") });
+  });
+
+  it.each([
+    ["../documentation/auth.md#agent-tokens", 'missing local target "../documentation/auth.md#agent-tokens"'],
+    ["documentation/auth.md#agent-token", 'missing fragment "#agent-token" in "documentation/auth.md"'],
+    ["other.md", 'missing local target "other.md"'],
+  ])("fails a fragment link to %s", async (target, message) => {
+    const result = await check(
+      {
+        "CHANGELOG.md": "",
+        "documentation/auth.md": guide,
+        ".changes/other.md": fragment("documentation/auth.md"),
+        ".changes/tokens.md": fragment(target),
+      },
+      loose,
+    );
+    expect(result.status).toBe(1);
+    expect(result.output).toContain(`.changes/tokens.md:5: ${message}`);
+  });
+});
