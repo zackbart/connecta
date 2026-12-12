@@ -15,6 +15,9 @@ and tag; choose the helper version matching your server release.
 npm install @zackbart/connecta-eve eve@^1.7.0
 ```
 
+For a release candidate of the server, install the matching helper with the
+`rc` tag: `npm install @zackbart/connecta-eve@rc eve@^1.7.0`.
+
 The server must declare your agent, admit it to the named pool and issue its
 agent token. See Connecta's [agent token setup](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#issue-rotate-or-revoke-an-agent-token).
 

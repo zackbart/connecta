@@ -354,7 +354,9 @@ These pointers honor endpoint and tool visibility and, under
 connectors.
 
 **Request-local index.** Repeated searches in one request reuse one index for
-the same catalog and filter; returned schemas are copies. Registry
+the same catalog and filter; returned schemas are copies. Once a call or
+search in a request has listed a connector's catalog, every later search and
+native listing in that request lists that same catalog. Registry
 invalidation (refresh, OAuth connect or disconnect, built-in vault set or clear)
 takes effect before the next discovery read in that request. A custom vault's
 mutations must also invalidate the registry. Changes from another process, and
@@ -1070,7 +1072,9 @@ connector that recently timed out or failed slowly may be skipped for up to 60
 seconds. A connector the budget never reached is `not_asked` and records no
 health, so the next search asks it; one another search is refreshing is
 `not_asked` with `retryAfterMs`. All are `retryable: true` and say to search
-with `connector` set to try it now, which bypasses the skip.
+with `connector` set to try it now, which bypasses the skip, except a skip
+whose recorded failure carried the downstream's wait (`Retry-After`): that one
+says to wait the rest of it, at most 60 seconds.
 A healthy connector whose catalog always takes more than 5 seconds can stay out
 of unscoped search until a scoped search or call warms it. A cached catalog
 does not check the credential: a revoked one can still list cached tools, while
@@ -1460,12 +1464,12 @@ an echo only to identify the target; a new call needs the original arguments.
 Submitted `writeOnly` values also join the call's output redaction: downstream
 text quoting them is redacted before any output, log, emit or stash, under the
 [output redaction](./auth.md#what-a-servers-errors-may-say) contract.
-Search, describe and native listing show every tool and schema name as the
-downstream listed it: a connector whose names a value sent in the same request
-would change is a non-retryable `connector_call_failed` catalog error for that
-request only, an unknown tool on it gets no `suggestions`, and its tools stay
-callable. A program's discovery is checked under the rules its result and logs
-pass.
+Search, describe and native listing check listed tool and schema names against
+private values already sent in this request. If redaction would change a
+checked name, that connector gets a non-retryable `connector_call_failed`
+catalog error for this request. Its tools stay callable and unknown tools omit
+suggestions. A program's final result and logs still redact values sent after
+discovery, including matches in previously returned names.
 
 Activity records refusals with a `friction` class (`tool_not_found`,
 `schema_retry`, `destructive_reroute`, `auth_required`) and clamps the

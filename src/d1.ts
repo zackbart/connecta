@@ -13,7 +13,7 @@ export interface D1DatabaseBinding {
   batch(statements: D1StatementBinding[]): Promise<{ meta: { changes?: number } }[]>;
 }
 
-interface D1StatementBinding {
+export interface D1StatementBinding {
   bind(...values: unknown[]): D1StatementBinding;
   all(): Promise<{ results: unknown[] }>;
   run(): Promise<{ meta: { changes?: number } }>;

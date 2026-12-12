@@ -2011,8 +2011,9 @@ match encodes `[redacted]`, which the next page refuses. Text paging refuses to
 continue when a changed secret set changes the text it counted.
 
 Redaction returns only checked JSON data and never mutates the caller's value.
-Plain objects and arrays pass as they stand only when verified plain. An error
-is copied as its own class, its stack and class accessors read once into
+Verified plain objects and arrays pass as they stand unless a `toJSON` or error
+getter ran after they were read, which makes them copies of what was read. An
+error is copied as its own class, its stack and class accessors read once into
 checked fields, and its `toJSON` never read. An object's own accessor is never
 invoked and is left out; an array index read through one is `[redacted]`.
 Functions and symbols become `[redacted]`; wrappers become their checked
@@ -2029,10 +2030,11 @@ every string of eight units or more and every run of adjacent shorter leaves
 reaching eight is withheld, and an argument tree that cannot be walked
 withholds all downstream text. One redaction call has a work budget of 64 Mi
 units with private values and 1 Gi with credentials alone; when the joined text
-does not fit, leaves are checked alone and seams between kept leaves 512 units
-deep on each side. It visits at most 512 containers deep and 1 Mi entries;
-whatever does not fit, and any cycle, is withheld whole. No limit throws or
-exposes a matcher diagnostic, and typed success outcomes remain.
+does not fit, leaves are checked alone and seams between kept leaves as deep on
+each side as the widest identifier form, at least 512 units. It visits at most
+512 containers deep and 1 Mi entries; whatever does not fit, and any cycle, is
+withheld whole. No limit throws or exposes a matcher diagnostic, and typed
+success outcomes remain.
 
 ### Output redaction limits
 
@@ -2052,11 +2054,9 @@ The guarantee is K = 8 UTF-16 units, with exactly these limits:
 - Every output-bound string goes through the same checks: leaves, keys,
   scalars, binary fields, cursor claims, Connecta's own encodings, provider
   output, bounded reads and structural refusals.
-- Only verified plain data is returned as it stands; everything else is a copy
-  of checked data properties. A `Proxy` (which only in-process code can build)
-  or code on an error class's prototype can answer a later read differently;
-  the guarantee covers what redaction read. An array with a `toJSON` accessor
-  is withheld without running it.
+- A `Proxy` (only in-process code builds one) or code on an error class's
+  prototype can answer a later read differently; the guarantee covers what
+  redaction read. An array with a `toJSON` accessor is withheld unrun.
 
 The encoding lattice is exactly this:
 

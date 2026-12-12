@@ -25,6 +25,7 @@ import {
 } from "../src/catalog-freshness.js";
 import { sha256Hex } from "../src/bytes.js";
 import { authCall } from "../src/auth/native.js";
+import { advanceCatalogRevision } from "../src/catalog-revision.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { CredentialVault } from "../src/credentials.js";
 import { MAX_CATALOG_CHUNK_BYTES } from "../src/catalog-limits.js";
@@ -2462,6 +2463,78 @@ describe("stale catalog listing", NODE, () => {
     expect(page.queryAnalysis).not.toHaveProperty("catalogError");
   });
 
+  it("INV-8: an unscoped search after a call relisted the catalog lists the new catalog, not the stale one, until its catalog revision changes", async () => {
+    const f = await fixture({ ttl: 1_000 });
+    const time = clock();
+    const root = f.registry();
+    await f.read(root);
+    f.mode("stalled");
+    time.now += 2_000;
+    await f.discover(f.viewFor(root), async (service) => {
+      for (const listing of [false, true]) {
+        const call = listing ? service.resolveTool(`${f.id}.read`, { signal: AbortSignal.timeout(500) }) : undefined;
+        const stale = await search(service);
+        expect(stale.entries.map((entry) => entry.tool.name)).toEqual(["read"]);
+        expect(stale.catalogErrors).toEqual([expect.objectContaining({ code: "timeout", stale: true })]);
+        if (call) await expect(call).rejects.toThrow();
+      }
+      f.mode("renamed");
+      expect(await service.resolveTool(`${f.id}.read_renamed`)).toMatchObject({ ok: true });
+      const relisted = await search(service);
+      expect(relisted.entries.map((entry) => entry.tool.name)).toEqual(["read_renamed"]);
+      expect(relisted.catalogErrors).toEqual([]);
+      advanceCatalogRevision(f.store);
+      f.mode("stalled");
+      time.now += 2_000;
+      const revised = await search(service);
+      expect(revised.entries.map((entry) => entry.tool.name)).toEqual(["read_renamed"]);
+      expect(revised.catalogErrors).toEqual([expect.objectContaining({ code: "timeout", stale: true })]);
+    });
+  });
+
+  it("INV-8: an unscoped search that lists an expired catalog at once lists the catalog a call relisted since, not the expired one", async () => {
+    const f = await fixture({ ttl: 1_000 });
+    const time = clock();
+    const root = f.registry();
+    await f.read(root);
+    f.mode("stalled");
+    time.now += 2_000;
+    const tails: Array<Promise<unknown>> = [];
+    await f.discover(
+      f.viewFor(root),
+      async (service) => {
+        expect((await search(service)).catalogErrors).toEqual([
+          expect.objectContaining({ connector: f.id, code: "not_asked", stale: true }),
+        ]);
+        f.mode("renamed");
+        expect(await service.resolveTool(`${f.id}.read_renamed`)).toMatchObject({ ok: true });
+        const relisted = await search(service);
+        expect(relisted.entries.map((entry) => entry.tool.name)).toEqual(["read_renamed"]);
+        expect(relisted.catalogErrors).toEqual([]);
+      },
+      { defer: (work) => void tails.push(work) },
+    );
+    await Promise.all(tails);
+  });
+
+  it("INV-8: a native listing after a call relisted the catalog lists the new catalog, not the stale one", async () => {
+    const f = await fixture({ ttl: 1_000 });
+    const time = clock();
+    const root = f.registry();
+    await f.read(root);
+    f.mode("stalled");
+    time.now += 2_000;
+    await f.discover(f.viewFor(root), async (service) => {
+      expect(await list(service)).toMatchObject({ code: "timeout" });
+      f.mode("renamed");
+      expect(await service.resolveTool(`${f.id}.read_renamed`)).toMatchObject({ ok: true });
+      const [entry] = await service.listCatalogs(undefined, true);
+      const tools = entry && "tools" in entry ? entry.tools : [];
+      expect(tools.map((tool) => tool.name)).toEqual(["read_renamed"]);
+      expect(catalogStaleness(tools)).toBeUndefined();
+    });
+  });
+
   it("INV-1 INV-2: deployment classification and pool grants bind a stale listing", async () => {
     const f = await fixture({ ttl: 1_000, nextPage: { ttl: 1_000, scope: "private" } });
     const time = clock();
@@ -3898,6 +3971,98 @@ describe("stale catalog listing", NODE, () => {
           }),
         ]);
         expect(page.catalogErrors[0]?.stale).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([
+    {
+      downstreamWaitMs: 30_000,
+      laterMs: 10_000,
+      advice: (id: string) => `Wait 20000 ms before searching with connector "${id}".`,
+      retryAfterMs: 20_000,
+    },
+    {
+      downstreamWaitMs: 0,
+      laterMs: 400,
+      advice: (id: string) => `Wait 600 ms before searching with connector "${id}".`,
+      retryAfterMs: 600,
+    },
+    {
+      downstreamWaitMs: 120_000,
+      laterMs: 10_000,
+      advice: (id: string) => `Wait 50000 ms before searching with connector "${id}".`,
+      retryAfterMs: 50_000,
+    },
+    {
+      downstreamWaitMs: undefined,
+      laterMs: 10_000,
+      advice: (id: string) => `Search with connector "${id}" to try it now.`,
+      retryAfterMs: 50_000,
+    },
+  ] as const)(
+    "a search that skips a connector after a recorded failure with a downstream wait of $downstreamWaitMs ms advises the rest of that wait, listed stale or not",
+    async ({ downstreamWaitMs, laterMs, advice, retryAfterMs }) => {
+      for (const listedBefore of [true, false]) {
+        const store = await storage();
+        const id = `waiting_${crypto.randomUUID().replaceAll("-", "")}`;
+        let failing = !listedBefore;
+        const time = clock();
+        const root = new Registry(
+          [
+            {
+              id,
+              kind: "mcp" as const,
+              listTools: async () => {
+                if (!failing)
+                  return [{ name: "read", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+                if (downstreamWaitMs === undefined) time.now += 1_000;
+                throw new ConnectorCallError("unavailable", "Downstream is unavailable.", {
+                  retryable: true,
+                  ...(downstreamWaitMs === undefined ? {} : { retryAfterMs: downstreamWaitMs }),
+                });
+              },
+              callTool: async () => ({}),
+            },
+          ],
+          { storage: store, logger: silentLogger, toolCacheTtlSeconds: 1 },
+        );
+        const view = root.scoped({
+          connectorIds: [id],
+          principalKey: "a",
+          caller: {
+            identity: { actor: { kind: "human", id: "a", namespace: "test" }, interactive: true },
+            authenticated: true,
+            pool: "one",
+          },
+        });
+        await search(new CatalogService(view, BASE, { requestScope: {} }));
+        failing = true;
+        time.now += 600_000;
+        await search(new CatalogService(view, BASE, { requestScope: {} }));
+        time.now += laterMs;
+        const page = await search(new CatalogService(view, BASE, { requestScope: {} }));
+        expect(page.catalogErrors).toEqual([
+          listedBefore
+            ? {
+                connector: id,
+                code: "unavailable",
+                message: `Connector "${id}" did not answer discovery (unavailable), so its tools are listed from its last complete catalog. Calls still check the live catalog. ${advice(id)}`,
+                retryable: true,
+                retryAfterMs,
+                stale: true,
+                ageMs: expect.any(Number),
+              }
+            : {
+                connector: id,
+                code: "unavailable",
+                message: `Connector "${id}" was skipped because its catalog lookup failed recently (unavailable). ${advice(id)}`,
+                retryable: true,
+                retryAfterMs,
+                nextAction: expect.objectContaining({ action: "contact_operator" }),
+              },
+        ]);
+        expect(page.entries.map((entry) => entry.tool.name)).toEqual(listedBefore ? ["read"] : []);
       }
     },
   );

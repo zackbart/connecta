@@ -28,12 +28,14 @@ import { readConfig, type ConnectaConfig, type ResolvedConfig } from "./config.j
 import { describeConfig, type ConnectaConfigDescription } from "./describe-config.js";
 export { customExecutor, type CustomExecutorOptions } from "./executor-contract.js";
 import { AdmissionController, executorName, isAdmittingExecutor, withExecutorAdmission } from "./executor-admission.js";
+import { bindRequestAdmissionClose } from "./request-admission-close.js";
 export type { AccessTokensModule, ActivityModule, OperatorSurface } from "./module-contracts.js";
 export type {
   CredentialVault,
   CredentialMetadata,
   CredentialBinding,
   CredentialBindings,
+  CredentialSnapshot,
 } from "./credential-contract.js";
 export { SecretSourceError } from "./secret-source.js";
 export type { SecretSource, SecretSourceFailure, SecretReferenceCheck, SecretResolveOptions } from "./secret-source.js";
@@ -420,6 +422,7 @@ export function createConnecta(config: ConnectaConfig): Connecta {
     routes,
   });
   let closePromise: Promise<void> | undefined;
+  bindRequestAdmissionClose(registry, () => requestAdmission.close());
   return {
     fetch: (request, _env, ctx) =>
       handler(
@@ -457,7 +460,8 @@ export type {
   ProviderSkill,
 } from "./provider.js";
 export { ConnectorCallError } from "./errors.js";
-export type { ConnectorCallErrorCode, CallErrorDetails } from "./errors.js";
+export { ConfigError } from "./config-schema.js";
+export type { ConnectorCallErrorCode, CallErrorDetails, RetryVerdict, UnavailableDetails } from "./errors.js";
 export { validateToolInput } from "./validate.js";
 export type { ValidateToolInputOptions } from "./validate.js";
 export { memoryStorage } from "./storage/memory.js";

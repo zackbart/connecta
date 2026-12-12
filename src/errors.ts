@@ -408,7 +408,7 @@ function boundedValidation(
 }
 
 /** Optional transport diagnostics; never a URL path or raw runtime message. */
-interface UnavailableDetails {
+export interface UnavailableDetails {
   /**
    * An error class label: a guest program's, or the class of the caller's own
    * abort reason behind a direct write whose outcome is unknown. Returned to
@@ -677,7 +677,9 @@ export class ConnectorCallError extends Error {
   }
 }
 
-type RetryVerdict = { retryable?: boolean; writeOutcome?: undefined } | { retryable: false; writeOutcome: "unknown" };
+export type RetryVerdict =
+  | { retryable?: boolean; writeOutcome?: undefined }
+  | { retryable: false; writeOutcome: "unknown" };
 
 export function retryVerdictOf(error: ConnectorCallError): RetryVerdict & { retryable: boolean } {
   return error.writeOutcome === "unknown"

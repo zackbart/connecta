@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
+import { markdownLinks, unescapeTarget } from "./markdown-links.mjs";
 
 const types = ["added", "changed", "fixed", "removed", "security"];
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -24,6 +25,13 @@ function parseFragment(text, file) {
   const body = match[2].trim().replaceAll("\r\n", "\n");
   if (!body || /^#{1,6}\s/m.test(body) || /^- /m.test(body)) {
     throw new Error(`${file}: expected entry text without section headings or outer list markers`);
+  }
+  for (const { target } of markdownLinks(body)) {
+    const path = unescapeTarget(target).split(/[?#]/)[0];
+    if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith("/")) continue;
+    if (posix.normalize(path).startsWith("../") || posix.normalize(path) === "..") {
+      throw new Error(`${file}: link "${target}" leaves the repository root; write it relative to CHANGELOG.md`);
+    }
   }
   return { type: metadata.type, breaking: metadata.breaking === "true", body };
 }

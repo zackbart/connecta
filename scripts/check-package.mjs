@@ -430,6 +430,23 @@ if (typeof core.validateToolInput !== "function") {
 }
 const tokenModule = await import("@zackbart/connecta/auth/access-tokens");
 if (typeof tokenModule.accessTokens !== "function") throw new Error("missing managed-token module");
+if (typeof core.ConfigError !== "function") throw new Error("missing ConfigError");
+const configErrorThrowers = {
+  "@zackbart/connecta": () => core.createConnecta({ connectors: "crm" }),
+  "@zackbart/connecta/auth/access-tokens": () => new tokenModule.AccessTokenManager(core.memoryStorage(), { agents: [{}] }),
+  "@zackbart/connecta/deadbolt": async () => (await import("@zackbart/connecta/deadbolt")).deadboltSource(),
+  "@zackbart/connecta/sqlite": async () => {
+    const { openSqlite, sqliteActivityStore } = await import("@zackbart/connecta/sqlite");
+    sqliteActivityStore(openSqlite(":memory:"), { retentionDays: 0 });
+  },
+  "@zackbart/connecta/google": async () => (await import("@zackbart/connecta/google")).googleServiceAccountToken({ scopes: [] }),
+};
+for (const [entry, thrower] of Object.entries(configErrorThrowers)) {
+  const caught = await Promise.resolve().then(thrower).then(() => undefined, (error) => error);
+  if (!(caught instanceof core.ConfigError) || caught.name !== "ConfigError") {
+    throw new Error(entry + " threw " + (caught?.name ?? "nothing") + ", not the root ConfigError class");
+  }
+}
 if ("accessTokens" in core || "AccessTokenManager" in core) throw new Error("token implementation leaked into core");
 const d1Module = await import("@zackbart/connecta/d1");
 if (typeof d1Module.d1Storage !== "function" || typeof d1Module.d1ActivityStore !== "function") {

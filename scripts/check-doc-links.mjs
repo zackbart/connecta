@@ -122,6 +122,10 @@ function repositoryPathFor(url) {
   return undefined;
 }
 
+function linkBase(root, sourcePath) {
+  return dirname(sourcePath) === resolve(root, ".changes") ? root : dirname(sourcePath);
+}
+
 function resolveLocalTarget(root, sourcePath, rawTarget) {
   const target = unescapeTarget(rawTarget);
   if (target.startsWith("mailto:") || target.startsWith("data:") || target.startsWith("//")) {
@@ -163,7 +167,7 @@ function resolveLocalTarget(root, sourcePath, rawTarget) {
     return { malformed: true };
   }
   return {
-    path: decodedPath ? resolve(dirname(sourcePath), decodedPath) : sourcePath,
+    path: decodedPath ? resolve(linkBase(root, sourcePath), decodedPath) : sourcePath,
     fragment: decodedFragment || undefined,
   };
 }

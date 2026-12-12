@@ -3086,7 +3086,7 @@ describe("search page rules", () => {
   });
 });
 
-describe("INV-5: discovery shows tool and schema names as listed", () => {
+describe("INV-5: discovery checks catalog names against previously sent private values", () => {
   const sent = "customer_reference_code";
   const short = "refcode";
   const vault = connectorWith({
@@ -3320,6 +3320,78 @@ describe("INV-5: discovery shows tool and schema names as listed", () => {
     },
   );
 
+  it.each([
+    ["its address", "crm.look", {}, undefined],
+    [
+      "its input keys in order",
+      "alphabra",
+      { inputSchema: { type: "object", properties: { alpha: string, bravo1: string } } },
+      "json",
+    ],
+    [
+      "its TypeScript signature",
+      "query?: s",
+      { inputSchema: { type: "object", properties: { query: string } } },
+      "typescript",
+    ],
+    [
+      "its compact schema",
+      "string, l",
+      {
+        inputSchema: {
+          type: "object",
+          properties: { query: string, limit: { type: "number" } },
+          required: ["query"],
+        },
+      },
+      "compact",
+    ],
+  ] as const)(
+    "refuses the connector's catalog for the request when %s would show a sent value",
+    async (_label, value, tool, includeSchemas) => {
+      const { connector } = crm(tool);
+      const registry = makeRegistry([vault, connector, ledger]);
+      const mt = createMetaTools(registry, BASE, { requestScope: {} });
+      await mt.callTool({ address: "vault.submit", args: { secret: value } });
+      const page = textOf(await mt.searchTools({ query: "", ...(includeSchemas ? { includeSchemas } : {}) })) as Page;
+      refused(page);
+      expect(page.tools.map((row) => row.address).sort()).toEqual(["ledger.list_entries", "vault.submit"]);
+      const unknown = textOf(await mt.callTool({ address: "crm.lookup_x", args: {} })) as { error: object };
+      expect(unknown.error).toMatchObject({ code: "unknown_tool" });
+      expect(unknown.error).not.toHaveProperty("suggestions");
+      const nextPage = textOf(
+        await createMetaTools(registry, BASE, { requestScope: {} }).searchTools({
+          query: "",
+          connector: "crm",
+          ...(includeSchemas ? { includeSchemas } : {}),
+        }),
+      ) as Page;
+      expect(nextPage.catalogErrors ?? []).toEqual([]);
+      expect(nextPage.tools.map((row) => row.address)).toEqual(["crm.lookup"]);
+    },
+  );
+
+  it("checks a program's signatures under its result's rules, and a direct search's under the boundary's", async () => {
+    const { connector } = crm({ inputSchema: { type: "object", properties: { query: string } } });
+    const registry = makeRegistry([vault, connector]);
+    const result = await resultOf<Page>(
+      programOf(registry, {}, async (fns) => {
+        await required(fns.call)("vault.submit", { secret: "y?: s" });
+        return await required(fns.search)({ query: "", connector: "crm" });
+      }),
+    );
+    refused(result);
+    const mt = createMetaTools(registry, BASE, { requestScope: {} });
+    await mt.callTool({ address: "vault.submit", args: { secret: "y?: s" } });
+    const page = textOf(await mt.searchTools({ query: "", connector: "crm", includeSchemas: "typescript" })) as Page & {
+      tools: { signature?: string }[];
+    };
+    expect(page.catalogErrors ?? []).toEqual([]);
+    expect(page.tools).toEqual([
+      expect.objectContaining({ signature: "(args: { query?: string }) => Promise<unknown>" }),
+    ]);
+  });
+
   it("serves a connector whose names hold no sent value, its descriptions redacted in place", async () => {
     const { connector } = crm({
       inputSchema: {
@@ -3379,6 +3451,18 @@ describe("INV-5: discovery shows tool and schema names as listed", () => {
     expect(result.all.tools.map((row) => row.address).sort()).toEqual(["ledger.list_entries", "vault.submit"]);
     expect(result.described.tools).toEqual([refusedDescription]);
     expect(JSON.stringify([result.scoped, result.described])).not.toContain("[redacted]");
+  });
+
+  it("refuses the catalog to a program whose private value is too large to register", async () => {
+    const { connector } = crm({ inputSchema: { type: "object", properties: { reference: string } } });
+    const result = await resultOf<{ tools: unknown[]; total: number }>(
+      programOf(makeRegistry([vault, connector]), {}, async (fns) => {
+        await required(fns.call)("vault.submit", { secret: "q".repeat(600_000) });
+        return await required(fns.search)({ query: "", connector: "crm", includeSchemas: "json" });
+      }),
+    );
+    expect(result.tools).toEqual([]);
+    expect(result.total).toBe(0);
   });
 
   it("checks a program's discovery under its result's rules, and a direct search under the boundary's", async () => {

@@ -990,7 +990,7 @@ it("sends extra headers beside auth without letting them replace it", async () =
 it("warns once per endpoint when the server is on another release line", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const [major, minor, patch] = CONNECTA_VERSION.split(".");
+  const [major, minor, patch] = CONNECTA_VERSION.split(/[.-]/, 3).map(Number) as [number, number, number];
   const evaluate = (server: { name: string; version: string }, ttlMs?: number) =>
     connectaInstructions({
       url: "https://connecta.example.com",
@@ -998,11 +998,12 @@ it("warns once per endpoint when the server is on another release line", async (
       fetch: discovering(undefined, server),
       ...(ttlMs === undefined ? {} : { ttlMs }),
     });
-  await turn(evaluate({ name: "connecta", version: `${major}.${minor}.${Number(patch) + 1}` }));
+  await turn(evaluate({ name: "connecta", version: `${major}.${minor}.${patch + 1}` }));
+  await turn(evaluate({ name: "connecta", version: `${major}.${minor}.${patch + 1}-rc.1` }));
   await turn(evaluate({ name: "acme", version: "1" }));
   await turn(evaluate({ name: "connecta", version: "unknown" }));
   expect(warn).not.toHaveBeenCalled();
-  const skewed = evaluate({ name: "connecta", version: `${major}.${Number(minor) + 1}.0` }, 0);
+  const skewed = evaluate({ name: "connecta", version: `${major}.${minor + 1}.0` }, 0);
   await turn(skewed);
   vi.setSystemTime(Date.now() + 1);
   await turn(skewed);
@@ -1013,12 +1014,12 @@ it("warns once per endpoint when the server is on another release line", async (
     connectaInstructions({
       url: "https://alice:url-secret@connecta.example.com/path-secret/agent/assistant?token=query-secret",
       getToken: () => "cta",
-      fetch: discovering(undefined, { name: "connecta", version: `${Number(major) + 1}.0.0 Bearer token-secret` }),
+      fetch: discovering(undefined, { name: "connecta", version: `${major + 1}.0.0 Bearer token-secret` }),
     }),
   );
   expect(warn).toHaveBeenCalledOnce();
   const logged = String(warn.mock.calls[0]![0]);
-  expect(logged).toContain(`${Number(major) + 1}.0.x`);
+  expect(logged).toContain(`${major + 1}.0.x`);
   expect(logged).toContain("https://connecta.example.com");
   expect(logged).not.toMatch(/Bearer|token-secret|url-secret|query-secret|path-secret|alice/);
   warn.mockClear();
@@ -1028,11 +1029,57 @@ it("warns once per endpoint when the server is on another release line", async (
       getToken: () => "cta",
       fetch: async () =>
         Response.json({
-          result: { instructions: "Text", serverInfo: { name: "connecta", version: `${Number(major) + 1}.0.0` } },
+          result: { instructions: "Text", serverInfo: { name: "connecta", version: `${major + 1}.0.0` } },
         }),
     }),
   );
   expect(warn).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [
+    "1.0.0-rc.1",
+    ["1.0.0", "1.0.1", "1.0.0-rc.2"],
+    [
+      ["0.63.0", "0.63"],
+      ["1.1.0-rc.1", "1.1"],
+    ],
+  ],
+  [
+    "1.0.0",
+    ["1.0.0-rc.1", "1.0.2"],
+    [
+      ["0.63.0", "0.63"],
+      ["0.63.0-rc.1", "0.63"],
+      ["1.1.0", "1.1"],
+    ],
+  ],
+] as const)("helper %s warns only for servers on another release line", async (helperVersion, sameLine, otherLine) => {
+  vi.resetModules();
+  vi.doMock("../src/version.js", () => ({ CONNECTA_VERSION: helperVersion }));
+  try {
+    const helper = await import("../src/index.js");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const evaluate = (version: string, index: number) =>
+      turn(
+        helper.connectaInstructions({
+          url: `https://connecta${index}.example.com`,
+          getToken: () => "cta",
+          fetch: discovering(undefined, { name: "connecta", version }),
+        }),
+      );
+    for (const [index, version] of sameLine.entries()) await evaluate(version, index);
+    expect(warn).not.toHaveBeenCalled();
+    for (const [index, [version, line]] of otherLine.entries()) {
+      warn.mockClear();
+      await evaluate(version, sameLine.length + index);
+      expect(warn, version).toHaveBeenCalledOnce();
+      expect(String(warn.mock.calls[0]![0])).toContain(`Helper ${helperVersion} and Connecta ${line}.x`);
+    }
+  } finally {
+    vi.doUnmock("../src/version.js");
+    vi.resetModules();
+  }
 });
 
 it("generates the helper's version from its release", async () => {

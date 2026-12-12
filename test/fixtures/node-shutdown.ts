@@ -30,9 +30,13 @@ for (const [key, value] of Object.entries(legacy.records)) await storage.set(key
 const manager = new AccessTokenManager(storage, { agents: ["assistant"] });
 let hostStarted!: () => void;
 const started = new Promise<void>((resolve) => { hostStarted = resolve; });
+let releaseHold!: (value: { value: string }) => void;
+const held = new Promise<{ value: string }>((resolve) => { releaseHold = resolve; });
+let answered: Promise<void> | undefined;
 const executor = quickJsExecutor({ timeoutMs: 60_000, cpuTimeMs: 5_000 });
 const close = executor.close!.bind(executor);
 executor.close = async () => {
+  await answered;
   const health = await app.fetch(new Request(`${origin}/health`));
   const { admission } = await health.json() as any;
   assert.equal(admission.requests.closed, true);
@@ -57,14 +61,12 @@ const app = createConnecta({
   connectors: [api("hold", {
     tools: [{
       name: "read",
-      description: "Wait until the execution is canceled",
+      description: "Wait until the test releases it",
       inputSchema: { type: "object" },
       annotations: { readOnlyHint: true },
-      handler: (_args, ctx) => {
+      handler: () => {
         hostStarted();
-        return new Promise((_, reject) => {
-          ctx.signal?.addEventListener("abort", () => reject(ctx.signal?.reason), { once: true });
-        });
+        return held;
       },
     }],
   })],
@@ -102,7 +104,7 @@ const [socket] = await accepted;
 assert.equal(socket.bytesRead, 0);
 assert.equal(socket.bytesWritten, 0);
 
-void fetch(`${origin}/agent/assistant`, {
+answered = fetch(`${origin}/agent/assistant`, {
   method: "POST",
   headers: {
     Authorization: `Bearer ${token}`,
@@ -112,8 +114,14 @@ void fetch(`${origin}/agent/assistant`, {
   body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
     name: "execute_code", arguments: { code: 'async () => connecta.call("hold.read", {})' },
   } }),
-}).then((response) => response.body?.cancel()).catch(() => {});
+}).then(async (response) => {
+  assert.equal(response.status, 200);
+  const { structuredContent } = ((await response.json()) as any).result;
+  assert.deepEqual(structuredContent.result, { data: { value: "held answer" }, format: "json" });
+  console.log("admitted program answered");
+});
 await started;
 const shutdownStarted = performance.now();
 process.once("exit", () => console.log(`shutdown ms ${performance.now() - shutdownStarted}`));
+process.on("SIGTERM", () => releaseHold({ value: "held answer" }));
 process.kill(process.pid, "SIGTERM");

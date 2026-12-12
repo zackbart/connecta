@@ -64,3 +64,8 @@ describe.skipIf(!worker)("native authentication admission", () => {
     }
   }, 30_000);
 });
+
+it("runs native admission against its own Worker whenever it runs in workerd, never skipping silently", () => {
+  const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  expect(inWorkerd ? worker !== undefined : true).toBe(true);
+});

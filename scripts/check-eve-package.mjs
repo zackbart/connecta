@@ -51,6 +51,7 @@ try {
     import { connectaConnection, connectaEndpoint, connectaInstructions, gateConnectaWrites } from "@zackbart/connecta-eve";
     const require = createRequire(import.meta.url);
     assert.throws(() => require.resolve("@zackbart/connecta"), { code: "MODULE_NOT_FOUND" });
+    assert.equal(require("@zackbart/connecta-eve/package.json").name, "@zackbart/connecta-eve");
     let token = "cta_first";
     const options = { url: "https://connecta.example.com", pool: "assistant", description: "CRM", getToken: () => token };
     const connection = connectaConnection(options);
