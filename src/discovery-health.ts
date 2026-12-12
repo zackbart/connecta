@@ -7,7 +7,7 @@ import type { RegistryView } from "./registry.js";
 import { causeError } from "./runtime/run.js";
 import { Storage } from "./runtime/services.js";
 import { storageCompareAndSet, storageGetMany } from "./runtime/storage.js";
-import { connectorHealthKeys, CONNECTOR_HEALTH_LINGER_MS } from "./storage/keys.js";
+import { type StorageKey, connectorHealthKeys, CONNECTOR_HEALTH_LINGER_MS } from "./storage/keys.js";
 import type { KVStorage, Logger } from "./types.js";
 
 const DISCOVERY_RETRY_MS = 60_000;
@@ -17,7 +17,7 @@ const SLOW_FAILURE_MS = 1_000;
 /** One connector's record in one owner partition, as this request read it. */
 export interface HealthSlot {
   readonly storage: KVStorage;
-  readonly key: string;
+  readonly key: StorageKey;
   readonly logger: Logger;
   /** The generation the record must carry to count. */
   readonly generation: string | null;

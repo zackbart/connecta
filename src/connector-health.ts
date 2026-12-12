@@ -3,7 +3,7 @@ import { catalogOwnerPartition } from "./catalog-policy.js";
 import { canonicalJson } from "./canonical-json.js";
 import type { RegistryView } from "./registry.js";
 import { secretDigest } from "./storage-digest.js";
-import { responseCacheKeys } from "./storage/keys.js";
+import { responseCacheKeys, type StorageKey } from "./storage/keys.js";
 import type { Connector, KVStorage, Logger } from "./types.js";
 import { CONNECTA_VERSION } from "./version.js";
 
@@ -32,7 +32,7 @@ export function bindDiscoveryEndpoint(requestScope: object, endpoint: string): v
 export interface HealthAddress {
   storage: KVStorage;
   digest: string;
-  generationKey: string;
+  generationKey: StorageKey;
   logger: Logger;
 }
 

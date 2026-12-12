@@ -36,14 +36,17 @@ interface KeyFamily {
   readonly durable: boolean;
 }
 
+declare const storageKey: unique symbol;
+export type StorageKey = string & { readonly [storageKey]: true };
+
 type Keyed = { readonly family: KeyFamily } & Record<string, unknown>;
 
 /** SQL TEXT keys must round-trip on every supported Node and D1 runtime. */
-export function validateStorageKey(key: string): string {
+export function validateStorageKey(key: string): StorageKey {
   if (key.includes("\0")) {
     throw new TypeError("Storage keys and list prefixes must not contain U+0000 (NUL)");
   }
-  return key;
+  return key as StorageKey;
 }
 
 /** Namespaces core hands to the subsystems below. */

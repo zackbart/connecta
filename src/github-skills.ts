@@ -31,7 +31,12 @@ import {
 import type { SkillSource } from "./skill-sources.js";
 import type { KVStorage } from "./types.js";
 import { SentSecrets } from "./sent-secrets.js";
-import { GITHUB_SKILL_SNAPSHOT_TTL_MS, MAX_GITHUB_SKILL_FILE_BYTES, skillSourceKeys } from "./storage/keys.js";
+import {
+  GITHUB_SKILL_SNAPSHOT_TTL_MS,
+  MAX_GITHUB_SKILL_FILE_BYTES,
+  skillSourceKeys,
+  type StorageKey,
+} from "./storage/keys.js";
 
 export { MAX_GITHUB_SKILL_FILE_BYTES };
 
@@ -793,7 +798,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               : [];
             const holdingBlobs = new Set<string>();
             const broken = new Set<string>();
-            const rows = new Map<string, ManifestFile>();
+            const rows = new Map<StorageKey, ManifestFile>();
             for (const skill of manifest.skills)
               for (const file of skill.files) rows.set(keys.file(file.blob, file.digest, file.writtenAt), file);
             const entries = [...rows];
