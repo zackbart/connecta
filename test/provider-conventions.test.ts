@@ -16,10 +16,15 @@ import { guideHolder, sharedGuides } from "../src/skills.js";
 import { GOOGLE_PRODUCTS } from "../src/google-account.js";
 import { validateToolInput } from "../src/validate.js";
 import { silentLogger } from "./helpers.js";
-import { CONVENTION_EVIDENCE, authoredTools, surfaceViolations, type SuiteEvidence } from "./provider-standard.js";
+import {
+  CONVENTION_EVIDENCE,
+  authoredTools,
+  surfaceViolations,
+  type HandWrittenId,
+  type SuiteEvidence,
+} from "./provider-standard.js";
 import { authoredFixtures, providerFixtures, providerKinds } from "./providers.generated.js";
 
-type HandWrittenId = `H${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14}`;
 type ProxyId = `P${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13}`;
 type ConventionId = HandWrittenId | ProxyId;
 
@@ -35,7 +40,16 @@ interface Convention {
   readonly decided: Decided;
 }
 
-const HAND_WRITTEN: Readonly<Record<HandWrittenId, Convention>> = {
+type Evidence = typeof CONVENTION_EVIDENCE;
+type HandWrittenConventions = {
+  readonly [Id in HandWrittenId]: Omit<Convention, "decided"> & {
+    readonly decided: Id extends keyof Evidence
+      ? { readonly in: "other suites"; readonly evidence: Evidence[Id] }
+      : Extract<Decided, { in: "this suite" | "review" }>;
+  };
+};
+
+const HAND_WRITTEN = {
   H1: {
     statement:
       "Identity is deployment-owned: an id, a required purpose that throws at construction when blank, an optional title, and instructions appended to the maintained guide, never replacing it. Two instances of one provider differ only by title and guide summary.",
@@ -150,9 +164,15 @@ const HAND_WRITTEN: Readonly<Record<HandWrittenId, Convention>> = {
     fix: "Annotate the hatch's reads read-only and its write and upload destructive, and say in the guide what the hatch refuses.",
     decided: { in: "this suite", reviewOnly: "Whether a named tool earns its place beside the hatch." },
   },
-};
+} as const satisfies HandWrittenConventions;
 
-const PROXY: Readonly<Record<ProxyId, Convention>> = {
+type LocalId = {
+  [Id in HandWrittenId]: (typeof HAND_WRITTEN)[Id]["decided"]["in"] extends "this suite" ? Id : never;
+}[HandWrittenId];
+
+type ProxyConvention = Convention & { readonly decided: Extract<Decided, { in: "a hosted-proxy suite" }> };
+
+const PROXY: Readonly<Record<ProxyId, ProxyConvention>> = {
   P1: {
     statement:
       "Normalize by adding, never by rewriting: a proxy may add annotations, a title, a guide and an admission policy, but never rewrites a downstream name, description or schema or re-shapes a result, so the catalog stays a true report of what the downstream accepts.",
@@ -238,13 +258,6 @@ const CONVENTIONS: Readonly<Record<ConventionId, Convention>> = { ...HAND_WRITTE
 function breaks(id: ConventionId): string {
   const { statement, fix } = CONVENTIONS[id];
   return `${id}: ${statement} Fix: ${fix}`;
-}
-
-const decidedHere = new Set<HandWrittenId>();
-
-function decides(id: HandWrittenId): HandWrittenId {
-  decidedHere.add(id);
-  return id;
 }
 
 const CONTEXT: ConnectorContext = {
@@ -381,7 +394,7 @@ const CHECKS = {
       ...(String(guide.content).includes("undefined") ? ["guide content renders undefined"] : []),
     ];
   },
-} satisfies Partial<Record<HandWrittenId, (provider: Audited) => string[]>>;
+} satisfies Record<Exclude<LocalId, "H14">, (provider: Audited) => string[]>;
 
 type CheckedId = keyof typeof CHECKS;
 const CHECKED = Object.keys(CHECKS) as CheckedId[];
@@ -443,33 +456,20 @@ const providers = await Promise.all(
 );
 
 describe.each(providers)("$name meets the hand-written provider conventions", (provider) => {
-  it(`names every tool snake_case, opening with a listed verb or as a hatch (${decides("H2")})`, () => {
-    expect(CHECKS.H2(provider), breaks("H2")).toEqual([]);
-  });
-
-  it(`gives every tool a closed, required-listing top-level schema (${decides("H5")})`, () => {
-    expect(CHECKS.H5(provider), breaks("H5")).toEqual([]);
-  });
-
-  it(`keeps every compact input and output render inside the budget (${decides("H7")})`, () => {
-    expect(CHECKS.H7(provider), breaks("H7")).toEqual([]);
-  });
-
-  it(`declares an output schema on every tool (${decides("H8")})`, () => {
-    expect(CHECKS.H8(provider), breaks("H8")).toEqual([]);
-  });
-
-  it(`states continuation on the cursor and the page, never in the guide (${decides("H10")})`, () => {
-    expect(CHECKS.H10(provider), breaks("H10")).toEqual([]);
-  });
-
-  it(`declares an operator credential and a test for it (${decides("H12")})`, () => {
-    expect(CHECKS.H12(provider), breaks("H12")).toEqual([]);
-  });
-
-  it(`carries a structured guide with a declared summary (${decides("H13")})`, () => {
-    expect(CHECKS.H13(provider), breaks("H13")).toEqual([]);
-  });
+  const titles = {
+    H2: "names every tool snake_case, opening with a listed verb or as a hatch",
+    H5: "gives every tool a closed, required-listing top-level schema",
+    H7: "keeps every compact input and output render inside the budget",
+    H8: "declares an output schema on every tool",
+    H10: "states continuation on the cursor and the page, never in the guide",
+    H12: "declares an operator credential and a test for it",
+    H13: "carries a structured guide with a declared summary",
+  } satisfies Record<CheckedId, string>;
+  for (const id of CHECKED) {
+    it(`${titles[id]} (${id})`, () => {
+      expect(CHECKS[id](provider), breaks(id)).toEqual([]);
+    });
+  }
 });
 
 const tool = (name: string, extra: Partial<ToolDef> = {}): ToolDef => ({
@@ -499,7 +499,15 @@ const HATCH_PAGE = {
   in: { type: "string", enum: ["query", "body"] },
 };
 
-const VIOLATIONS: readonly [CheckedId, Audited, readonly unknown[]][] = [
+type Violation = [CheckedId, Audited, readonly unknown[]];
+
+function violationCases<const T extends readonly Violation[]>(
+  cases: T & (Exclude<CheckedId, T[number][0]> extends never ? unknown : never),
+): T {
+  return cases;
+}
+
+const VIOLATIONS = violationCases([
   ["H2", auditing({ tools: [tool("listRecords")] }), ["listRecords: not snake_case"]],
   ["H2", auditing({ tools: [tool("fetch_records")] }), ["fetch_records: opens with an unlisted verb"]],
   ["H2", auditing({ tools: [tool("acme_api")] }), ["acme_api: opens with an unlisted verb"]],
@@ -645,7 +653,7 @@ const VIOLATIONS: readonly [CheckedId, Audited, readonly unknown[]][] = [
     auditing({ connector: { usageGuide: { content: "# Acme", summary: "é".repeat(61) } } }),
     ["guide summary is 122 bytes"],
   ],
-];
+]);
 
 describe("each convention check rejects a provider that breaks it", () => {
   it("accepts a provider that keeps every convention", () => {
@@ -664,10 +672,6 @@ describe("each convention check rejects a provider that breaks it", () => {
     );
   });
 
-  it("breaks every check in at least one case", () => {
-    expect([...new Set(VIOLATIONS.map(([id]) => id))].sort()).toEqual([...CHECKED].sort());
-  });
-
   it.each(VIOLATIONS)("%s", (id, provider, findings) => {
     expect(CHECKS[id](provider)).toEqual(findings);
   });
@@ -680,20 +684,6 @@ describe("each convention check rejects a provider that breaks it", () => {
 });
 
 describe("the convention table", () => {
-  it("decides in this suite exactly the conventions it says this suite decides", () => {
-    const claimed = Object.entries(HAND_WRITTEN)
-      .filter(([, convention]) => convention.decided.in === "this suite")
-      .map(([id]) => id);
-    expect([...decidedHere].sort()).toEqual(claimed.sort());
-  });
-
-  it("names, for each convention decided elsewhere, the suites the Node provider standard checks", () => {
-    const elsewhere = Object.entries(CONVENTIONS).flatMap(([id, { decided }]) =>
-      decided.in === "other suites" ? [[id, decided.evidence] as const] : [],
-    );
-    expect(Object.fromEntries(elsewhere)).toEqual(CONVENTION_EVIDENCE);
-  });
-
   it("audits hand-written api() providers only, so P1–P13 wait for a hosted-MCP proxy to ship", () => {
     expect(proxiesAmong({ crm: "api", tickets: "hosted", relay: "mcp" })).toEqual(["tickets", "relay"]);
     expect(proxiesAmong(providerKinds), (Object.keys(PROXY) as ProxyId[]).map(breaks).join("\n")).toEqual([]);
@@ -726,7 +716,7 @@ describe("the convention table", () => {
 });
 
 describe("hand-written providers refuse schemas they cannot enforce (H5)", () => {
-  it(`ships no schema the validator cannot evaluate (${decides("H5")})`, () => {
+  it(`ships no schema the validator cannot evaluate (H5)`, () => {
     expect(unevaluable("fixture.unevaluable", { $ref: "#/$defs/absent" })).toBe(true);
     expect(unevaluable("fixture.required", { type: "object", required: ["id"] })).toBe(false);
     const found = providers.flatMap(({ name, tools }) =>
@@ -737,7 +727,7 @@ describe("hand-written providers refuse schemas they cannot enforce (H5)", () =>
     expect(found, breaks("H5")).toEqual([]);
   });
 
-  it(`refuses an argument the schema does not declare, before any request (${decides("H5")})`, async () => {
+  it(`refuses an argument the schema does not declare, before any request (H5)`, async () => {
     const { connector } = providers.find((provider) => provider.name === "stripe")!;
     const requests = vi.fn(async () => Response.json({}));
     vi.stubGlobal("fetch", requests);
@@ -754,7 +744,7 @@ describe("hand-written providers refuse schemas they cannot enforce (H5)", () =>
 });
 
 describe("Cloudflare states its two pagination conventions in the schema (H10)", () => {
-  it(`names the page parameter beside every next value (${decides("H10")})`, async () => {
+  it(`names the page parameter beside every next value (H10)`, async () => {
     const { tools } = providers.find((provider) => provider.name === "cloudflare")!;
     for (const name of ["cloudflare_api_read", "list_zones", "list_accounts"]) {
       const page = (tools.find((tool) => tool.name === name)!.outputSchema as any).properties.page;
@@ -765,25 +755,29 @@ describe("Cloudflare states its two pagination conventions in the schema (H10)",
   });
 });
 
-describe("Stripe splits its guarded raw access by safety class (H14)", () => {
-  it(`reads through GET and reviewed queries, and writes through one destructive tool (${decides("H14")})`, () => {
-    const { connector, tools } = providers.find((provider) => provider.name === "stripe")!;
-    const hatch = Object.fromEntries(
-      tools.filter((tool) => tool.name.startsWith("stripe_api_")).map((tool) => [tool.name, tool.annotations]),
-    );
-    expect(hatch, breaks("H14")).toEqual({
-      stripe_api_search: { readOnlyHint: true },
-      stripe_api_details: { readOnlyHint: true },
-      stripe_api_read: { readOnlyHint: true },
-      stripe_api_write: { readOnlyHint: false, destructiveHint: true },
-    });
-    const guide = connector.usageGuide;
-    if (typeof guide !== "object" || guide === undefined) {
-      throw new Error("expected a structured usage guide");
-    }
-    expect(guide.content, breaks("H14")).toContain("refused by design");
-  });
-});
+const individualChecks = {
+  H14: {
+    title: "reads through GET and reviewed queries, and writes through one destructive tool",
+    run: () => {
+      const { connector, tools } = providers.find((provider) => provider.name === "stripe")!;
+      const hatch = Object.fromEntries(
+        tools.filter((tool) => tool.name.startsWith("stripe_api_")).map((tool) => [tool.name, tool.annotations]),
+      );
+      expect(hatch, breaks("H14")).toEqual({
+        stripe_api_search: { readOnlyHint: true },
+        stripe_api_details: { readOnlyHint: true },
+        stripe_api_read: { readOnlyHint: true },
+        stripe_api_write: { readOnlyHint: false, destructiveHint: true },
+      });
+      const guide = connector.usageGuide;
+      if (typeof guide !== "object" || guide === undefined) {
+        throw new Error("expected a structured usage guide");
+      }
+      expect(guide.content, breaks("H14")).toContain("refused by design");
+    },
+  },
+} satisfies Record<Exclude<LocalId, CheckedId>, { title: string; run: () => void }>;
+for (const [id, { title, run }] of Object.entries(individualChecks)) it(`${title} (${id})`, run);
 
 const authoredProviders = await Promise.all(
   providerFixtures.map(async (fixture) => ({

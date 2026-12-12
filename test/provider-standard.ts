@@ -20,6 +20,8 @@ export async function authoredTools(
   return tools;
 }
 
+export type HandWrittenId = `H${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14}`;
+
 export interface SuiteEvidence {
   readonly suite: string;
   readonly says: string;
@@ -42,7 +44,7 @@ export const CONVENTION_EVIDENCE = {
     },
     { suite: "src/providers/sheets/provider.test.ts", says: 'describe("errors (H11)' },
   ],
-} as const satisfies Readonly<Record<string, readonly SuiteEvidence[]>>;
+} as const satisfies Partial<Record<HandWrittenId, readonly [SuiteEvidence, ...SuiteEvidence[]]>>;
 
 export function conventionEvidenceGaps(read: (suite: string) => string | undefined): string[] {
   return Object.entries(CONVENTION_EVIDENCE).flatMap(([id, evidence]) =>
