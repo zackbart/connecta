@@ -2,6 +2,21 @@
 
 All notable changes to this package are documented here.
 
+## 1.0.0-rc.3 — 2026-12-16
+
+This third release candidate adds two features. A seventh meta-tool, `refresh_catalog`, lets an agent reload one connector's tool catalog on demand, so a tool a downstream just gained or changed is found before the catalog lifetime passes; the server holds each connector to one refresh a minute across every caller. And a pool's `readOnly` now accepts a list of connector ids, so one pool can serve some connectors in full and others read-only without naming every read by exact address.
+
+Three things can be noticed on upgrade. A meta endpoint's `tools/list` has one more tool, about 1 KB larger, so a client or test that pins the list sees a new entry, and `connecta doctor` from this release reports an unexpected surface against an older deployment, as an older doctor does against this one. The construction messages for a pool `readOnly` of the wrong type and for `writes` on a writable pool have new text. Endpoint facts now carry `readOnly: true` on a connector that is read-only itself, `describeConfig()` and the operator contract add `readOnlyConnectors` to each pool, and activity can record a `refresh` operation.
+
+No existing configuration changes meaning: a boolean `readOnly`, a read-only pool with `writes` and a connector's own `readOnly` behave as in 1.0.0-rc.2, and a deployment that uses neither feature can ignore the rest. Native pools and programs do not get `refresh_catalog`.
+
+Core and the Eve helper move together to 1.0.0-rc.3. The edge-auth package stays at 0.2.2.
+
+### Added
+
+- A pool's `readOnly` accepts a non-empty list of connector ids as well as a boolean. The pool is then writable except on the listed connectors, where reads run and every write outside the pool's `writes` is listed with `callable: false`, left out of native tool lists and refused with `read_only_endpoint` before validation or dispatch. `describeConfig()` and the operator contract report the list as `readOnlyConnectors` on each pool, and endpoint facts mark a listed connector `readOnly: true`. See [writable and read-only endpoints](./documentation/auth.md#writable-and-read-only-endpoints). Endpoint facts also mark a connector that is read-only itself, so existing deployments gain `readOnly: true` on those entries.
+- A meta endpoint lists a seventh tool, `refresh_catalog { connector }`, on plain `/mcp` and meta `/agent/<pool>` endpoints, writable or read-only. It lists one connector from its downstream now, past the cached catalog, and after a complete listing retires that connector's cached catalogs for every caller, so a tool a downstream just gained or changed is found before `discovery.catalogTtlSeconds` or `catalogZeroTtlSeconds` passes. A failed listing leaves the cached catalogs and stale listings in place, except that a listing refused for auth or permission retires that credential's catalog as any refused listing does, and returns a typed error with the fields of a `catalogErrors` entry. Each connector is refreshed at most once in 60 seconds across callers, pools and isolates; a call inside that time, or for a connector with a static catalog, answers `refreshed: false` with the reason and contacts nothing. The result reports the tool count in the caller's scope and, when an earlier catalog was stored, bounded `added` and `removed` names limited to that scope. A connector outside the caller's scope answers `Unknown connector`, as `authorize_connector` does. Native pools and the `connecta.*` program API do not have it. `META_TOOL_NAMES` and `connecta doctor` expect the new tool, so a doctor from this release reports an unexpected surface against an older deployment. Activity records the operation as `refresh`. See [catalog refresh](documentation/meta-tools.md#catalog-refresh).
+
 ## 1.0.0-rc.2 — 2026-12-12
 
 This second release candidate updates the Node transport, executor limits, discovery and management routes. Node deployments that provide undici must install 6.29.2. QuickJS programs with deep recursion may need to use iteration. Browser management clients must send the exact deployment origin on writes.
