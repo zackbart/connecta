@@ -68,8 +68,10 @@ export interface OperatorPoolV2 {
   owner: string | null;
   /** The pool's declared tools, unfiltered, with its `writes` merged in. */
   tools: OperatorGrant[];
-  /** A read-only pool's exact write grants as `connector.tool` addresses; [] when none. */
+  /** Exact write grants on connectors the pool serves read-only, as `connector.tool` addresses; [] when none. */
   writes: string[];
+  /** Connector ids the pool's `readOnly` lists; [] when it is a boolean or inherited. */
+  readOnlyConnectors: string[];
   /** Connector ids kept off the model's roster. Maintainer view only; [] for members. */
   unlisted: string[];
   /** Maintainer view only; [] for members. */

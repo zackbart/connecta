@@ -18,11 +18,16 @@ export type Member = { kind: "human"; namespace: string; id: string } | { kind: 
 
 /** A declared pool after construction-time validation. */
 export interface ResolvedPool {
-  /** Resolved: the pool's own `readOnly`, else the deployment's. */
+  /**
+   * Resolved, for the whole pool: its own boolean `readOnly`, else the
+   * deployment's; false when its `readOnly` lists connectors.
+   */
   readOnly: boolean;
   /**
    * Exactly the pool's `tools` and `writes`; nothing intersects or widens it.
-   * `access.writes` is present only on a read-only pool that grants writes.
+   * `access.writes` is present only on a pool that grants writes on connectors
+   * it serves read-only, and `access.readOnlyConnectors` only on a pool whose
+   * `readOnly` lists connectors.
    */
   access: ConnectorAccess;
   unlisted?: ReadonlySet<string>;

@@ -28,6 +28,8 @@ export interface EndpointGroup {
   runsAs: OperatorRunsAs | null;
   /** The pool keeps this connector off its model's roster. */
   unlisted: boolean;
+  /** The pool's `readOnly` lists this connector. */
+  readOnly: boolean;
 }
 
 /** Who connects at an endpoint's URL: people at `/mcp`, agents at `/agent/<pool>`. */
@@ -140,31 +142,32 @@ function rootGrants(contract: OperatorUiContractV2): OperatorGrant[] {
     }));
 }
 
-const refusesWrite = (
-  connectorReadOnly: boolean,
-  endpointReadOnly: boolean,
-  writes: readonly string[],
-  address: string,
-) => connectorReadOnly || (endpointReadOnly && !writes.includes(address));
+type EndpointPolicy = Pick<OperatorPoolV2, "readOnly" | "readOnlyConnectors" | "writes">;
+
+const rootPolicy = (contract: OperatorUiContractV2): EndpointPolicy => ({
+  readOnly: contract.root?.readOnly === true,
+  readOnlyConnectors: [],
+  writes: [],
+});
+
+const refusesWrite = (connectorReadOnly: boolean, endpoint: EndpointPolicy, connectorId: string, tool: string) =>
+  connectorReadOnly ||
+  ((endpoint.readOnly || endpoint.readOnlyConnectors.includes(connectorId)) &&
+    !endpoint.writes.includes(`${connectorId}.${tool}`));
 
 function endpointGroups(
   contract: OperatorUiContractV2,
   grants: OperatorGrant[],
-  readOnly: boolean,
-  pool: string | null,
-  writes: readonly string[] = [],
-  unlisted: readonly string[] = [],
+  pool: OperatorPoolV2 | null,
 ): EndpointGroup[] {
-  const cells = cellsFor(contract, pool);
+  const cells = cellsFor(contract, pool?.name ?? null);
+  const policy = pool ?? rootPolicy(contract);
   return (contract.config?.connectors ?? []).flatMap((config) => {
     const live = contract.live.connectors.find((c) => c.id === config.id) ?? null;
     const grant = grants.find((g) => g.connectorId === config.id);
     if (!grant) return [];
     const tools = (live?.tools ?? []).filter((tool) => {
-      if (
-        tool.classification !== "read" &&
-        refusesWrite(config.readOnly === true, readOnly, writes, `${config.id}.${tool.name}`)
-      )
+      if (tool.classification !== "read" && refusesWrite(config.readOnly === true, policy, config.id, tool.name))
         return false;
       return (
         grant.tools === "all" ||
@@ -172,7 +175,14 @@ function endpointGroups(
       );
     });
     return [
-      { config, live, tools, runsAs: cells.get(config.id)?.runsAs ?? null, unlisted: unlisted.includes(config.id) },
+      {
+        config,
+        live,
+        tools,
+        runsAs: cells.get(config.id)?.runsAs ?? null,
+        unlisted: pool?.unlisted.includes(config.id) === true,
+        readOnly: pool?.readOnlyConnectors.includes(config.id) === true,
+      },
     ];
   });
 }
@@ -205,7 +215,7 @@ export function endpointRows(contract: OperatorUiContractV2): EndpointRow[] {
   if (contract.role !== "maintainer") return [];
   const rows: EndpointRow[] = [];
   if (contract.root) {
-    const groups = endpointGroups(contract, rootGrants(contract), contract.root.readOnly, null);
+    const groups = endpointGroups(contract, rootGrants(contract), null);
     rows.push({
       pool: null,
       key: endpointKey(null),
@@ -221,7 +231,7 @@ export function endpointRows(contract: OperatorUiContractV2): EndpointRow[] {
     });
   }
   for (const pool of contract.pools) {
-    const groups = endpointGroups(contract, pool.tools, pool.readOnly, pool.name, pool.writes, pool.unlisted);
+    const groups = endpointGroups(contract, pool.tools, pool);
     rows.push({
       pool: pool.name,
       key: endpointKey(pool.name),
@@ -305,6 +315,8 @@ export type MatrixCell =
       kind: "all" | "some";
       /** Exactly the cell's tool names; "all" expands to the live catalog. */
       tools: Array<{ name: string; classification: "read" | "write" | null; refused: boolean }>;
+      /** The pool's `readOnly` lists this connector. */
+      readOnly: boolean;
       runsAs: OperatorRunsAs;
       /** Live catalog intersection; null when no complete catalog is available. */
       coverage: { granted: number; total: number } | null;
@@ -322,13 +334,11 @@ export function matrixCell(
   const live = overlay?.tools ?? [];
   const pool = column.pool === null ? null : contract.pools.find((p) => p.name === column.pool);
   const connectorReadOnly = contract.config?.connectors.find((c) => c.id === connectorId)?.readOnly === true;
-  const endpointReadOnly = pool ? pool.readOnly : contract.root?.readOnly === true;
+  const policy = pool ?? rootPolicy(contract);
   const named = (name: string, classification: "read" | "write" | null) => ({
     name,
     classification,
-    refused:
-      classification !== "read" &&
-      refusesWrite(connectorReadOnly, endpointReadOnly, pool?.writes ?? [], `${connectorId}.${name}`),
+    refused: classification !== "read" && refusesWrite(connectorReadOnly, policy, connectorId, name),
   });
   const tools =
     cell.tools === "all"
@@ -339,6 +349,7 @@ export function matrixCell(
   return {
     kind: cell.tools === "all" ? "all" : "some",
     tools,
+    readOnly: pool?.readOnlyConnectors.includes(connectorId) === true,
     runsAs: cell.runsAs,
     coverage: known ? { granted: granted.length, total: live.length } : null,
   };
@@ -367,5 +378,5 @@ export function matrixCellLabel(connector: string, column: Pick<MatrixColumn, "l
     : cell.kind === "all"
       ? `all ${cell.coverage.total} tools`
       : `${cell.coverage.granted} of ${cell.coverage.total} live tools`;
-  return `${where}: ${what}${column.readOnly ? ", read-only" : ""}`;
+  return `${where}: ${what}${column.readOnly || cell.readOnly ? ", read-only" : ""}`;
 }

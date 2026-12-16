@@ -236,6 +236,7 @@ function describedPools(app: ReturnType<typeof createTestConnecta>): OperatorPoo
     owner: pool.owner,
     tools: poolGrants([...pool.tools, ...pool.writes]),
     writes: pool.writes,
+    readOnlyConnectors: pool.readOnlyConnectors,
     unlisted: pool.unlisted,
     members: (pool.members ?? []).map(member),
   }));
@@ -436,6 +437,7 @@ describe("operator contract v2 server", () => {
         executeCode: true,
         owner: "team@example.com",
         writes: [],
+        readOnlyConnectors: [],
         unlisted: [],
         tools: [
           { connectorId: "wiki", tools: [{ name: "read", requireReadOnly: false }] },
@@ -457,6 +459,7 @@ describe("operator contract v2 server", () => {
         executeCode: true,
         owner: null,
         writes: [],
+        readOnlyConnectors: [],
         unlisted: [],
         tools: [
           { connectorId: "wiki", tools: "all" },
@@ -741,7 +744,7 @@ describe("operator contract v2 server", () => {
     expect(view.agents.map((agent) => agent.lastSeenAt)).toEqual(["2026-07-23T12:00:00.000Z"]);
   });
 
-  it("INV-2: a matrix cell refuses exactly the writes its endpoint refuses, exact write grants included", async () => {
+  it("INV-2: a matrix cell refuses exactly the writes its endpoint refuses, exact write grants and a pool's read-only connectors included", async () => {
     const tool = (name: string, readOnlyHint: boolean) => ({
       name,
       description: `Run ${name}`,
@@ -752,10 +755,19 @@ describe("operator contract v2 server", () => {
       connectors: [
         api("crm", { tools: [tool("find", true), tool("save", false), tool("drop", false)] }),
         api("ledger", { readOnly: true, tools: [tool("post", false)] }),
+        api("desk", { tools: [tool("send", false)] }),
       ],
       auth: people(),
       maintainers: ["alice"],
-      pools: { team: { tools: ["crm", "ledger"], readOnly: true, writes: ["crm.save"], members: ["bob"] } },
+      pools: {
+        team: { tools: ["crm", "ledger"], readOnly: true, writes: ["crm.save"], members: ["bob"] },
+        mixed: {
+          tools: ["crm", "ledger", "desk"],
+          readOnly: ["crm"],
+          writes: ["crm.save"],
+          members: ["carol"],
+        },
+      },
     });
     const view = (await read(sender(app), "alice")) as OperatorUiContractV2;
     const refused = (id: string, pool: string | null) => {
@@ -777,6 +789,37 @@ describe("operator contract v2 server", () => {
       .find((row) => row.pool === "team")!
       .groups.flatMap((group) => group.tools.map((tool) => `${group.config.id}.${tool.name}`));
     expect(served).toEqual(["crm.find", "crm.save"]);
+
+    expect(refused("crm", "mixed")).toEqual([
+      ["find", false],
+      ["save", false],
+      ["drop", true],
+    ]);
+    expect(refused("desk", "mixed")).toEqual([["send", false]]);
+    expect(refused("ledger", "mixed")).toEqual([["post", true]]);
+    const listed = (id: string, pool: string | null) => {
+      const cell = matrixCell(view, id, { pool });
+      return cell.kind !== "none" && cell.readOnly;
+    };
+    expect([listed("crm", "mixed"), listed("desk", "mixed"), listed("crm", "team"), listed("crm", null)]).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
+    const mixed = endpointRows(view).find((row) => row.pool === "mixed")!;
+    expect(mixed.readOnly).toBe(false);
+    expect(
+      mixed.groups.map((group) => [group.config.id, group.readOnly, group.tools.map((tool) => tool.name)]),
+    ).toEqual([
+      ["crm", true, ["find", "save"]],
+      ["ledger", false, []],
+      ["desk", false, ["send"]],
+    ]);
+    const reported = { readOnly: false, readOnlyConnectors: ["crm"], writes: ["crm.save"] };
+    expect(view.pools.find((pool) => pool.name === "mixed")).toMatchObject(reported);
+    expect(view.config!.pools.find((pool) => pool.name === "mixed")).toMatchObject(reported);
+    expect((await read(sender(app), "carol")).pools).toMatchObject([{ name: "mixed", ...reported }]);
   });
 
   it("INV-7: a stalled vault never hangs the maintainer matrix; its cells read conservatively", async () => {

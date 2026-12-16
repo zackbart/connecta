@@ -291,6 +291,12 @@ const EndpointTools = (h: H, endpoint: EndpointRow, signals: Readonly<Record<str
               h.tr.key(group.config.id).children(
                 h.td.children(
                   ConnectorName(h, group, signals),
+                  group.readOnly
+                    ? h.span
+                        .class("meta")
+                        .attr("title", "This pool refuses writes here, except any its writes grant")
+                        .children(" · read-only")
+                    : null,
                   group.unlisted
                     ? h.span
                         .class("meta")

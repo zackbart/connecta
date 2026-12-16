@@ -439,7 +439,7 @@ mean what they say. The others:
 
 - `unknown_address`: no visible connector owns the address or grants the resource reader.
 - `unsupported_capability`: the connector has no resource reader; the operator must configure one.
-- `read_only_endpoint`: a write on a read-only endpoint or connector (`E4`).
+- `read_only_endpoint`: a write on a read-only endpoint or connector, or one a pool's `readOnly` list refuses (`E4`).
 - `auth_required`: the credential is missing, expired or rejected (`E3`).
 - `not_found`: the downstream answered and the thing is absent, the one code
   that means skip this id rather than stop; raised only where the provider
@@ -1019,7 +1019,8 @@ nothing (`W9`).
 
 Deployment code decides whether an endpoint writes. `readOnly` on
 `createConnecta()` is required for `/mcp`; each pool inherits it unless it sets
-its own; a connector's `readOnly` (default `false`) applies on every endpoint.
+its own, which may list the connectors that pool serves read-only; a
+connector's `readOnly` (default `false`) applies on every endpoint.
 The client owns approval.
 
 Each catalog entry gets one read or write verdict per request from the
@@ -1093,8 +1094,9 @@ call must use the original arguments when the echo is partial or absent. A retur
 
 **W12.** Fully read-only endpoints refuse every served write; writable
 endpoints allow writes within their grants; a read-only pool with `writes`
-serves writes for exactly those addresses; a read-only connector refuses every
-served write. Refusals are `read_only_endpoint` before validation or dispatch
+serves writes for exactly those addresses; a pool whose `readOnly` lists
+connectors refuses their writes outside its `writes`; a read-only connector
+refuses every served write. Refusals are `read_only_endpoint` before validation or dispatch
 (`E4`). Exact grants alone admit no write to `execute_read_code`
 ([read programs](./meta-tools.md#read-programs)). Writable meta endpoints list
 `execute_read_code` unless `execute.readRoute: false`; native surfaces follow

@@ -150,6 +150,7 @@ describe("describeConfig", () => {
       pools: {
         team: { tools: ["claims"], members: [{ namespace: "clerk", id: "bob" }] },
         open: { tools: ["claims"], members: [{ namespace: "clerk", id: "carol" }], readOnly: false },
+        listed: { tools: ["claims"], members: [{ namespace: "clerk", id: "dave" }], readOnly: ["claims"] },
       },
       activity: activityHistory({ store: silentStore }),
     };
@@ -164,6 +165,8 @@ describe("describeConfig", () => {
     const sources = await sourcesOf(input);
     expect(sources["config.pools.team.readOnly"]).toBe("config");
     expect(sources["config.pools.open.readOnly"]).toBe("config");
+    expect(sources["config.pools.listed.readOnlyConnectors.0"]).toBe("config");
+    expect(sources["config.pools.open.readOnlyConnectors"]).toBe("default");
     expect(sources["config.modules.activity.store.retentionDays"]).toBe("default");
     expect(sources["config.connectors.claims.source.kind"]).toBe("default");
     expect(sources["config.connectors.throwing.source.kind"]).toBe("config");

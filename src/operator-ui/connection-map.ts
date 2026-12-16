@@ -47,7 +47,7 @@ export interface MapEdge {
   kind: "access" | "grant";
   /** A grant takes its connector's health; access links are neutral. */
   tone: MapHealth;
-  /** Dashed: a grant on a read-only endpoint. */
+  /** Dashed: a grant on a read-only endpoint, or to a connector its pool serves read-only. */
   readOnly: boolean;
   /** Dotted: an agent's access without a working token. */
   noToken: boolean;
@@ -448,7 +448,7 @@ export function connectionMap(contract: OperatorUiContractV2, options: Connectio
         to: to.id,
         kind: "grant",
         tone: health.get(group.config.id)?.tone ?? "neutral",
-        readOnly: row.readOnly,
+        readOnly: row.readOnly || group.readOnly,
         noToken: false,
         served: {
           tools: group.tools.length,

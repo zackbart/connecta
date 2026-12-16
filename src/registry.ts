@@ -361,8 +361,10 @@ export interface RegistryView {
   getResourceConnector(id: string): Connector | undefined;
   /**
    * Whether this view refuses a write to `toolName` on `connector` before the
-   * endpoint's own `readOnly`: the connector is read-only, or a read-only
-   * pool's exact `writes` omit it. A caller ORs this with the endpoint policy.
+   * endpoint's own `readOnly`: the connector is read-only, or the pool serves
+   * it read-only (a read-only pool that grants writes, or a pool whose
+   * `readOnly` lists it) and the pool's exact `writes` omit the tool. A caller
+   * ORs this with the endpoint policy.
    */
   refusesWrite(connector: Connector, toolName: string): boolean;
   resolveAddress(address: string): { connector: Connector; toolName: string } | null;
@@ -462,6 +464,7 @@ export interface RegistryScope {
   connectorIds: "all" | readonly string[];
   toolAccess?: ToolAccess;
   writes?: ToolAccess;
+  readOnlyConnectors?: ReadonlySet<string>;
   subjectKey?: string;
   principalKey?: string;
   endpoint?: string;
@@ -1945,8 +1948,10 @@ class ScopedRegistryView implements RegistryView {
   }
 
   refusesWrite(connector: Connector, toolName: string): boolean {
-    const writes = this.scope.writes;
-    return connector.readOnly === true || (writes !== undefined && writes.get(connector.id)?.has(toolName) !== true);
+    if (connector.readOnly === true) return true;
+    const { writes, readOnlyConnectors } = this.scope;
+    const servedReadOnly = readOnlyConnectors ? readOnlyConnectors.has(connector.id) : writes !== undefined;
+    return servedReadOnly && writes?.get(connector.id)?.has(toolName) !== true;
   }
 
   resolveAddress(address: string): { connector: Connector; toolName: string } | null {

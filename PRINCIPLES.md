@@ -44,8 +44,9 @@ links the executable checks.
   relaxes replay safety beyond the explicit `read-repeatable` opt-in. See
   [classification overrides](./documentation/integrating.md#another-remote-mcp-server).
 - **INV-2: Writes respect the endpoint.** Before validation or dispatch, a
-  read-only endpoint refuses writes outside its exact `writes` grants, a
-  read-only connector refuses all its writes, and a read program refuses
+  read-only endpoint refuses writes outside its exact `writes` grants, as does
+  a pool on the connectors its `readOnly` lists, a read-only connector refuses
+  all its writes, and a read program refuses
   effective or source writes except an explicit `read-repeatable` override; a writable endpoint runs writes only on
   write-annotated routes. See
   [writable and read-only endpoints](./documentation/auth.md#writable-and-read-only-endpoints)

@@ -1395,6 +1395,220 @@ describe("pools serve exactly their tools", () => {
     await c.close();
   });
 
+  it("INV-2: a pool serves the connectors its readOnly lists read-only and every other in full, on every route (#1712)", async () => {
+    const READS = { annotations: { readOnlyHint: true } };
+    const WRITES = { annotations: { readOnlyHint: false, destructiveHint: true } };
+    const needs = (field: string) => ({
+      inputSchema: { type: "object" as const, properties: { [field]: { type: "string" } }, required: [field] },
+    });
+    let ticketTools: ToolDef[] = [
+      { name: "find", ...READS },
+      { name: "add_comment", ...WRITES, ...needs("body") },
+      { name: "close", ...WRITES, ...needs("id") },
+      { name: "triage" },
+    ];
+    const calls: string[] = [];
+    const service = (id: string, tools: () => ToolDef[]): Connector => ({
+      id,
+      kind: "mcp",
+      description: `${id} records`,
+      listTools: async () => tools(),
+      async callTool(name) {
+        calls.push(`${id}.${name}`);
+        return { content: [{ type: "text", text: "ok" }] };
+      },
+    });
+    let program: (fns: Record<string, (...args: unknown[]) => Promise<unknown>>) => Promise<unknown> = async () => null;
+    const served = { tools: ["crm", "tickets"], readOnly: ["tickets"] };
+    const c = deployment({
+      readOnly: true,
+      connectors: [
+        ...teamConnectors(),
+        service("crm", () => [
+          { name: "find", ...READS },
+          { name: "save", ...WRITES },
+        ]),
+        service("tickets", () => ticketTools),
+      ],
+      executor: scriptedExecutor((fns) => program(fns)),
+      pools: {
+        team: { ...served, members: ["bob"] },
+        native: { ...served, surface: "native", members: ["carol"] },
+        granted: { ...served, writes: ["tickets.add_comment"], members: ["dave"] },
+        exact: { tools: ["crm.save", "tickets.find", "tickets.close"], readOnly: ["tickets"], members: ["erin"] },
+      },
+    });
+    const call = (user: User, name: string, address: string, args: Record<string, unknown> = {}) =>
+      rpc(c, "/mcp", user, name, { address, args, ...(name === "call_destructive_tool" ? { reason: "test" } : {}) });
+    const code = (outcome: any) => JSON.stringify(outcome).match(/"code":"([a-z_]+)"/u)?.[1];
+    const search = async (user: User, connector: string) =>
+      (
+        (await rpc(c, "/mcp", user, "search_tools", { connector, query: "", limit: 20 })) as any
+      ).result.structuredContent.tools.map((tool: { address: string; callable?: false }) => [
+        tool.address,
+        tool.callable,
+      ]);
+    const list = async (user: User) =>
+      ((await readJsonRpc(await c.fetch(mcpRpc("tools/list", {}, { token: user, id: 1 })))) as any).result
+        .tools as Array<{ name: string; annotations?: { destructiveHint?: boolean } }>;
+    const nativeTickets = async () =>
+      (await list("carol")).map((tool) => tool.name).filter((name) => name.startsWith("tickets__"));
+
+    const meta = await list("bob");
+    expect(meta.map((tool) => tool.name)).toContain("call_destructive_tool");
+    expect(meta.find((tool) => tool.name === "execute_code")?.annotations?.destructiveHint).toBe(true);
+    expect(await search("bob", "crm")).toEqual([
+      ["crm.find", undefined],
+      ["crm.save", undefined],
+    ]);
+    expect(await search("bob", "tickets")).toEqual([
+      ["tickets.find", undefined],
+      ["tickets.add_comment", false],
+      ["tickets.close", false],
+      ["tickets.triage", false],
+    ]);
+    expect((await call("bob", "call_destructive_tool", "crm.save")).result.isError).toBeFalsy();
+    expect((await call("bob", "call_tool", "tickets.find")).result.isError).toBeFalsy();
+    const refused = await call("bob", "call_destructive_tool", "tickets.close");
+    expect(code(refused)).toBe("read_only_endpoint");
+    expect(JSON.stringify(refused)).toContain("This endpoint refuses writes to this tool");
+    for (const tool of ["add_comment", "close", "triage"]) {
+      expect(code(await call("bob", "call_tool", `tickets.${tool}`)), tool).toBe("read_only_endpoint");
+      expect(code(await call("bob", "call_destructive_tool", `tickets.${tool}`)), tool).toBe("read_only_endpoint");
+    }
+    expect(calls).toEqual(["crm.save", "tickets.find"]);
+
+    const described = (address: string, fns: Record<string, (...args: unknown[]) => Promise<unknown>>) =>
+      fns.describe!({ address }).then((value: any) =>
+        value.tools[0].error ? "absent" : value.tools[0].callable === false ? "not callable" : "shown",
+      );
+    const attempt = (address: string, fns: Record<string, (...args: unknown[]) => Promise<unknown>>) =>
+      fns.call!(address, {}).then(
+        () => "sent",
+        (error: unknown) => (error as { code?: string }).code,
+      );
+    const writing: typeof program = async (fns) => ({
+      described: [await described("crm.save", fns), await described("tickets.close", fns)],
+      crm: await attempt("crm.save", fns),
+      read: await attempt("tickets.find", fns),
+      built: await attempt(["tickets", ["clo", "se"].join("")].join("."), fns),
+      comment: await attempt("tickets.add_comment", fns),
+    });
+    program = writing;
+    const ran = (await rpc(c, "/mcp", "bob", "execute_code", { code: "async () => null" })).result;
+    expect(ran.structuredContent.result).toEqual({
+      described: ["shown", "not callable"],
+      crm: "sent",
+      read: "sent",
+      built: "read_only_endpoint",
+      comment: "read_only_endpoint",
+    });
+    expect(calls).toEqual(["crm.save", "tickets.find", "crm.save", "tickets.find"]);
+
+    const nativeNames = (await list("carol")).map((tool) => tool.name);
+    const nativeSave = nativeNames.find((name) => name.startsWith("crm__") && name.endsWith("save"));
+    expect(nativeSave).toBeDefined();
+    expect((await nativeTickets()).map((name) => name.slice(name.lastIndexOf("_") + 1))).toEqual(["find"]);
+    expect((await rpc(c, "/mcp", "carol", nativeSave!, {})).result.isError).toBeFalsy();
+    const nativeRan = (await rpc(c, "/mcp", "carol", "execute_code", { code: "async () => null" })).result;
+    expect(nativeRan.structuredContent.result).toMatchObject({ crm: "sent", built: "read_only_endpoint" });
+    program = async (fns) =>
+      ((await fns.search!({ connector: "tickets", query: "" })) as any).tools.map(
+        (tool: { address: string; callable?: false }) => `${tool.address}${tool.callable === false ? " refused" : ""}`,
+      );
+    const nativeSearch = (await rpc(c, "/mcp", "carol", "execute_code", { code: "async () => null" })).result;
+    expect(nativeSearch.structuredContent.result).toEqual([
+      "tickets.find",
+      "tickets.add_comment refused",
+      "tickets.close refused",
+      "tickets.triage refused",
+    ]);
+    calls.length = 0;
+
+    expect(await search("dave", "tickets")).toEqual([
+      ["tickets.find", undefined],
+      ["tickets.add_comment", undefined],
+      ["tickets.close", false],
+      ["tickets.triage", false],
+    ]);
+    expect(code(await call("dave", "call_destructive_tool", "tickets.add_comment"))).toBe("invalid_args");
+    expect(code(await call("dave", "call_tool", "tickets.add_comment", { body: "hi" }))).toBe(
+      "destructive_tool_requires_approval",
+    );
+    expect(
+      (await call("dave", "call_destructive_tool", "tickets.add_comment", { body: "hi" })).result.isError,
+    ).toBeFalsy();
+    expect(code(await call("dave", "call_destructive_tool", "tickets.close"))).toBe("read_only_endpoint");
+    expect((await call("dave", "call_destructive_tool", "crm.save")).result.isError).toBeFalsy();
+    expect(calls).toEqual(["tickets.add_comment", "crm.save"]);
+
+    expect(await search("erin", "tickets")).toEqual([
+      ["tickets.find", undefined],
+      ["tickets.close", false],
+    ]);
+    expect(code(await call("erin", "call_destructive_tool", "tickets.close", { id: "7" }))).toBe("read_only_endpoint");
+    expect(code(await call("erin", "call_destructive_tool", "tickets.add_comment", { body: "hi" }))).toBe(
+      "unknown_tool",
+    );
+    expect((await call("erin", "call_destructive_tool", "crm.save")).result.isError).toBeFalsy();
+    expect(calls).toEqual(["tickets.add_comment", "crm.save", "crm.save"]);
+    calls.length = 0;
+
+    ticketTools = [...ticketTools, { name: "list", ...READS }, { name: "purge", ...WRITES }];
+    await c.registry.invalidateStored("tickets");
+    expect(await search("bob", "tickets")).toEqual(
+      expect.arrayContaining([
+        ["tickets.list", undefined],
+        ["tickets.purge", false],
+      ]),
+    );
+    expect((await call("bob", "call_tool", "tickets.list")).result.isError).toBeFalsy();
+    expect(code(await call("bob", "call_destructive_tool", "tickets.purge"))).toBe("read_only_endpoint");
+    expect(code(await call("dave", "call_destructive_tool", "tickets.purge"))).toBe("read_only_endpoint");
+    expect((await nativeTickets()).map((name) => name.slice(name.lastIndexOf("_") + 1)).sort()).toEqual([
+      "find",
+      "list",
+    ]);
+    expect(calls).toEqual(["tickets.list"]);
+
+    ticketTools = ticketTools.map((tool) => (tool.name === "list" ? { name: "list", ...WRITES } : tool));
+    await c.registry.invalidateStored("tickets");
+    expect(await search("bob", "tickets")).toContainEqual(["tickets.list", false]);
+    expect(code(await call("bob", "call_tool", "tickets.list"))).toBe("read_only_endpoint");
+    expect(code(await call("bob", "call_destructive_tool", "tickets.list"))).toBe("read_only_endpoint");
+    expect((await nativeTickets()).map((name) => name.slice(name.lastIndexOf("_") + 1))).toEqual(["find"]);
+    expect(calls).toEqual(["tickets.list"]);
+
+    const facts = (await readJsonRpc(
+      await c.fetch(
+        mcpRpc(
+          "initialize",
+          { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } },
+          { token: "bob", id: 1 },
+        ),
+      ),
+    )) as any;
+    expect(facts.result.capabilities.extensions["dev.connecta/endpoint"]).toEqual({
+      surface: "meta",
+      executeCode: true,
+      executeReadCode: true,
+      readOnly: false,
+      connectors: [{ id: "crm" }, { id: "tickets", readOnly: true }],
+    });
+    const pools = c.describeConfig().pools;
+    expect(pools.find((pool) => pool.name === "team")).toMatchObject({
+      readOnly: false,
+      readOnlyConnectors: ["tickets"],
+      writes: [],
+    });
+    expect(pools.find((pool) => pool.name === "granted")).toMatchObject({
+      readOnly: false,
+      readOnlyConnectors: ["tickets"],
+      writes: ["tickets.add_comment"],
+    });
+    await c.close();
+  });
+
   it("INV-11: refuses a pool whose name, tools, connectors, static tools or members cannot serve, and admits remote addresses until their catalog loads", async () => {
     const remote: Connector = {
       id: "remote",
@@ -1497,7 +1711,10 @@ describe("pools serve exactly their tools", () => {
       [{ writes: ["notes"] }, 'ConnectaConfig.pools.team.writes[0] names the whole connector "notes"'],
       [{ writes: ["notes.nope"] }, 'ConnectaConfig.pools.team.writes: connector "notes" has no tool "nope".'],
       [{ writes: ["ghost.save"] }, 'ConnectaConfig.pools.team.writes: unknown connector "ghost".'],
-      [{ writes: ["notes.delete"], readOnly: false }, "ConnectaConfig.pools.team.writes needs readOnly: true."],
+      [
+        { writes: ["notes.delete"], readOnly: false },
+        "ConnectaConfig.pools.team.writes needs readOnly: true, or a readOnly list naming each connector it writes to.",
+      ],
       [{ writes: [] }, "ConnectaConfig.pools.team.writes is empty; omit it instead."],
       [{ writes: "notes.delete" }, "ConnectaConfig.pools.team.writes must be an array"],
       [
@@ -1516,8 +1733,104 @@ describe("pools serve exactly their tools", () => {
     });
     expect(inherited.describeConfig().pools[0]).toMatchObject({
       readOnly: true,
+      readOnlyConnectors: [],
       writes: ["notes.delete", "notes.search"],
     });
+  });
+
+  it("endpoint facts mark a connector that is read-only itself beside one the pool lists (#1712)", async () => {
+    const service = (id: string, readOnly?: true): Connector => ({
+      id,
+      kind: "mcp",
+      description: `${id} records`,
+      ...(readOnly ? { readOnly } : {}),
+      listTools: async () => [],
+      callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+    });
+    const c = deployment({
+      connectors: [...teamConnectors(), service("crm"), service("tickets"), service("ledger", true)],
+      pools: { team: { tools: ["crm", "tickets", "ledger"], readOnly: ["tickets"], members: ["bob"] } },
+    });
+    const facts = (await readJsonRpc(
+      await c.fetch(
+        mcpRpc(
+          "initialize",
+          { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } },
+          { token: "bob", id: 1 },
+        ),
+      ),
+    )) as any;
+    expect(facts.result.capabilities.extensions["dev.connecta/endpoint"]).toMatchObject({
+      readOnly: false,
+      connectors: [{ id: "crm" }, { id: "tickets", readOnly: true }, { id: "ledger", readOnly: true }],
+    });
+    await c.close();
+  });
+
+  it("INV-11: refuses a readOnly list naming a connector with no tools, which would restrict nothing (#1712)", () => {
+    const [account, mail] = googleAccount("work", {
+      purpose: "Work",
+      oauth: { clientId: "client-1.apps.googleusercontent.com", clientSecret: "client-secret" },
+      authScope: "personal",
+      products: ["gmail"],
+    });
+    const storage = memoryStorage();
+    const listing = (readOnly: string[]) => () =>
+      deployment({
+        connectors: [account!, mail!],
+        storage,
+        vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
+        pools: { team: { tools: ["work", "work_gmail"], readOnly, members: ["bob"] } },
+      });
+    expect(listing(["work"])).toThrow(ConfigError);
+    expect(listing(["work"])).toThrow(
+      'ConnectaConfig.pools.team.readOnly[0]: connector "work" has no tools, so listing it restricts nothing.',
+    );
+    expect(listing(["work_gmail"])().describeConfig().pools[0]).toMatchObject({ readOnlyConnectors: ["work_gmail"] });
+  });
+
+  it("INV-11: refuses a readOnly list that is empty, repeated, unknown, unreachable or not connector ids, and writes outside it (#1712)", () => {
+    const pool = (fields: Record<string, unknown>) => () =>
+      deployment({ pools: { team: { tools: ["wiki"], members: ["bob"], ...fields } as never } });
+    const writable =
+      'ConnectaConfig.pools.team.writes: this pool serves connector "notes" writable, so it already serves every write its tools reach there.';
+    const refusals: Array<[Record<string, unknown>, string]> = [
+      [{ readOnly: "wiki" }, "ConnectaConfig.pools.team.readOnly must be true, false, or an array of connector ids."],
+      [{ readOnly: [] }, "ConnectaConfig.pools.team.readOnly is empty;"],
+      [{ readOnly: ["wiki", "wiki"] }, 'ConnectaConfig.pools.team.readOnly[1] repeats "wiki".'],
+      [{ readOnly: ["wiki", "ghost"] }, 'ConnectaConfig.pools.team.readOnly[1]: unknown connector "ghost".'],
+      [
+        { readOnly: ["wiki", "billing"] },
+        "ConnectaConfig.pools.team.readOnly[1] must be a connector id this pool's tools or writes reach.",
+      ],
+      [{ readOnly: ["wiki.read"] }, "ConnectaConfig.pools.team.readOnly[0] must be a connector id."],
+      [{ readOnly: [7] }, "ConnectaConfig.pools.team.readOnly[0] must be a connector id."],
+      [{ readOnly: Object.assign([], { length: 1 }) }, "ConnectaConfig.pools.team.readOnly[0] must be a connector id."],
+      [{ readOnly: ["wiki"], writes: ["notes.delete"] }, writable],
+      [{ tools: ["wiki", "notes"], readOnly: ["wiki"], writes: ["notes.delete"] }, writable],
+    ];
+    for (const [fields, message] of refusals) {
+      expect(pool(fields), message).toThrow(ConfigError);
+      expect(pool(fields), message).toThrow(message);
+    }
+    const viaWrites = pool({ readOnly: ["notes"], writes: ["notes.delete"] })();
+    expect(viaWrites.describeConfig().pools[0]).toMatchObject({
+      readOnly: false,
+      readOnlyConnectors: ["notes"],
+      tools: ["wiki"],
+      writes: ["notes.delete"],
+    });
+    const overInherited = deployment({
+      readOnly: true,
+      pools: {
+        team: { tools: ["wiki", "notes"], readOnly: ["wiki"], members: ["bob"] },
+        rest: { tools: ["wiki"], members: ["carol"] },
+      },
+    });
+    expect(overInherited.describeConfig().pools.map((each) => [each.readOnly, each.readOnlyConnectors])).toEqual([
+      [false, ["wiki"]],
+      [true, []],
+    ]);
   });
 });
 

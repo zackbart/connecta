@@ -251,6 +251,12 @@ function assertFlag(value: unknown, path: string): void {
   if (typeof value !== "boolean") throw new ConfigError(`${path} must be true or false.`);
 }
 
+function assertPoolReadOnly(value: unknown, path: string): void {
+  if (typeof value !== "boolean" && !Array.isArray(value)) {
+    throw new ConfigError(`${path} must be true, false, or an array of connector ids.`);
+  }
+}
+
 const MAX_POOL_DESCRIPTION_LENGTH = 500;
 
 function hasLineBreakOrControlCharacter(value: string): boolean {
@@ -286,9 +292,11 @@ const pool = {
    * Whether this pool's endpoint refuses every write: native tool listings
    * omit write tools, search_tools and describe list them with
    * `callable: false`, and every write call is refused. Inherits the deployment's `readOnly` unless set here, in either
-   * direction.
+   * direction. A non-empty array of connector ids this pool reaches makes the
+   * pool writable except on those connectors, which it serves read-only
+   * whatever the deployment's `readOnly` is.
    */
-  readOnly: opaque<boolean>({ check: assertFlag }),
+  readOnly: opaque<boolean | readonly string[]>({ check: assertPoolReadOnly }),
   /** Connector ids and exact `connector.tool` addresses in this pool. */
   tools: required(
     opaque<readonly string[]>({
@@ -300,10 +308,12 @@ const pool = {
     }),
   ),
   /**
-   * Exact `connector.tool` write addresses a `readOnly: true` pool serves.
-   * Every other write stays refused, including one a vendor adds later. Each
-   * entry is in the pool's scope; a bare connector id, an address an `api()`
-   * catalog lacks, and `writes` on a writable pool throw.
+   * Exact `connector.tool` write addresses a `readOnly: true` pool serves, or
+   * a pool whose `readOnly` lists connectors serves on those connectors.
+   * Every other write there stays refused, including one a vendor adds later.
+   * Each entry is in the pool's scope; a bare connector id, an address an
+   * `api()` catalog lacks, and an address on a connector the pool serves
+   * writable throw.
    */
   writes: opaque<readonly string[]>({
     check: (value, path) => {

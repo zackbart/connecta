@@ -72,7 +72,9 @@ export function describeConfigSources(
               ? provided(raw.pools?.[key!]?.description)
               : field === "writes" || field === "unlisted"
                 ? provided(raw.pools?.[key!]?.[field])
-                : provided(raw.pools);
+                : field === "readOnlyConnectors"
+                  ? provided(typeof raw.pools?.[key!]?.readOnly === "object" ? raw.pools[key!]!.readOnly : undefined)
+                  : provided(raw.pools);
     else if (group === "modules" && key === "activity" && field === "store" && parts[3] !== "kind")
       source = factorySource(factorySources(raw.activity?.store), parts.slice(3)) ?? "default";
     else if (group === "modules") {

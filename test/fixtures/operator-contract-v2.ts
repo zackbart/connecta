@@ -87,6 +87,7 @@ const config: ConnectaConfigDescription = {
       owner: "ada@workspace.example",
       description: null,
       writes: [],
+      readOnlyConnectors: [],
       unlisted: [],
     },
     {
@@ -102,6 +103,7 @@ const config: ConnectaConfigDescription = {
       owner: "support@workspace.example",
       description: null,
       writes: [],
+      readOnlyConnectors: [],
       unlisted: [],
     },
     {
@@ -118,6 +120,7 @@ const config: ConnectaConfigDescription = {
       owner: null,
       description: null,
       writes: [],
+      readOnlyConnectors: [],
       unlisted: [],
     },
   ],
@@ -177,6 +180,7 @@ const pools: OperatorPoolV2[] = [
     executeCode: true,
     owner: "ada@workspace.example",
     writes: [],
+    readOnlyConnectors: [],
     unlisted: [],
     tools: [
       { connectorId: "gmail", tools: "all" },
@@ -193,6 +197,7 @@ const pools: OperatorPoolV2[] = [
     executeCode: true,
     owner: "support@workspace.example",
     writes: [],
+    readOnlyConnectors: [],
     unlisted: [],
     tools: [
       { connectorId: "github", tools: [{ name: "read", requireReadOnly: false }] },
@@ -209,6 +214,7 @@ const pools: OperatorPoolV2[] = [
     executeCode: true,
     owner: null,
     writes: [],
+    readOnlyConnectors: [],
     unlisted: [],
     tools: [
       { connectorId: "slack", tools: "all" },
