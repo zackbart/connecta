@@ -12,7 +12,7 @@ Use your host's tool search, call a known operation directly, and follow its
 repair or authorization handoff. Use `execute_code` for combined work when
 listed; without code, page results through the listed `read_result` tool.
 
-Meta endpoints expose six top-level tools, plus `execute_read_code` on an
+Meta endpoints expose seven top-level tools, plus `execute_read_code` on an
 effectively writable endpoint unless `execute.readRoute` is disabled.
 [The tool table](./meta-tools.md#the-meta-tools) has exact arguments and
 envelopes, and [routing between the call surfaces](./meta-tools.md#routing-between-the-call-surfaces)
@@ -26,6 +26,8 @@ for deployment context.
 - One known write on a writable endpoint: `call_destructive_tool`.
 - Connector instructions: `skills` with the returned guide name.
 - An authentication handoff no error has given you: `authorize_connector`.
+- A connector whose tools you have a specific reason to believe just changed:
+  `refresh_catalog`, never as a routine step ([catalog refresh](./meta-tools.md#catalog-refresh)).
 
 Tool descriptions say whether the endpoint is writable; the client controls
 approval. Writes refused by endpoint, pool or connector policy are

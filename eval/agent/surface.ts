@@ -3,6 +3,7 @@ export const META_TOOLS = [
   "call_destructive_tool",
   "call_tool",
   "execute_code",
+  "refresh_catalog",
   "search_tools",
   "skills",
 ] as const;

@@ -456,7 +456,7 @@ describe("execute_read_code across endpoints", () => {
 
     expect(await names("/mcp", "bob")).toContain("execute_read_code");
     const agent = await tools("/agent/team", bot);
-    expect(agent).toHaveLength(7);
+    expect(agent).toHaveLength(8);
     expect(agent.find((tool) => tool.name === "execute_read_code")?.annotations).toMatchObject({
       readOnlyHint: true,
       destructiveHint: false,
@@ -468,7 +468,7 @@ describe("execute_read_code across endpoints", () => {
     expect(await facts("/agent/team", bot)).toMatchObject({ surface: "meta", executeReadCode: true, readOnly: false });
 
     const readers = await names("/agent/readers", bot);
-    expect(readers).toHaveLength(6);
+    expect(readers).toHaveLength(7);
     expect(readers).not.toContain("execute_read_code");
     expect(
       (await tools("/agent/readers", bot)).find((tool) => tool.name === "execute_code")?.annotations,
@@ -478,10 +478,12 @@ describe("execute_read_code across endpoints", () => {
     });
     expect(await facts("/agent/readers", bot)).toMatchObject({ executeReadCode: false, readOnly: true });
     expect(await names("/agent/lean", bot)).not.toContain("execute_read_code");
+    expect(await names("/agent/lean", bot)).not.toContain("refresh_catalog");
+    expect(readers).toContain("refresh_catalog");
     expect(await facts("/agent/lean", bot)).toMatchObject({ surface: "native", executeReadCode: false });
 
     const disabled = await names("/agent/team", bot, off);
-    expect(disabled).toHaveLength(6);
+    expect(disabled).toHaveLength(7);
     expect(disabled).not.toContain("execute_read_code");
     expect(await facts("/agent/team", bot, off)).toMatchObject({ executeReadCode: false });
     await c.close();
@@ -569,7 +571,7 @@ describe("execute_read_code across endpoints", () => {
     const listed = (
       await readJsonRpc(await c.fetch(new Request(`${BASE}/agent/granted`, mcpRpc("tools/list", {}, { token: bot }))))
     ).result.tools.map((tool: { name: string }) => tool.name);
-    expect(listed).toHaveLength(7);
+    expect(listed).toHaveLength(8);
     expect(listed).toContain("execute_read_code");
     const initialized = (
       await readJsonRpc(
@@ -792,6 +794,249 @@ describe("read programs revalidate expired catalogs", () => {
         });
     },
   );
+});
+
+describe("refresh_catalog", () => {
+  const harness = async () => {
+    const names = ["sync"];
+    let listings = 0;
+    let listingStatus: number | undefined;
+    const downstream = httpDownstream(
+      (server) => {
+        for (const name of names)
+          server.registerTool(
+            name,
+            { description: `${name} team data`, annotations: { readOnlyHint: true } },
+            async () => ({ content: [{ type: "text", text: "ok" }] }),
+          );
+      },
+      { catalogTtlMs: 600_000 },
+    );
+    const fetch: typeof downstream.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const listing =
+        request.method === "POST" && ((await request.clone().json()) as { method?: string }).method === "tools/list";
+      if (listing) listings++;
+      if (listing && listingStatus) return new Response("planted-downstream-text", { status: listingStatus });
+      return downstream.fetch(input, init);
+    };
+    const storage = memoryStorage();
+    const events: ToolCallActivityEvent[] = [];
+    const c = deployment({
+      storage,
+      connectors: [remoteMcp("remote", { url: downstream.url, fetch }), ...connectors()],
+      activity: activityHistory({ operations: true, store: { record: (event) => void events.push(event) } }),
+      pools: {
+        "team-people": { tools: ["remote", "wiki"], members: ["bob"] },
+        team: { tools: ["remote"], members: ["agent:bot"] },
+      },
+    });
+    const bot = await issueAgentToken(storage, "bot");
+    const callers = { bob: { path: "/mcp", token: "bob" }, bot: { path: "/agent/team", token: bot } };
+    return {
+      storage,
+      events,
+      names,
+      listings: () => listings,
+      failListings: (status: number | false) => {
+        listingStatus = status || undefined;
+      },
+      listed: async (who: keyof typeof callers) =>
+        (
+          (
+            await rpc(c, callers[who].path, callers[who].token, "search_tools", {
+              connector: "remote",
+              query: "",
+              limit: 50,
+            })
+          ).result.structuredContent.tools as { name: string }[]
+        )
+          .map((tool) => tool.name)
+          .sort(),
+      refresh: async (who: keyof typeof callers, connector = "remote") =>
+        (await rpc(c, callers[who].path, callers[who].token, "refresh_catalog", { connector })).result,
+      close: () => c.close(),
+    };
+  };
+
+  it("INV-8: lists a redeployed remote MCP tool before its TTL for every caller, at most once a minute per connector", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const h = await harness();
+    try {
+      expect(await h.listed("bob")).toEqual(["sync"]);
+      expect(await h.listed("bot")).toEqual(["sync"]);
+      h.names.push("report");
+      expect(await h.listed("bob")).toEqual(["sync"]);
+      const cached = h.listings();
+
+      const refreshed = await h.refresh("bob");
+      expect(refreshed.isError).toBeFalsy();
+      expect(refreshed.structuredContent).toEqual({
+        connector: "remote",
+        refreshed: true,
+        toolCount: 2,
+        added: ["report"],
+        removed: [],
+      });
+      expect(h.listings()).toBe(cached + 1);
+      expect(await h.listed("bot")).toEqual(["report", "sync"]);
+      expect(await h.listed("bob")).toEqual(["report", "sync"]);
+
+      h.names.splice(0, 1, "audit");
+      const settled = h.listings();
+      vi.setSystemTime(Date.now() + 12_000);
+      const held = await h.refresh("bot");
+      expect(held.isError).toBeFalsy();
+      expect(held.structuredContent).toMatchObject({
+        connector: "remote",
+        refreshed: false,
+        reason: "cooldown",
+        lastRefreshAgoMs: 12_000,
+        retryAfterMs: 48_000,
+      });
+      expect(held.structuredContent.toolCount).toBeUndefined();
+      expect(h.listings()).toBe(settled);
+      expect(await h.listed("bot")).toEqual(["report", "sync"]);
+      expect(h.listings()).toBe(settled);
+
+      vi.setSystemTime(Date.now() + 48_001);
+      expect((await h.refresh("bot")).structuredContent).toEqual({
+        connector: "remote",
+        refreshed: true,
+        toolCount: 2,
+        added: ["audit"],
+        removed: ["sync"],
+      });
+      expect(await h.listed("bob")).toEqual(["audit", "report"]);
+
+      const operations = h.events.filter((event) => event.operation?.name === "refresh");
+      expect(operations.map((event) => [event.toolName, event.outcome])).toEqual([
+        ["refresh", "success"],
+        ["refresh", "success"],
+        ["refresh", "success"],
+      ]);
+      expect(JSON.stringify(operations)).not.toMatch(/report|audit/);
+    } finally {
+      await h.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a failed live listing leaves the cached catalog in place, reports a typed failure and holds the cooldown", async () => {
+    const h = await harness();
+    try {
+      expect(await h.listed("bob")).toEqual(["sync"]);
+      expect(await h.listed("bot")).toEqual(["sync"]);
+      const cached = h.listings();
+      h.names.push("report");
+      h.failListings(503);
+      const failed = await h.refresh("bob");
+      expect(failed.isError).toBe(true);
+      expect(failed.structuredContent).toMatchObject({
+        connector: "remote",
+        refreshed: false,
+        reason: "listing_failed",
+        error: {
+          connector: "remote",
+          code: "connector_call_failed",
+          message: 'Connector "remote" catalog lookup failed (connector_call_failed).',
+          retryable: true,
+        },
+      });
+      expect(failed.structuredContent.retryAfterMs).toBeGreaterThan(0);
+      expect(failed.structuredContent.retryAfterMs).toBeLessThanOrEqual(60_000);
+      expect(JSON.stringify(failed)).not.toContain("planted-downstream-text");
+      expect(h.listings()).toBe(cached + 1);
+      expect(
+        h.events
+          .filter((event) => event.operation?.name === "refresh")
+          .map((event) => [event.outcome, event.errorCode]),
+      ).toEqual([["error", "connector_call_failed"]]);
+      expect(JSON.stringify(h.events)).not.toContain("planted-downstream-text");
+
+      h.failListings(false);
+      expect(await h.listed("bob")).toEqual(["sync"]);
+      expect(await h.listed("bot")).toEqual(["sync"]);
+      expect(h.listings()).toBe(cached + 1);
+      expect((await h.refresh("bot")).structuredContent).toMatchObject({ refreshed: false, reason: "cooldown" });
+      expect(h.listings()).toBe(cached + 1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("a refused refresh retires the credential's catalog as any refused listing does, and neither message claims otherwise", async () => {
+    const h = await harness();
+    try {
+      expect(await h.listed("bob")).toEqual(["sync"]);
+      expect(await h.listed("bot")).toEqual(["sync"]);
+      h.names.push("report");
+      h.failListings(403);
+      const refused = await h.refresh("bob");
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent).toMatchObject({
+        connector: "remote",
+        refreshed: false,
+        reason: "listing_failed",
+        error: { connector: "remote", code: "provider_permission_denied" },
+      });
+      expect(refused.structuredContent.message).toContain("retires that credential's cached catalog");
+      expect(JSON.stringify(refused)).not.toContain("planted-downstream-text");
+
+      const held = (await h.refresh("bot")).structuredContent;
+      expect(held).toMatchObject({ connector: "remote", refreshed: false, reason: "cooldown" });
+      expect(held.message).toContain("may not have succeeded");
+
+      h.failListings(false);
+      const settled = h.listings();
+      expect(await h.listed("bot")).toEqual(["report", "sync"]);
+      expect(h.listings()).toBeGreaterThan(settled);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it.each([
+    { bound: "50 names", names: 60, nameBytes: 9, kept: 50 },
+    { bound: "8,000 bytes of names", names: 45, nameBytes: 200, kept: 40 },
+  ])("names added tools up to $bound and counts the rest", async ({ names, nameBytes, kept }) => {
+    const h = await harness();
+    try {
+      expect(await h.listed("bob")).toEqual(["sync"]);
+      h.names.push(
+        ...Array.from({ length: names }, (_unused, index) => `r${String(index).padStart(nameBytes - 1, "0")}`),
+      );
+      const refreshed = (await h.refresh("bob")).structuredContent;
+      expect(refreshed).toMatchObject({
+        connector: "remote",
+        refreshed: true,
+        toolCount: names + 1,
+        addedOmitted: names - kept,
+      });
+      expect(refreshed.added).toHaveLength(kept);
+      expect(refreshed.removedOmitted).toBeUndefined();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("answers a static catalog with nothing to refresh, and claims no cooldown for it", async () => {
+    const h = await harness();
+    try {
+      for (const _attempt of [1, 2])
+        expect((await h.refresh("bob", "wiki")).structuredContent).toEqual({
+          connector: "wiki",
+          refreshed: false,
+          reason: "static_catalog",
+          message:
+            'Connector "wiki" declares its tools in deployment code, so there is no downstream catalog to refresh.',
+        });
+      expect(await h.storage.list("catalog-refresh:v1:")).toEqual([]);
+      expect(h.listings()).toBe(0);
+    } finally {
+      await h.close();
+    }
+  });
 });
 
 describe("human endpoints refuse agent tokens", () => {

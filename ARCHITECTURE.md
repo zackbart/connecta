@@ -156,7 +156,10 @@ an earlier read, everything that authorizes may not. A listing refused for
 auth or permission writes a fence that retires the catalog for every reader.
 Discovery alone may list a catalog up to 24 hours past expiry (marked stale,
 granting nothing); calls may fall back five minutes, and only after a transient
-first-page failure.
+first-page failure. `refresh_catalog` lists one connector past the cache
+without storing, then rotates its generation only after a complete listing, so
+a failed listing retires nothing but what a refusal fences. One CAS-claimed record per connector under
+`catalog-refresh:v1:` holds every caller and isolate to one refresh per minute.
 
 Every configured URL, header value, client secret, credential digest and token
 response enters a stored key only through HMAC under the vault's

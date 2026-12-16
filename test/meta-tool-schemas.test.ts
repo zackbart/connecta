@@ -95,6 +95,14 @@ const GOLDEN: Record<string, unknown> = {
     },
     required: ["connector"],
   },
+  refresh_catalog: {
+    type: "object",
+    $schema: DRAFT,
+    properties: {
+      connector: { type: "string" },
+    },
+    required: ["connector"],
+  },
   execute_code: {
     type: "object",
     $schema: DRAFT,
@@ -115,7 +123,7 @@ const GOLDEN: Record<string, unknown> = {
 GOLDEN.execute_read_code = GOLDEN.execute_code;
 
 describe("meta-tool input schemas", () => {
-  it("renders all seven exactly as the golden records, which change only with an intended input change, never to pass a refactor", async () => {
+  it("renders all eight exactly as the golden records, which change only with an intended input change, never to pass a refactor", async () => {
     const body = await readJsonRpc(
       await mcpRpc(makeDeployment({ executor: stubExecutor }), "tools/list", {}, { token: TOKEN }),
     );
@@ -203,6 +211,7 @@ describe("meta-tool input schemas", () => {
       call_tool: { address: "calc.add", args: { a: 2, b: 3 }, resultMode: "value" },
       call_destructive_tool: { address: "calc.add", args: { a: 2, b: 3 }, resultMode: "value", reason: "Test." },
       authorize_connector: { connector: "calc" },
+      refresh_catalog: { connector: "calc" },
       execute_code: { code: "async () => null" },
       execute_read_code: { code: "async () => null" },
     };
@@ -246,10 +255,11 @@ describe("meta-tool output schemas", () => {
           reason: "Test the direct-call output contract.",
         },
         authorize_connector: { connector: "calc" },
+        refresh_catalog: { connector: "calc" },
         execute_code: { code: "async () => null" },
         execute_read_code: { code: "async () => null" },
       };
-      expect(list.result.tools).toHaveLength(7);
+      expect(list.result.tools).toHaveLength(8);
       for (const tool of list.result.tools) {
         const directCall = tool.name === "call_tool" || tool.name === "call_destructive_tool";
         const undeclared = directCall || tool.name === "skills";
@@ -272,7 +282,7 @@ describe("meta-tool output schemas", () => {
       const advertised = list.result.tools.flatMap((tool: { outputSchema?: object }) =>
         tool.outputSchema ? [JSON.stringify(tool.outputSchema)] : [],
       );
-      expect(advertised).toHaveLength(4);
+      expect(advertised).toHaveLength(5);
       for (const schema of advertised) {
         expect(schema).not.toContain("additionalProperties");
         expect(schema).not.toContain("$ref");
@@ -315,7 +325,7 @@ describe("meta-tool output schemas", () => {
 });
 
 const BUDGETS = {
-  total: 9_119,
+  total: 10_125,
   readRouteTotal: 1_560,
   readRouteInstructions: 550,
   readRouteInstructionsPeak: 1_130,
@@ -327,10 +337,17 @@ const BUDGETS = {
     call_tool: 240,
     call_destructive_tool: 350,
     authorize_connector: 580,
+    refresh_catalog: 430,
     execute_code: 3_197,
     execute_read_code: 790,
   },
-  outputSchema: { search_tools: 400, authorize_connector: 110, execute_code: 170, execute_read_code: 170 },
+  outputSchema: {
+    search_tools: 400,
+    authorize_connector: 110,
+    refresh_catalog: 290,
+    execute_code: 170,
+    execute_read_code: 170,
+  },
   usage: 5_890,
   searchRow: { default: 240, compact: 520 },
   searchPage: { default: 470, compact: 730 },
@@ -1047,6 +1064,7 @@ describe("meta-tool results under advertised output schemas", () => {
         "authorize_connector",
         "execute_code",
         "execute_read_code",
+        "refresh_catalog",
         "search_tools",
       ]);
       expect(Object.keys(declaring.native!).sort()).toEqual(["authorize_connector", "execute_code"]);
@@ -1169,6 +1187,59 @@ describe("meta-tool results under advertised output schemas", () => {
           "authorize_connector",
           () => roundLimit("meta", "authorize_connector", { connector: "service" }),
           "structured",
+        ),
+        path(
+          "refresh static catalog",
+          "meta",
+          "refresh_catalog",
+          () => send("meta", "refresh_catalog", { connector: "calc" }),
+          "structured",
+          { connector: "calc", refreshed: false, reason: "static_catalog" },
+        ),
+        path(
+          "refresh complete listing",
+          "meta",
+          "refresh_catalog",
+          () => send("meta", "refresh_catalog", { connector: "asker" }),
+          "structured",
+          { connector: "asker", refreshed: true, toolCount: 1 },
+        ),
+        path(
+          "refresh inside the cooldown",
+          "meta",
+          "refresh_catalog",
+          () => send("meta", "refresh_catalog", { connector: "asker" }),
+          "structured",
+          { connector: "asker", refreshed: false, reason: "cooldown", retryAfterMs: expect.any(Number) },
+        ),
+        path(
+          "refresh failed listing",
+          "meta",
+          "refresh_catalog",
+          () => send("meta", "refresh_catalog", { connector: "flaky" }),
+          "structured",
+          {
+            connector: "flaky",
+            refreshed: false,
+            reason: "listing_failed",
+            error: { connector: "flaky", code: expect.any(String), retryable: expect.any(Boolean) },
+          },
+        ),
+        path(
+          "refresh unknown connector",
+          "meta",
+          "refresh_catalog",
+          () => send("meta", "refresh_catalog", { connector: "missing" }),
+          "text",
+          'Unknown connector "missing"',
+        ),
+        path(
+          "refresh invalid input",
+          "meta",
+          "refresh_catalog",
+          () => send("meta", "refresh_catalog", {}),
+          "text",
+          "Invalid arguments for tool refresh_catalog: connector",
         ),
         path(
           "native authorize handoff",

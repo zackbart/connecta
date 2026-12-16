@@ -88,7 +88,7 @@ export interface ActivityCatalogChange {
   changedTools: number;
 }
 
-export type ActivityOperationName = "search" | "describe" | "result" | "skill" | "program" | "authorize";
+export type ActivityOperationName = "search" | "describe" | "result" | "skill" | "program" | "authorize" | "refresh";
 export interface ActivityOperation {
   name: ActivityOperationName;
   /** Conservative endpoint scope, never caller-supplied addresses. */

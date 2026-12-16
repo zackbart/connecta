@@ -987,7 +987,7 @@ describe("connector members narrow visibility (#1377)", () => {
         nat: { tools: ["journal", "wiki"], members: ["dave", "erin"], surface: "native" },
       },
     });
-    return { c, events, reads: () => reads, setTarget: (id: string) => (target = id) };
+    return { c, storage, events, reads: () => reads, setTarget: (id: string) => (target = id) };
   }
 
   const asUnknown = (hidden: unknown, absent: unknown, name: string) => {
@@ -997,7 +997,7 @@ describe("connector members narrow visibility (#1377)", () => {
   };
 
   it("INV-4: a non-member meets an unknown connector on every MCP surface, maintainers at plain /mcp included", async () => {
-    const { c, reads, setTarget } = await membersDeployment();
+    const { c, storage, reads, setTarget } = await membersDeployment();
     for (const user of ["carol", "alice"]) {
       const initialized = await readJsonRpc(
         await c.fetch(
@@ -1030,11 +1030,17 @@ describe("connector members narrow visibility (#1377)", () => {
           "journal",
         );
       for (const hidden of ["journal", "mailbox"])
-        asUnknown(
-          await rpc(c, "/mcp", user, "authorize_connector", { connector: hidden }),
-          await rpc(c, "/mcp", user, "authorize_connector", { connector: "ghost" }),
-          hidden,
-        );
+        for (const tool of ["authorize_connector", "refresh_catalog"])
+          asUnknown(
+            await rpc(c, "/mcp", user, tool, { connector: hidden }),
+            await rpc(c, "/mcp", user, tool, { connector: "ghost" }),
+            hidden,
+          );
+      expect((await rpc(c, "/mcp", user, "refresh_catalog", { connector: "mailbox" })).result).toEqual({
+        content: [{ type: "text", text: 'Unknown connector "mailbox"' }],
+        isError: true,
+      });
+      expect(await storage.list("catalog-refresh:v1:")).toEqual([]);
       for (const tool of ["execute_code", "execute_read_code"]) {
         setTarget("journal");
         const hidden = await rpc(c, "/mcp", user, tool, { code: "return 1" });
@@ -1217,6 +1223,45 @@ describe("pools serve exactly their tools", () => {
     expect((await call("call_tool", "notes.read")).result.isError).toBe(true);
     expect((await call("call_destructive_tool", "notes.read")).result.isError).toBeFalsy();
     expect(calls).toEqual(["read", "read"]);
+    await c.close();
+  });
+
+  it("INV-4: refresh_catalog counts and names only the tools the pool grants and the deployment does not hide", async () => {
+    const read = (name: string): ToolDef => ({ name, annotations: { readOnlyHint: true } });
+    let tools = [read("read"), read("retired"), read("ungranted_old")];
+    const notes: Connector = {
+      id: "notes",
+      kind: "api",
+      description: "Notes — read records",
+      async listTools() {
+        return tools;
+      },
+      async callTool() {
+        return { ok: true };
+      },
+    };
+    const c = deployment({
+      connectors: [notes],
+      classification: { notes: { internal: "hidden" } },
+      pools: { team: { tools: ["notes.read", "notes.retired", "notes.report"], members: ["bob"] } },
+    });
+    const listed = JSON.stringify(
+      await rpc(c, "/mcp", "bob", "search_tools", { connector: "notes", query: "", limit: 20 }),
+    );
+    expect(listed).toContain("notes.retired");
+    tools = [read("read"), read("report"), read("internal"), read("ungranted_new")];
+    const refreshed = (await rpc(c, "/mcp", "bob", "refresh_catalog", { connector: "notes" })).result;
+    expect(refreshed.structuredContent).toEqual({
+      connector: "notes",
+      refreshed: true,
+      toolCount: 2,
+      added: ["report"],
+      removed: ["retired"],
+    });
+    expect(JSON.stringify(refreshed)).not.toMatch(/internal|ungranted/);
+    expect(
+      (await rpc(c, "/mcp", "alice", "refresh_catalog", { connector: "notes" })).result.structuredContent,
+    ).toMatchObject({ refreshed: false, reason: "cooldown" });
     await c.close();
   });
 

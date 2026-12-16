@@ -502,7 +502,7 @@ it.each([false, true])(
   },
 );
 
-it("records top-level search, skill, result and authorize operations once, including refusals", async () => {
+it("records top-level search, skill, result, authorize and refresh operations once, including refusals", async () => {
   const rows: ToolCallActivityEvent[] = [];
   const module = activityHistory({
     operations: true,
@@ -537,8 +537,18 @@ it("records top-level search, skill, result and authorize operations once, inclu
   await tools.skills({ name: "usage" });
   expect((await tools.readResult({ id: "planted-result-id" })).isError).toBe(true);
   expect((await tools.authorizeConnector({ connector: "planted-connector" })).isError).toBe(true);
-  expect(rows.map((row) => row.operation?.name)).toEqual(["search", "skill", "result", "authorize"]);
-  expect(rows.map((row) => row.outcome)).toEqual(["success", "success", "error", "error"]);
+  expect((await tools.refreshCatalog({ connector: "planted-connector" })).isError).toBe(true);
+  expect((await tools.refreshCatalog({ connector: "notes" })).isError).toBeFalsy();
+  expect(rows.map((row) => row.operation?.name)).toEqual([
+    "search",
+    "skill",
+    "result",
+    "authorize",
+    "refresh",
+    "refresh",
+  ]);
+  expect(rows.map((row) => row.outcome)).toEqual(["success", "success", "error", "error", "error", "success"]);
+  expect(rows[4]).toMatchObject({ connectorId: "notes", toolName: "refresh", address: "notes.refresh" });
   expect(rows[3]).toMatchObject({ connectorId: "notes", toolName: "authorize", address: "notes.authorize" });
   expect(rows.every((row) => row.friction === undefined)).toBe(true);
   expect(JSON.stringify(rows)).not.toContain("planted-");

@@ -56,7 +56,7 @@ import { detach, runEdge, withDeadlineEffect } from "./runtime/run.js";
 import { registryProgram } from "./runtime/registry.js";
 import { requestOwner, requestReads } from "./runtime/request-scope.js";
 import { SharedRead } from "./runtime/shared-read.js";
-import { responseCacheKeys } from "./storage/keys.js";
+import { CATALOG_REFRESH_COOLDOWN_MS, responseCacheKeys } from "./storage/keys.js";
 import { closeScope } from "./runtime/connector-scope.js";
 import { duringViewEffect } from "./runtime/call.js";
 import {
@@ -630,6 +630,44 @@ function catalogFailureText(connector: string, code: string): string {
       : code === "provider_permission_denied"
         ? `Connector "${connector}" requires permission from the provider's resource owner or administrator. Reconnecting alone will not grant access.`
         : `Connector "${connector}" catalog lookup failed (${code}).`;
+}
+
+const MAX_REFRESH_DIFF_NAMES = 50;
+const MAX_REFRESH_DIFF_NAME_BYTES = 8_000;
+const ACCESS_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "auth_required",
+  "downstream_oauth_required",
+  "provider_permission_denied",
+]);
+
+export interface CatalogRefreshResult {
+  connector: string;
+  refreshed: boolean;
+  reason?: "cooldown" | "static_catalog" | "listing_failed";
+  message?: string;
+  toolCount?: number;
+  added?: string[];
+  addedOmitted?: number;
+  removed?: string[];
+  removedOmitted?: number;
+  lastRefreshAgoMs?: number;
+  retryAfterMs?: number;
+  error?: CatalogSearchFailure;
+}
+
+function boundedNames(key: "added" | "removed", names: string[]) {
+  const kept: string[] = [];
+  let bytes = 0;
+  for (const name of names) {
+    bytes += utf8Length(name);
+    if (kept.length === MAX_REFRESH_DIFF_NAMES || bytes > MAX_REFRESH_DIFF_NAME_BYTES) break;
+    kept.push(name);
+  }
+  const omitted = names.length - kept.length;
+  return {
+    [key]: kept,
+    ...(omitted > 0 ? { [`${key}Omitted`]: omitted } : {}),
+  };
 }
 
 const staleListedText = (count: number) =>
@@ -1922,6 +1960,88 @@ export class CatalogService {
     });
   }
 
+  refreshConnector(id: string): Promise<CatalogRefreshResult> {
+    return runEdge(this.refreshConnectorEffect(id));
+  }
+
+  refreshConnectorEffect(id: string): Effect.Effect<CatalogRefreshResult, unknown> {
+    return duringViewEffect({ requestScope: this.requestScope, signal: this.requestSignal }, () =>
+      Effect.gen({ self: this }, function* () {
+        const connector = this.registry.getConnector(id);
+        if (!connector) throw new Error(`Unknown connector "${boundedEchoText(id)}"`);
+        const started = Date.now();
+        const outcome = yield* Effect.result(
+          withDeadlineEffect(
+            (signal) =>
+              registryProgram(this.registry, "refreshCatalog", connector.id, this.baseUrl, this.requestScope, {
+                signal,
+                timeoutMs: this.probeTimeoutMs,
+                ...(this.defer ? { defer: this.defer } : {}),
+              }),
+            {
+              ...(this.requestSignal ? { signal: this.requestSignal } : {}),
+              timeoutMs: this.probeTimeoutMs,
+              timeoutError: new ConnectorCallError(
+                "timeout",
+                `refresh_catalog listing of "${connector.id}" timed out after ${this.probeTimeoutMs}ms`,
+              ),
+            },
+          ),
+        );
+        if (Result.isFailure(outcome)) {
+          if (this.requestSignal?.aborted) return yield* Effect.fail(outcome.failure);
+          const error = yield* this.catalogFailure(connector, outcome.failure);
+          return {
+            connector: connector.id,
+            refreshed: false,
+            reason: "listing_failed" as const,
+            message: ACCESS_REFUSAL_CODES.has(error.code)
+              ? `Connector "${connector.id}" did not allow the listing. A refusal from the downstream retires that credential's cached catalog until a listing succeeds. Inspect error for the typed reason.`
+              : `Connector "${connector.id}" could not be refreshed, so its cached catalog is unchanged. Inspect error for the typed reason.`,
+            retryAfterMs: Math.max(0, CATALOG_REFRESH_COOLDOWN_MS - (Date.now() - started)),
+            error,
+          };
+        }
+        const refresh = outcome.success;
+        if (refresh.status === "static")
+          return {
+            connector: connector.id,
+            refreshed: false,
+            reason: "static_catalog" as const,
+            message: `Connector "${connector.id}" declares its tools in deployment code, so there is no downstream catalog to refresh.`,
+          };
+        if (refresh.status === "cooldown")
+          return {
+            connector: connector.id,
+            refreshed: false,
+            reason: "cooldown" as const,
+            message: `A refresh of connector "${connector.id}" started ${Math.round(refresh.lastRefreshAgoMs / 1000)} s ago and may not have succeeded; another is allowed in ${Math.ceil(refresh.retryAfterMs / 1000)} s. Nothing was sent downstream.`,
+            lastRefreshAgoMs: refresh.lastRefreshAgoMs,
+            retryAfterMs: refresh.retryAfterMs,
+          };
+        const now = new Set(refresh.tools.map((tool) => tool.name));
+        const before = refresh.previous && new Set(refresh.previous.map((tool) => tool.name));
+        return {
+          connector: connector.id,
+          refreshed: true,
+          toolCount: now.size,
+          ...(before
+            ? {
+                ...boundedNames(
+                  "added",
+                  [...now].filter((name) => !before.has(name)),
+                ),
+                ...boundedNames(
+                  "removed",
+                  [...before].filter((name) => !now.has(name)),
+                ),
+              }
+            : {}),
+        };
+      }),
+    ).pipe(Effect.catchDefect((error) => Effect.fail(error)));
+  }
+
   search(
     args: CatalogSearchArgs,
     onCatalogReference?: (connector: string, tool?: string) => void,
@@ -2832,6 +2952,7 @@ export class CatalogService {
       ["describe", "describeEffect"],
       ["listCatalogs", "listCatalogsEffect"],
       ["loadConnector", "loadConnectorEffect"],
+      ["refreshConnector", "refreshConnectorEffect"],
       ["resolveTool", "resolve"],
     ] as const) {
       registerAuthMethod(

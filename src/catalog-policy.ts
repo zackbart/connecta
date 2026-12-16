@@ -20,6 +20,14 @@ export class CatalogPolicy extends Context.Service<CatalogPolicy, CatalogCacheSe
   "connecta/operation/CatalogPolicy",
 ) {}
 
+export class LiveCatalogListing extends Context.Service<LiveCatalogListing, true>()(
+  "connecta/operation/LiveCatalogListing",
+) {}
+
+export function listsCatalogLive(ctx: ConnectorContext): boolean {
+  return serviceFor(ctx, LiveCatalogListing) === true;
+}
+
 /** The store and owner partition this connector's catalog cache uses, for bounded facts kept beside it. */
 export function catalogOwnerPartition(ctx: ConnectorContext): { storage: KVStorage; partition: string } {
   const policy = serviceFor(ctx, CatalogPolicy);

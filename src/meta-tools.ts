@@ -10,7 +10,7 @@ import { upwardStep } from "./upward.js";
 import { utf8Length } from "./bytes.js";
 import type { InputRequiredResult } from "@modelcontextprotocol/server";
 import type { InvocationOutcome } from "./invocation.js";
-import type { CatalogSearchPage, CatalogSearchResult } from "./catalog-service.js";
+import type { CatalogRefreshResult, CatalogSearchPage, CatalogSearchResult } from "./catalog-service.js";
 import type { DownstreamInputResult } from "./downstream-input-context.js";
 import type { AuthorizeConnectorResult } from "./authorization-handoff.js";
 import { authCall, authInvoke, authFlow, authMethod, authStorage, registerAuth } from "./auth/native.js";
@@ -60,7 +60,7 @@ import {
 import { connectorAccount, connectorList, hasConnectorGuides, SkillsRegistry } from "./skills.js";
 import { DEFAULT_PROBE_TIMEOUT_MS, dispatchFloorMs, normalizeTimeoutMs } from "./timeout.js";
 import { isWriteLike } from "./tool-safety.js";
-import { AUTHORIZE_OUTPUT, SEARCH_OUTPUT, withinOutputSchema } from "./meta-output.js";
+import { AUTHORIZE_OUTPUT, REFRESH_OUTPUT, SEARCH_OUTPUT, withinOutputSchema } from "./meta-output.js";
 import { RESULT_TTL_SECONDS, resultKeys } from "./storage/keys.js";
 import { agentOutputOperations, sentSecretsForRequest, type SentSecrets } from "./sent-secrets.js";
 import { captureDownstreamInput } from "./downstream-input.js";
@@ -858,6 +858,9 @@ interface AuthorizeArgs {
   connector: string;
   force?: boolean;
 }
+interface RefreshArgs {
+  connector: string;
+}
 interface SkillArgs {
   name?: string;
   file?: string;
@@ -865,7 +868,7 @@ interface SkillArgs {
 
 /**
  * Every meta-tool handler over a registry, one per registered tool. Exported for
- * direct testing; registerMetaTools() wires the six explicit tools onto an
+ * direct testing; registerMetaTools() wires the explicit tools onto an
  * McpServer. `opts.defaultToolTimeoutMs` supplies a deadline for calls that
  * don't carry one. (execute_code is registered separately by
  * registerExecuteTool, and builds its own services over the same registry.)
@@ -1519,10 +1522,22 @@ function metaToolsForRequest(
         }
       }),
     ),
+
+    refreshCatalog: authMethod((args: RefreshArgs) =>
+      authFlow<ToolResult>(function* () {
+        let refresh: CatalogRefreshResult;
+        try {
+          refresh = yield* upwardStep(authInvoke<CatalogRefreshResult>(catalog, "refreshConnector", [args.connector]));
+        } catch (err) {
+          return errorResult(msg(err));
+        }
+        return refresh.error ? { ...jsonResult(refresh), isError: true } : jsonResult(refresh);
+      }),
+    ),
   };
   if (!opts.activity?.recordOperation) return methods;
   const track = <P extends unknown[], A>(
-    name: "search" | "skill" | "result" | "authorize",
+    name: "search" | "skill" | "result" | "authorize" | "refresh",
     method: (...args: P) => Promise<A>,
   ) => authMethod((...args: P) => operationActivity(opts.activity, registry, name, authCall<A>(method, args)));
   return {
@@ -1531,6 +1546,7 @@ function metaToolsForRequest(
     searchTools: track("search", methods.searchTools),
     readResult: track("result", methods.readResult),
     authorizeConnector: track("authorize", methods.authorizeConnector),
+    refreshCatalog: track("refresh", methods.refreshCatalog),
   };
 }
 
@@ -1547,6 +1563,8 @@ const CALL_DESTRUCTIVE_READ_ONLY_DESC = `This read-only endpoint refuses every w
 Search and describe list writes with callable: false; a read sent here still runs.`;
 const AUTHORIZE_DESC = `Request a connector's sign-in or credential handoff.
 Use after auth_required or downstream_oauth_required when the error carries no link, or for a fresh link; an error's authorizationUrl or operatorUrl needs no call. Returns an OAuth or credential handoff, or required configuration. A configured credential reports presence only: if a call just failed on authentication or configuration, give the retained handoff to the operator; otherwise proceed with the call. force=true restarts OAuth when the verified user opens the /connect URL. Never accepts credentials.`;
+const REFRESH_DESC = `Reload one connector's tool catalog from its server now; only when its tools just changed.
+Use only with a specific reason: the user just deployed or changed a tool there, or a tool they say exists is missing. Never a routine step before search or after an error; catalogs refresh on their own. Each connector reloads at most once a minute for all callers; a sooner call returns refreshed: false and contacts nothing.`;
 const NATIVE_GRANTED_MAX_BYTES = 1_024;
 const SKILL_SOURCES_MAX_BYTES = 600;
 const SKILLS_DESC = (connectorGuides: boolean, sources: readonly { id: string; description: string | undefined }[]) =>
@@ -1644,9 +1662,11 @@ const AUTHORIZE_INPUT = advertisedInputSchema(
   }),
 );
 
+const REFRESH_INPUT = advertisedInputSchema(z.object({ connector: z.string() }));
+
 /**
- * Register the five explicit meta-tools onto an McpServer instance.
- * `registerExecuteTool` adds the sixth, `execute_code`. Broad discovery and
+ * Register the six explicit meta-tools onto an McpServer instance.
+ * `registerExecuteTool` adds the seventh, `execute_code`. Broad discovery and
  * multi-call work uses discovery and ordinary JavaScript promises inside a
  * program, which `execute_code` builds over the same
  * `CatalogService` and `InvocationService` these handlers use — one shared
@@ -1918,6 +1938,30 @@ export function registerMetaTools(
               : authInvoke<ToolResult>(mt, "callDestructiveTool", [call]),
           );
         }),
+    ),
+  );
+
+  server.registerTool(
+    "refresh_catalog",
+    {
+      description: REFRESH_DESC,
+      inputSchema: REFRESH_INPUT,
+      outputSchema: REFRESH_OUTPUT,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    authMethod((args: { connector: string }, request: ServerContext) =>
+      authFlow<ToolResult>(function* () {
+        bindRequest(request);
+        return withinOutputSchema(
+          REFRESH_OUTPUT,
+          yield* upwardStep(authInvoke<ToolResult>(mt, "refreshCatalog", [args as RefreshArgs])),
+        );
+      }),
     ),
   );
 

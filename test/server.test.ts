@@ -128,7 +128,7 @@ describe("server /mcp end-to-end", () => {
       await client.connect(transport);
       const result = await client.listTools();
 
-      expect(result.tools).toHaveLength(7);
+      expect(result.tools).toHaveLength(8);
       expect(client.getProtocolEra()).toBe("modern");
       expect(methods).toContain("server/discover");
       expect(methods).not.toContain("initialize");
@@ -198,6 +198,7 @@ describe("server /mcp end-to-end", () => {
         "call_tool",
         "execute_code",
         "execute_read_code",
+        "refresh_catalog",
         "search_tools",
         "skills",
       ]);
@@ -913,7 +914,7 @@ describe("execute_read_code registration", () => {
 
   it("INV-2: a writable /mcp lists it read-annotated, and execute_code stays a write", async () => {
     const tools = await list(makeDeployment({ readOnly: false }));
-    expect(tools).toHaveLength(7);
+    expect(tools).toHaveLength(8);
     expect(tools.find((tool) => tool.name === "execute_read_code")?.annotations).toMatchObject({
       readOnlyHint: true,
       destructiveHint: false,
@@ -926,10 +927,10 @@ describe("execute_read_code registration", () => {
 
   it("stays off read-only endpoints, where execute_code is already read-only, and on execute.readRoute: false", async () => {
     const readOnly = await list(makeDeployment({ readOnly: true }));
-    expect(readOnly).toHaveLength(6);
+    expect(readOnly).toHaveLength(7);
     expect(names(readOnly)).not.toContain("execute_read_code");
     const off = await list(makeDeployment({ readOnly: false, execute: { readRoute: false } }));
-    expect(off).toHaveLength(6);
+    expect(off).toHaveLength(7);
     expect(names(off)).not.toContain("execute_read_code");
     expect(() => makeDeployment({ execute: { readRoute: "no" as never } })).toThrow(
       "ConnectaConfig.execute.readRoute must be true or false",

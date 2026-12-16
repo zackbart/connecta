@@ -102,7 +102,7 @@ describe("connecta doctor's executor line", () => {
   it("names the executor only when its name is a plain identifier", async () => {
     const named = await doctorAgainst({ name: "Custom.Sandbox-1", execute: async () => ({ result: 42 }) });
     expect(named).toBe(
-      `Connecta doctor passed: 1 connector(s) reported by /health, Custom.Sandbox-1 executed, prescribed 7-tool surface, MCP 2026-07-28, package ${CONNECTA_VERSION}.`,
+      `Connecta doctor passed: 1 connector(s) reported by /health, Custom.Sandbox-1 executed, prescribed 8-tool surface, MCP 2026-07-28, package ${CONNECTA_VERSION}.`,
     );
     const hostile: Executor = {
       name: "\u001b[31mEvil\nSandbox " + "x".repeat(80),
@@ -110,7 +110,7 @@ describe("connecta doctor's executor line", () => {
     };
     const line = await doctorAgainst(hostile);
     expect(line).toBe(
-      `Connecta doctor passed: 1 connector(s) reported by /health, code executed, prescribed 7-tool surface, MCP 2026-07-28, package ${CONNECTA_VERSION}.`,
+      `Connecta doctor passed: 1 connector(s) reported by /health, code executed, prescribed 8-tool surface, MCP 2026-07-28, package ${CONNECTA_VERSION}.`,
     );
   });
 
@@ -161,7 +161,7 @@ describe("connecta doctor's executor line", () => {
       run(process.execPath, [CLI, "doctor", "--url", `http://127.0.0.1:${address.port}`, "--pool", "bots"], {
         env: { ...process.env, CONNECTA_TOKEN: `cta_${"a".repeat(43)}` },
       });
-    expect((await doctor()).stdout).toContain("prescribed 7-tool surface");
+    expect((await doctor()).stdout).toContain("prescribed 8-tool surface");
     extra = "rogue_tool";
     await expect(doctor()).rejects.toThrow(/Unexpected MCP surface/);
   });
@@ -219,7 +219,7 @@ describe("connecta doctor's executor line", () => {
     const { stdout } = await run(process.execPath, [CLI, "doctor", "--url", `http://127.0.0.1:${address.port}`], {
       env: { ...process.env, CONNECTA_TOKEN: TOKEN },
     });
-    expect(stdout).toContain(`prescribed 6-tool surface, MCP 2025-11-25, package ${CONNECTA_VERSION}.`);
+    expect(stdout).toContain(`prescribed 7-tool surface, MCP 2025-11-25, package ${CONNECTA_VERSION}.`);
     expect(methods).toEqual(["server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"]);
   });
 });
@@ -807,7 +807,7 @@ describe("connecta doctor prints facts, not server text", () => {
         [...META_TOOL_NAMES, auth.slice("Bearer ".length), `SERVER-TEXT ${auth}`].map((name) => ({ name })),
     });
     expect(output.stderr).toContain("Unexpected MCP surface.");
-    expect(output.stderr).toContain("received 8 tool(s): ");
+    expect(output.stderr).toContain("received 9 tool(s): ");
     expect(output.stderr.match(/<unprintable>/g)).toHaveLength(2);
     expectNoServerText(output);
   });

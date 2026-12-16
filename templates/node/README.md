@@ -188,7 +188,7 @@ origin when deployed; remote URLs must use HTTPS. The shortcut selects
 the bearer only from `CONNECTA_TOKEN`. The unmodified starter reports:
 
 ```text
-Connecta doctor passed: 1 connector(s) reported by /health, QuickJS executed, prescribed 7-tool surface, MCP <version>, package <version>.
+Connecta doctor passed: 1 connector(s) reported by /health, QuickJS executed, prescribed 8-tool surface, MCP <version>, package <version>.
 ```
 
 The connector count is health, not reach: verify reach with a bounded read
