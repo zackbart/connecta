@@ -1840,14 +1840,15 @@ its guidance from [endpoint facts](#endpoint-facts); see that package for setup.
 - `executeCode`: whether `execute_code` is listed; always `true` on meta.
 - `executeReadCode`: whether `execute_read_code` is listed; always `false` on
   native.
-- `readOnly`: the effective policy, true when the endpoint or every connector it
-  reaches is itself read-only; a read-only pool with `writes` and a pool whose
-  `readOnly` lists connectors count as writable here.
+- `readOnly`: the effective policy, true when every connector the endpoint
+  reaches is itself read-only, or when the endpoint is read-only and its pool
+  has neither `writes` nor a `readOnly` list.
 - `connectors[]`: each connector the caller's scope reaches, in registry order,
   with `title` when it says more than the id, `account` when declared,
   `readFirst` (the connector's own guide name) for a required guide,
-  `readOnly: true` for a connector that is read-only itself or that the pool's
-  `readOnly` lists, where every write outside the pool's `writes` is refused, and
+  `readOnly: true` for a connector that is read-only itself, which refuses every
+  write, or that the pool's `readOnly` lists, which refuses every write outside
+  the pool's `writes`, and
   `unlisted: true` for a connector the pool's `unlisted` names or a tool-less
   `googleAccount()` beside a product connector that declares `account` and is
   not itself `unlisted`: keep it off the model's
