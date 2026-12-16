@@ -633,6 +633,12 @@ function catalogFailureText(connector: string, code: string): string {
 }
 
 const MAX_REFRESH_DIFF_NAMES = 50;
+const MAX_REFRESH_DIFF_NAME_BYTES = 8_000;
+const ACCESS_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "auth_required",
+  "downstream_oauth_required",
+  "provider_permission_denied",
+]);
 
 export interface CatalogRefreshResult {
   connector: string;
@@ -650,9 +656,16 @@ export interface CatalogRefreshResult {
 }
 
 function boundedNames(key: "added" | "removed", names: string[]) {
-  const omitted = names.length - MAX_REFRESH_DIFF_NAMES;
+  const kept: string[] = [];
+  let bytes = 0;
+  for (const name of names) {
+    bytes += utf8Length(name);
+    if (kept.length === MAX_REFRESH_DIFF_NAMES || bytes > MAX_REFRESH_DIFF_NAME_BYTES) break;
+    kept.push(name);
+  }
+  const omitted = names.length - kept.length;
   return {
-    [key]: names.slice(0, MAX_REFRESH_DIFF_NAMES),
+    [key]: kept,
     ...(omitted > 0 ? { [`${key}Omitted`]: omitted } : {}),
   };
 }
@@ -1977,13 +1990,16 @@ export class CatalogService {
         );
         if (Result.isFailure(outcome)) {
           if (this.requestSignal?.aborted) return yield* Effect.fail(outcome.failure);
+          const error = yield* this.catalogFailure(connector, outcome.failure);
           return {
             connector: connector.id,
             refreshed: false,
             reason: "listing_failed" as const,
-            message: `Connector "${connector.id}" could not be listed, so its cached catalog is unchanged. Inspect error for the typed reason.`,
+            message: ACCESS_REFUSAL_CODES.has(error.code)
+              ? `Connector "${connector.id}" did not allow the listing. A refusal from the downstream retires that credential's cached catalog until a listing succeeds. Inspect error for the typed reason.`
+              : `Connector "${connector.id}" could not be refreshed, so its cached catalog is unchanged. Inspect error for the typed reason.`,
             retryAfterMs: Math.max(0, CATALOG_REFRESH_COOLDOWN_MS - (Date.now() - started)),
-            error: yield* this.catalogFailure(connector, outcome.failure),
+            error,
           };
         }
         const refresh = outcome.success;
@@ -1999,7 +2015,7 @@ export class CatalogService {
             connector: connector.id,
             refreshed: false,
             reason: "cooldown" as const,
-            message: `Connector "${connector.id}" was refreshed ${Math.round(refresh.lastRefreshAgoMs / 1000)} s ago; another refresh is allowed in ${Math.ceil(refresh.retryAfterMs / 1000)} s. Nothing was sent downstream.`,
+            message: `A refresh of connector "${connector.id}" started ${Math.round(refresh.lastRefreshAgoMs / 1000)} s ago and may not have succeeded; another is allowed in ${Math.ceil(refresh.retryAfterMs / 1000)} s. Nothing was sent downstream.`,
             lastRefreshAgoMs: refresh.lastRefreshAgoMs,
             retryAfterMs: refresh.retryAfterMs,
           };

@@ -800,7 +800,7 @@ describe("refresh_catalog", () => {
   const harness = async () => {
     const names = ["sync"];
     let listings = 0;
-    let listingFails = false;
+    let listingStatus: number | undefined;
     const downstream = httpDownstream(
       (server) => {
         for (const name of names)
@@ -817,7 +817,7 @@ describe("refresh_catalog", () => {
       const listing =
         request.method === "POST" && ((await request.clone().json()) as { method?: string }).method === "tools/list";
       if (listing) listings++;
-      if (listing && listingFails) return new Response("planted-downstream-text", { status: 503 });
+      if (listing && listingStatus) return new Response("planted-downstream-text", { status: listingStatus });
       return downstream.fetch(input, init);
     };
     const storage = memoryStorage();
@@ -838,8 +838,8 @@ describe("refresh_catalog", () => {
       events,
       names,
       listings: () => listings,
-      failListings: (fails: boolean) => {
-        listingFails = fails;
+      failListings: (status: number | false) => {
+        listingStatus = status || undefined;
       },
       listed: async (who: keyof typeof callers) =>
         (
@@ -922,14 +922,14 @@ describe("refresh_catalog", () => {
     }
   });
 
-  it("INV-8: a failed live listing leaves the cached catalog in place, reports a typed failure and holds the cooldown", async () => {
+  it("a failed live listing leaves the cached catalog in place, reports a typed failure and holds the cooldown", async () => {
     const h = await harness();
     try {
       expect(await h.listed("bob")).toEqual(["sync"]);
       expect(await h.listed("bot")).toEqual(["sync"]);
       const cached = h.listings();
       h.names.push("report");
-      h.failListings(true);
+      h.failListings(503);
       const failed = await h.refresh("bob");
       expect(failed.isError).toBe(true);
       expect(failed.structuredContent).toMatchObject({
@@ -960,6 +960,51 @@ describe("refresh_catalog", () => {
       expect(h.listings()).toBe(cached + 1);
       expect((await h.refresh("bot")).structuredContent).toMatchObject({ refreshed: false, reason: "cooldown" });
       expect(h.listings()).toBe(cached + 1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("a refused refresh retires the credential's catalog as any refused listing does, and neither message claims otherwise", async () => {
+    const h = await harness();
+    try {
+      expect(await h.listed("bob")).toEqual(["sync"]);
+      expect(await h.listed("bot")).toEqual(["sync"]);
+      h.names.push("report");
+      h.failListings(403);
+      const refused = await h.refresh("bob");
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent).toMatchObject({
+        connector: "remote",
+        refreshed: false,
+        reason: "listing_failed",
+        error: { connector: "remote", code: "provider_permission_denied" },
+      });
+      expect(refused.structuredContent.message).toContain("retires that credential's cached catalog");
+      expect(JSON.stringify(refused)).not.toContain("planted-downstream-text");
+
+      const held = (await h.refresh("bot")).structuredContent;
+      expect(held).toMatchObject({ connector: "remote", refreshed: false, reason: "cooldown" });
+      expect(held.message).toContain("may not have succeeded");
+
+      h.failListings(false);
+      const settled = h.listings();
+      expect(await h.listed("bot")).toEqual(["report", "sync"]);
+      expect(h.listings()).toBeGreaterThan(settled);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("names at most 50 added tools and counts the rest", async () => {
+    const h = await harness();
+    try {
+      expect(await h.listed("bob")).toEqual(["sync"]);
+      h.names.push(...Array.from({ length: 60 }, (_unused, index) => `report_${index}`));
+      const refreshed = (await h.refresh("bob")).structuredContent;
+      expect(refreshed).toMatchObject({ connector: "remote", refreshed: true, toolCount: 61, addedOmitted: 10 });
+      expect(refreshed.added).toHaveLength(50);
+      expect(refreshed.removedOmitted).toBeUndefined();
     } finally {
       await h.close();
     }

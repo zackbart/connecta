@@ -1155,7 +1155,7 @@ connector id: no list, wildcard or "all".
 
 `refreshed: true` carries `toolCount`, the tools the caller's scope sees after
 the listing. `added` and `removed` appear only when a complete earlier catalog
-was still stored for this caller. Each names at most 50 tools, with
+was still stored for this caller. Each names at most 50 tools in 8,000 bytes, with
 `addedOmitted` or `removedOmitted` counting the rest, and like `toolCount`
 covers only tools the caller's pool grants and the deployment does not hide. A
 tool changed under the same name is in neither list.
@@ -1173,13 +1173,13 @@ tool changed under the same name is in neither list.
   `retryAfterMs` is the rest of the cooldown, which a failed attempt starts too.
 
 **What a failure leaves.** The connector is listed first and its catalogs are
-retired only after a complete listing, so a failed refresh changes nothing:
-fresh catalogs keep serving and [stale listings](#stale-listings) stay
-available. The cost is one more listing: the listing that proves the downstream
+retired only after a complete listing, so a failed refresh leaves fresh
+catalogs serving and [stale listings](#stale-listings) available, with one
+exception: a listing refused for auth or permission retires that credential's
+catalog, as above, and the `message` says so. The cost is one more listing: the listing that proves the downstream
 answers is not stored, so each caller's first use afterwards lists again, and
 a downstream that fails in between leaves that use no catalog to fall back on,
-as after any invalidation. A refusal during the listing still retires that
-credential's catalog, as above. A custom `Connector` already lists on every
+as after any invalidation. A custom `Connector` already lists on every
 request; refreshing it only drops its retained fallback copy.
 
 **Scope.** The connector resolves through the caller's scope. One outside the

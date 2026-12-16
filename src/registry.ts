@@ -329,7 +329,7 @@ function claimCatalogRefresh(
     const key = catalogRefreshKeys.startedAt(id);
     for (let attempt = 0; attempt < 4; attempt++) {
       const now = Date.now();
-      if (yield* storageCompareAndSet(key, null, String(now), { expiresAtMs: now + CATALOG_REFRESH_COOLDOWN_MS }))
+      if (yield* storageCompareAndSet(key, null, String(now), { ttlSeconds: CATALOG_REFRESH_COOLDOWN_MS / 1000 }))
         return undefined;
       const held = yield* storageGet(key);
       if (held === null) continue;

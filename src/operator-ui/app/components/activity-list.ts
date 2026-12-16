@@ -18,6 +18,7 @@ const OPERATION_LABELS: Readonly<Record<string, string>> = {
   skill: "Skill read",
   program: "Program",
   authorize: "Authorize",
+  refresh: "Catalog refresh",
 };
 
 function shortTime(value: string): string {

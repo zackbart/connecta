@@ -216,7 +216,7 @@ operations) and a strip of calls over time.
   connector and tool address, a write tag, the failure reason, duration and
   size; opening one lists every recorded field. Catalog changes show added,
   removed and changed counts. Operation rows (Search, Describe, Result page,
-  Skill read, Program, Authorize) never count as calls, failures, friction,
+  Skill read, Program, Authorize, Catalog refresh) never count as calls, failures, friction,
   tools or last calls.
 
 ### Navigation, gates and recovery
@@ -590,7 +590,7 @@ path on Node), which costs a storage write and retention cleanup per operation.
 Existing D1 and SQLite tables need no new columns.
 
 Rows use `kind: "operation"` and a fixed name (`search`, `describe`, `result`,
-`skill`, `program`, `authorize`), with `source` `execute_read_code` for a read
+`skill`, `program`, `authorize`, `refresh`), with `source` `execute_read_code` for a read
 program and its operations and `execute_code` otherwise. They hold duration,
 outcome, a checked error code, measured page bytes, and for a program its
 host-call counts (`attempted`, `admitted`, `succeeded`, `failed`) and write
