@@ -357,7 +357,7 @@ browse or search for `_api_search` to list them all. If the query names a
 configured connector, its identity and scoped-browse guidance comes first.
 These pointers honor endpoint and tool visibility and, under
 `safety: "approvalRequired"`, are suppressed on read-only endpoints and
-connectors.
+connectors, though not for a connector a pool's `readOnly` lists.
 
 **Request-local index.** Repeated searches in one request reuse one index for
 the same catalog and filter; returned schemas are copies. Once a call or
@@ -1841,13 +1841,13 @@ its guidance from [endpoint facts](#endpoint-facts); see that package for setup.
 - `executeReadCode`: whether `execute_read_code` is listed; always `false` on
   native.
 - `readOnly`: the effective policy, true when the endpoint or every connector it
-  reaches is read-only; `false` on a read-only pool with `writes` and on a pool
-  whose `readOnly` lists connectors.
+  reaches is itself read-only; a read-only pool with `writes` and a pool whose
+  `readOnly` lists connectors count as writable here.
 - `connectors[]`: each connector the caller's scope reaches, in registry order,
   with `title` when it says more than the id, `account` when declared,
   `readFirst` (the connector's own guide name) for a required guide,
-  `readOnly: true` for a connector the pool's `readOnly` lists, where every
-  write outside the pool's `writes` is refused, and
+  `readOnly: true` for a connector that is read-only itself or that the pool's
+  `readOnly` lists, where every write outside the pool's `writes` is refused, and
   `unlisted: true` for a connector the pool's `unlisted` names or a tool-less
   `googleAccount()` beside a product connector that declares `account` and is
   not itself `unlisted`: keep it off the model's

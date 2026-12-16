@@ -439,7 +439,7 @@ mean what they say. The others:
 
 - `unknown_address`: no visible connector owns the address or grants the resource reader.
 - `unsupported_capability`: the connector has no resource reader; the operator must configure one.
-- `read_only_endpoint`: a write on a read-only endpoint or connector (`E4`).
+- `read_only_endpoint`: a write on a read-only endpoint or connector, or one a pool's `readOnly` list refuses (`E4`).
 - `auth_required`: the credential is missing, expired or rejected (`E3`).
 - `not_found`: the downstream answered and the thing is absent, the one code
   that means skip this id rather than stop; raised only where the provider

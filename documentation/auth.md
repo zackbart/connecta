@@ -1266,7 +1266,7 @@ which it serves read-only: reads run, including ones a vendor adds later.
 
 A pool may name exact writes in `writes` on connectors it serves read-only:
 every connector under `readOnly: true`, the listed ones under a list. Its
-endpoints then present as writable, as a pool with a list always does
+endpoints then present as writable, as a pool with a list does
 (they list `call_destructive_tool`, annotate `execute_code` as a write, list
 `execute_read_code` where a writable endpoint would, and report
 `readOnly: false`). A granted write runs

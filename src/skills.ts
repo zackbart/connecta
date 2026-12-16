@@ -253,8 +253,8 @@ export function connectorInventoryPurpose(connector: ConnectorInventoryFacts, ma
  * `authorize_connector` already describe, and nothing here loads a catalog.
  * A connector the pool lists in `unlisted`, or that only holds the grant of a
  * listed product connector, carries `unlisted: true`, telling the client to keep
- * it off its model's roster; it stays callable. A connector the pool's
- * `readOnly` lists carries `readOnly: true`.
+ * it off its model's roster; it stays callable. A connector that is read-only
+ * itself, or that the pool's `readOnly` lists, carries `readOnly: true`.
  */
 export function endpointExtension(
   connectors: readonly Connector[],
@@ -278,7 +278,7 @@ export function endpointExtension(
         ...(title ? { title } : {}),
         ...connectorAccount(connector),
         ...(connectorGuideRequired(connector) ? { readFirst: connectorSkillName(connector.id) } : {}),
-        ...(readOnlyConnectors?.has(connector.id) ? { readOnly: true } : {}),
+        ...(connector.readOnly === true || readOnlyConnectors?.has(connector.id) ? { readOnly: true } : {}),
         ...(unlisted?.has(connector.id) || grantOnly.has(connector) ? { unlisted: true } : {}),
       };
     }),

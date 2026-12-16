@@ -166,12 +166,19 @@ function resolveReadOnlyConnectors(name: string, value: readonly unknown[], regi
     throw new ConfigError(`${path} is empty; list the connectors this pool serves read-only, or set true or false.`);
   }
   const ids = new Set<string>();
-  value.forEach((id, index) => {
+  for (let index = 0; index < value.length; index++) {
+    const id = value[index];
     if (!isConnectorId(id)) throw new ConfigError(`${path}[${index}] must be a connector id.`);
-    if (!registry.getConnector(id)) throw new ConfigError(`${path}[${index}]: unknown connector "${id}".`);
+    const connector = registry.getConnector(id);
+    if (!connector) throw new ConfigError(`${path}[${index}]: unknown connector "${id}".`);
+    if (connector.staticTools?.length === 0) {
+      throw new ConfigError(
+        `${path}[${index}]: connector "${id}" has no tools, so listing it restricts nothing. List the connectors that hold its tools.`,
+      );
+    }
     if (ids.has(id)) throw new ConfigError(`${path}[${index}] repeats "${id}".`);
     ids.add(id);
-  });
+  }
   return ids;
 }
 

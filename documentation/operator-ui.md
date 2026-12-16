@@ -81,7 +81,7 @@ Callers (people, then declared agents) to endpoints (`/mcp`, then pools) to
 connectors, with each connector's read and write tool counts. Grants, endpoints
 and reach come from configuration, so a connector still checking keeps its
 links. An unknown catalog draws a dash, never "0 tools" (a stored row's tool
-count shows over an empty bar); counts read "–" until every connector has one. Grants on a read-only endpoint are dashed; an agent's
+count shows over an empty bar); counts read "–" until every connector has one. Grants on a read-only endpoint, or to a connector a pool lists read-only, are dashed; an agent's
 link is dotted while it has no issued token; plain `/mcp` admits no agents.
 Focusing a node states its reach, such as "alice reaches 2 connectors through
 Default: 6 tools, 1 write.", and opening it goes to its connector, endpoint row,

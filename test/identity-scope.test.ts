@@ -1738,6 +1738,57 @@ describe("pools serve exactly their tools", () => {
     });
   });
 
+  it("endpoint facts mark a connector that is read-only itself beside one the pool lists (#1712)", async () => {
+    const service = (id: string, readOnly?: true): Connector => ({
+      id,
+      kind: "mcp",
+      description: `${id} records`,
+      ...(readOnly ? { readOnly } : {}),
+      listTools: async () => [],
+      callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+    });
+    const c = deployment({
+      connectors: [...teamConnectors(), service("crm"), service("tickets"), service("ledger", true)],
+      pools: { team: { tools: ["crm", "tickets", "ledger"], readOnly: ["tickets"], members: ["bob"] } },
+    });
+    const facts = (await readJsonRpc(
+      await c.fetch(
+        mcpRpc(
+          "initialize",
+          { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } },
+          { token: "bob", id: 1 },
+        ),
+      ),
+    )) as any;
+    expect(facts.result.capabilities.extensions["dev.connecta/endpoint"]).toMatchObject({
+      readOnly: false,
+      connectors: [{ id: "crm" }, { id: "tickets", readOnly: true }, { id: "ledger", readOnly: true }],
+    });
+    await c.close();
+  });
+
+  it("INV-11: refuses a readOnly list naming a connector with no tools, which would restrict nothing (#1712)", () => {
+    const [account, mail] = googleAccount("work", {
+      purpose: "Work",
+      oauth: { clientId: "client-1.apps.googleusercontent.com", clientSecret: "client-secret" },
+      authScope: "personal",
+      products: ["gmail"],
+    });
+    const storage = memoryStorage();
+    const listing = (readOnly: string[]) => () =>
+      deployment({
+        connectors: [account!, mail!],
+        storage,
+        vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
+        pools: { team: { tools: ["work", "work_gmail"], readOnly, members: ["bob"] } },
+      });
+    expect(listing(["work"])).toThrow(ConfigError);
+    expect(listing(["work"])).toThrow(
+      'ConnectaConfig.pools.team.readOnly[0]: connector "work" has no tools, so listing it restricts nothing.',
+    );
+    expect(listing(["work_gmail"])().describeConfig().pools[0]).toMatchObject({ readOnlyConnectors: ["work_gmail"] });
+  });
+
   it("INV-11: refuses a readOnly list that is empty, repeated, unknown, unreachable or not connector ids, and writes outside it (#1712)", () => {
     const pool = (fields: Record<string, unknown>) => () =>
       deployment({ pools: { team: { tools: ["wiki"], members: ["bob"], ...fields } as never } });
@@ -1754,6 +1805,7 @@ describe("pools serve exactly their tools", () => {
       ],
       [{ readOnly: ["wiki.read"] }, "ConnectaConfig.pools.team.readOnly[0] must be a connector id."],
       [{ readOnly: [7] }, "ConnectaConfig.pools.team.readOnly[0] must be a connector id."],
+      [{ readOnly: Object.assign([], { length: 1 }) }, "ConnectaConfig.pools.team.readOnly[0] must be a connector id."],
       [{ readOnly: ["wiki"], writes: ["notes.delete"] }, writable],
       [{ tools: ["wiki", "notes"], readOnly: ["wiki"], writes: ["notes.delete"] }, writable],
     ];
