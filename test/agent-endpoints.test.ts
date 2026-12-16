@@ -996,14 +996,24 @@ describe("refresh_catalog", () => {
     }
   });
 
-  it("names at most 50 added tools and counts the rest", async () => {
+  it.each([
+    { bound: "50 names", names: 60, nameBytes: 9, kept: 50 },
+    { bound: "8,000 bytes of names", names: 45, nameBytes: 200, kept: 40 },
+  ])("names added tools up to $bound and counts the rest", async ({ names, nameBytes, kept }) => {
     const h = await harness();
     try {
       expect(await h.listed("bob")).toEqual(["sync"]);
-      h.names.push(...Array.from({ length: 60 }, (_unused, index) => `report_${index}`));
+      h.names.push(
+        ...Array.from({ length: names }, (_unused, index) => `r${String(index).padStart(nameBytes - 1, "0")}`),
+      );
       const refreshed = (await h.refresh("bob")).structuredContent;
-      expect(refreshed).toMatchObject({ connector: "remote", refreshed: true, toolCount: 61, addedOmitted: 10 });
-      expect(refreshed.added).toHaveLength(50);
+      expect(refreshed).toMatchObject({
+        connector: "remote",
+        refreshed: true,
+        toolCount: names + 1,
+        addedOmitted: names - kept,
+      });
+      expect(refreshed.added).toHaveLength(kept);
       expect(refreshed.removedOmitted).toBeUndefined();
     } finally {
       await h.close();
