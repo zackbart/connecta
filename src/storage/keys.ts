@@ -187,6 +187,21 @@ export const connectorHealthKeys = {
     validateStorageKey(`connector-health:v1:${connectorId}:${partitionDigest}:status`),
 } as const satisfies Keyed;
 
+export const CATALOG_REFRESH_COOLDOWN_MS = 60_000;
+
+export const catalogRefreshKeys = {
+  family: {
+    name: "catalog-refresh",
+    scope: "root",
+    prefixes: ["catalog-refresh:v1:"],
+    version: { number: 1, in: "key" },
+    codec: textCodec,
+    ttl: { kind: "fixed", seconds: CATALOG_REFRESH_COOLDOWN_MS / 1000 },
+    durable: false,
+  },
+  startedAt: (connectorId: string) => validateStorageKey(`catalog-refresh:v1:${connectorId}`),
+} as const satisfies Keyed;
+
 const responseCacheLocatorPrefix = (id: string, config: string) =>
   validateStorageKey(`response-cache:v1:${id}:${config}:`);
 const responseCacheLocatorSeparator = ":";

@@ -118,3 +118,37 @@ export const AUTHORIZE_OUTPUT = declaredOutput(
   ),
   { type: "object", properties: { connector: { type: "string" }, message: { type: "string" } } },
 );
+
+export const REFRESH_OUTPUT = declaredOutput(
+  advertisedSchema(
+    z
+      .object({
+        connector: z.string(),
+        refreshed: z.boolean(),
+        reason: z.enum(["cooldown", "static_catalog", "listing_failed"]).optional(),
+        message: z.string().optional(),
+        toolCount: z.number().int().nonnegative().optional(),
+        added: z.array(z.string()).optional(),
+        addedOmitted: z.number().int().positive().optional(),
+        removed: z.array(z.string()).optional(),
+        removedOmitted: z.number().int().positive().optional(),
+        lastRefreshAgoMs: z.number().int().nonnegative().optional(),
+        retryAfterMs: z.number().int().nonnegative().optional(),
+        error: error.optional(),
+      })
+      .passthrough(),
+  ),
+  {
+    type: "object",
+    required: ["connector", "refreshed"],
+    properties: {
+      connector: { type: "string" },
+      refreshed: { type: "boolean" },
+      reason: { type: "string" },
+      toolCount: { type: "integer" },
+      added: { type: "array" },
+      removed: { type: "array" },
+      retryAfterMs: { type: "integer" },
+    },
+  },
+);

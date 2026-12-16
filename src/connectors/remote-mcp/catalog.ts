@@ -23,6 +23,7 @@ import {
   observeCatalogExpiry,
   type CatalogPeekEntry,
 } from "../../catalog-cache.js";
+import { listsCatalogLive } from "../../catalog-policy.js";
 import { ConnectorCallError, isAccessRefusal, msg } from "../../errors.js";
 import { carryFailureFacts, failureRecord, logFailure } from "../../operator-record.js";
 import { assertDownstreamOutputSafe } from "../../downstream-input-context.js";
@@ -358,8 +359,9 @@ export function remoteMcpCatalog(
   const listToolsOperation = authMethod((ctx: ConnectorContext) =>
     authFlow<ToolDef[]>(function* () {
       const state = rt.stateFor(ctx);
+      const live = liveListings.has(ctx) || listsCatalogLive(ctx);
       const cached =
-        state.client || state.connecting || state.authRequired || liveListings.has(ctx)
+        state.client || state.connecting || state.authRequired || live
           ? {}
           : ((yield authCall(rt.cachedCatalog, [ctx])) as Preread & { tools?: Tool[] });
       let clean: ListToolsResult["tools"];
@@ -368,7 +370,7 @@ export function remoteMcpCatalog(
         const client = (yield authCall(rt.ensureConnected, [ctx, state, cached])) as Client;
         const options: CacheableRequestOptions = {
           ...rt.requestOptions(ctx),
-          ...(liveListings.has(ctx) ? { cacheMode: "bypass" as const } : {}),
+          ...(live ? { cacheMode: "bypass" as const } : {}),
         };
         listingContexts.set(options, ctx);
         try {

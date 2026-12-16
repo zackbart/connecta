@@ -34,7 +34,7 @@ export interface ResolvedPool {
   owner?: string;
   /** Trimmed `description`, placed before this pool's MCP routing instructions. */
   description?: string;
-  /** Present for a native pool; absent is the six meta-tools. */
+  /** Present for a native pool; absent is the meta-tools. */
   native?: { executeCode: boolean };
   /** Resolved: the pool's own `authElicitation`, else the deployment's. */
   authElicitation: boolean;

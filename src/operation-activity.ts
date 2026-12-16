@@ -139,7 +139,7 @@ const countsValid = (counts: object | undefined, keys: readonly string[]) =>
 const HOST_CALL_KEYS = ["attempted", "admitted", "succeeded", "failed"] as const;
 const WRITE_KEYS = ["succeeded", "failed", "unknown"] as const;
 
-const OPERATION_NAMES = new Set(["search", "describe", "result", "skill", "program", "authorize"]);
+const OPERATION_NAMES = new Set(["search", "describe", "result", "skill", "program", "authorize", "refresh"]);
 export function checkedActivityOperation(value: unknown): ActivityOperation | undefined {
   if (!value || typeof value !== "object") return undefined;
   const input = value as ActivityOperation;

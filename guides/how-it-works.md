@@ -89,6 +89,7 @@ the conversation.
 | `execute_code`          | Combine discovery, actions, and a small answer in a program.                 |
 | `execute_read_code`     | The same for read-only work. It refuses anything that changes data.          |
 | `authorize_connector`   | Request the permitted account-connection handoff.                            |
+| `refresh_catalog`       | Reload one connection's list of actions right after it changed.              |
 | `skills`                | Read guidance for using a connection.                                        |
 
 **Native tools** let apps with their own tool search find service

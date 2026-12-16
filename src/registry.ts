@@ -34,6 +34,7 @@ import {
   markCatalogFreshness,
   markCatalogStale,
 } from "./catalog-freshness.js";
+import { LiveCatalogListing } from "./catalog-policy.js";
 import { foldedName } from "./catalog.js";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "./catalog-limits.js";
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
@@ -84,6 +85,8 @@ import {
 import { redactCatalog, sentSecretsFor, sentSecretsForRequest } from "./sent-secrets.js";
 import { GUIDE_SUMMARY_LENGTH, normalizeGuideSummary, connectorGuide, undecoratedGuideSummary } from "./skills.js";
 import {
+  CATALOG_REFRESH_COOLDOWN_MS,
+  catalogRefreshKeys,
   jsonCodec,
   OAUTH_HANDOFF_TTL_SECONDS,
   oauthHandoffKeys,
@@ -314,6 +317,36 @@ export interface CatalogPeek {
   fresh: boolean;
 }
 
+export type CatalogRefresh =
+  | { status: "static" }
+  | { status: "cooldown"; lastRefreshAgoMs: number; retryAfterMs: number }
+  | { status: "refreshed"; tools: ToolDef[]; previous?: ToolDef[] };
+
+function claimCatalogRefresh(
+  id: string,
+): Effect.Effect<Extract<CatalogRefresh, { status: "cooldown" }> | undefined, unknown, Storage> {
+  return Effect.gen(function* () {
+    const key = catalogRefreshKeys.startedAt(id);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const now = Date.now();
+      if (yield* storageCompareAndSet(key, null, String(now), { expiresAtMs: now + CATALOG_REFRESH_COOLDOWN_MS }))
+        return undefined;
+      const held = yield* storageGet(key);
+      if (held === null) continue;
+      const startedAt = Number(held);
+      const lastRefreshAgoMs = Number.isSafeInteger(startedAt)
+        ? Math.min(Math.max(0, now - startedAt), CATALOG_REFRESH_COOLDOWN_MS)
+        : 0;
+      return {
+        status: "cooldown" as const,
+        lastRefreshAgoMs,
+        retryAfterMs: CATALOG_REFRESH_COOLDOWN_MS - lastRefreshAgoMs,
+      };
+    }
+    throw new Error("Catalog refresh claim is busy.");
+  });
+}
+
 export interface RegistryView {
   credentialUiAvailable(): boolean;
   /** Deployment-wide result-size cap threaded to the meta-tools. */
@@ -350,6 +383,12 @@ export interface RegistryView {
     requestScope?: object,
     callOptions?: ConnectorOperationOptions,
   ): Promise<CatalogPeek | undefined>;
+  refreshCatalog(
+    id: string,
+    baseUrl: string,
+    requestScope?: object,
+    callOptions?: ConnectorOperationOptions,
+  ): Promise<CatalogRefresh>;
   contextFor(
     id: string,
     baseUrl: string,
@@ -1174,12 +1213,14 @@ export class Registry implements RegistryView {
     requestScope?: object,
     callOptions: ConnectorOperationOptions = {},
     scope?: RegistryScope,
+    live = false,
   ): Effect.Effect<ToolDef[], unknown> {
     return Effect.gen({ self: this }, function* () {
       const connector = this.connectors.get(id);
       if (!connector) throw new Error(`Unknown connector "${id}"`);
       if (connector.staticTools) return markCatalogFreshness(connector.staticTools, Infinity);
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
+      if (live) setViewService(ctx, LiveCatalogListing, true);
       yield* attachForwardedCredential(ctx, connector);
       const retains = !connector.forwardCaller || ctx.forwardedCredential !== undefined;
       const customListing =
@@ -1205,7 +1246,7 @@ export class Registry implements RegistryView {
                 ),
               );
             const fallback =
-              retains && error instanceof ConnectorCallError && error.code === "unavailable"
+              retains && !live && error instanceof ConnectorCallError && error.code === "unavailable"
                 ? yield* authCall<ToolDef[] | undefined>(customCatalogFallback, [ctx, id]).pipe(
                     Effect.catch(() => Effect.succeed(undefined)),
                   )
@@ -1371,9 +1412,10 @@ export class Registry implements RegistryView {
     requestScope?: object,
     callOptions: ConnectorOperationOptions = {},
     scope?: RegistryScope,
+    live = false,
   ): Effect.Effect<ToolDef[], unknown> {
     return Effect.gen({ self: this }, function* () {
-      const tools = yield* this.loadDownstreamTools(id, baseUrl, requestScope, callOptions, scope);
+      const tools = yield* this.loadDownstreamTools(id, baseUrl, requestScope, callOptions, scope, live);
       const connector = this.connectors.get(id);
       if (!connector) throw new Error(`Unknown connector "${id}"`);
       const accepted = this.acceptToolNames(tools);
@@ -1471,6 +1513,18 @@ export class Registry implements RegistryView {
   ): Promise<ToolDef[]> {
     return runEdge(
       registryEdgeProgram(Registry.prototype, this, "getTools", id, baseUrl, requestScope, callOptions, scope),
+    );
+  }
+
+  refreshCatalog(
+    id: string,
+    baseUrl: string,
+    requestScope?: object,
+    callOptions: ConnectorOperationOptions = {},
+    scope?: RegistryScope,
+  ): Promise<CatalogRefresh> {
+    return runEdge(
+      registryEdgeProgram(Registry.prototype, this, "refreshCatalog", id, baseUrl, requestScope, callOptions, scope),
     );
   }
 
@@ -1725,6 +1779,35 @@ export class Registry implements RegistryView {
             self.loadPeek(id, baseUrl, owner.requestScope, { ...callOptions, signal }, scope),
           );
         }),
+      refreshCatalog: (self, id, baseUrl, requestScope, callOptions = {}, scope) =>
+        Effect.gen(function* () {
+          const connector = self.connectors.get(id);
+          if (!connector) throw new Error(`Unknown connector "${id}"`);
+          if (connector.staticTools) return { status: "static" } as const;
+          const storage = self.opts.catalogStorage ?? self.opts.storage;
+          const held = yield* claimCatalogRefresh(id).pipe(Effect.provideService(Storage, storage));
+          if (held) return held;
+          const owner = self.contextFor(id, baseUrl, requestScope, callOptions, scope);
+          const { previous, tools } = yield* duringViewEffect(owner, (signal) =>
+            Effect.gen(function* () {
+              const operation = { ...callOptions, signal };
+              const peek = yield* self
+                .loadPeek(id, baseUrl, owner.requestScope, operation, scope)
+                .pipe(Effect.catch(() => Effect.succeed(undefined)));
+              return {
+                previous: peek?.tools(),
+                tools: yield* self.loadTools(id, baseUrl, owner.requestScope, operation, scope, true),
+              };
+            }),
+          );
+          yield* Effect.uninterruptible(
+            Effect.suspend(() => {
+              self.catalogObservedAt.delete(id);
+              return Effect.tryPromise({ try: () => invalidateCatalogCache(storage, id), catch: (error) => error });
+            }),
+          );
+          return { status: "refreshed", tools, ...(previous ? { previous } : {}) } as const;
+        }),
       credentialDriftFor: (self, id, requestScope) =>
         self.storedCredentialState(id, requestScope).pipe(
           Effect.map((stored) =>
@@ -1881,6 +1964,10 @@ class ScopedRegistryView implements RegistryView {
     return runEdge(registryEdgeProgram(ScopedRegistryView.prototype, this, "peekCatalog", ...args));
   }
 
+  refreshCatalog(...args: Parameters<RegistryView["refreshCatalog"]>): Promise<CatalogRefresh> {
+    return runEdge(registryEdgeProgram(ScopedRegistryView.prototype, this, "refreshCatalog", ...args));
+  }
+
   contextFor(...args: Parameters<RegistryView["contextFor"]>): ConnectorContext {
     const registry = this.registryFor(args[0]);
     if (!registry) throw new Error(`Unknown connector "${args[0]}"`);
@@ -2033,6 +2120,28 @@ class ScopedRegistryView implements RegistryView {
           return peek && granted
             ? { ...peek, tools: () => peek.tools()?.filter((tool) => granted.has(tool.name)) }
             : peek;
+        }),
+      refreshCatalog: (self, ...args) =>
+        Effect.gen(function* () {
+          const registry = self.registryFor(args[0]);
+          if (!registry) throw new Error(`Unknown connector "${args[0]}"`);
+          const refresh = yield* registryProgram(
+            registry,
+            "refreshCatalog",
+            args[0],
+            args[1],
+            args[2],
+            args[3],
+            self.scope,
+          );
+          const granted = self.scope.toolAccess?.get(args[0]);
+          if (refresh.status !== "refreshed" || !granted) return refresh;
+          const visible = (tools: ToolDef[]) => tools.filter((tool) => granted.has(tool.name));
+          return {
+            status: refresh.status,
+            tools: visible(refresh.tools),
+            ...(refresh.previous ? { previous: visible(refresh.previous) } : {}),
+          };
         }),
       credentialDriftFor: (self, id, requestScope) =>
         Effect.suspend(() => {

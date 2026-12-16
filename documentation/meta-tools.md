@@ -23,7 +23,7 @@ Start with [Operating an endpoint](./operating.md) for a workflow, or
   [downstream input](#downstream-input-on-direct-calls).
 - Find an operation and its schema: [discovery context](#discovery-context),
   [TypeScript signatures](#typescript-signatures),
-  [lexical discovery](#lexical-discovery).
+  [lexical discovery](#lexical-discovery), [catalog refresh](#catalog-refresh).
 - Serve connector guides or a team's Agent Skills:
   [guides](#connector-guides-and-skills),
   [skill sources](#deployment-skill-sources),
@@ -47,7 +47,7 @@ available by default.
 
 ## The meta-tools
 
-Every deployment requires an executor. A meta endpoint's `tools/list` is exactly six tools, plus `execute_read_code`
+Every deployment requires an executor. A meta endpoint's `tools/list` is exactly seven tools, plus `execute_read_code`
 on a writable `/mcp` or `/agent/<pool>` unless `execute.readRoute` is `false`
 ([read programs](#read-programs)). No other configuration and no storage
 changes the list.
@@ -65,6 +65,8 @@ changes the list.
 - `call_destructive_tool`: the same, plus `reason?`.
 - `authorize_connector` `{ connector, force? }` returns the handoff in
   [authorization recovery](#authorization-recovery).
+- `refresh_catalog` `{ connector }` lists one connector's tools from its
+  downstream now and returns the outcome in [catalog refresh](#catalog-refresh).
 - `skills` `{ name?, file? }` returns the listing, a skill's markdown, or one
   supporting file ([skill sources](#deployment-skill-sources)).
 
@@ -75,7 +77,9 @@ downstream, and drops it before anything runs. An empty or whitespace-only
 `reason` is no reason, never grounds to refuse.
 
 **Write safety.** `call_destructive_tool` sends writes and is annotated
-destructive; discovery tools carry read-only hints. `execute_code` is annotated
+destructive; discovery tools carry read-only hints. `refresh_catalog` is
+annotated `readOnlyHint: false, destructiveHint: false, idempotentHint: true`,
+so a host that asks before non-read tools can ask before it. `execute_code` is annotated
 `readOnlyHint: true, destructiveHint: false` on a read-only endpoint and
 `readOnlyHint: false, destructiveHint: true` on a writable one, and says which
 in its description. Approval belongs to the client. A read-only endpoint keeps
@@ -88,8 +92,8 @@ read grants. [Classification overrides](./integrating.md#another-remote-mcp-serv
 can serve a source write as a read. Guides are documentation and may name tools
 the endpoint refuses.
 
-**Output schemas.** `execute_code`, `execute_read_code`, `search_tools` and
-`authorize_connector` advertise an open `outputSchema` (required keys and
+**Output schemas.** `execute_code`, `execute_read_code`, `search_tools`,
+`authorize_connector` and `refresh_catalog` advertise an open `outputSchema` (required keys and
 top-level types), and the server checks each success against its full contract
 before sending it. The schemas declare no `$schema`, and validators for drafts
 4, 7, 2019-09 and 2020-12 accept the same results. An error result keeps
@@ -134,7 +138,7 @@ and skill sources only, never from catalogs, calls or auth state.
   It is capped at 500,000 and present only when the sum exceeds 50,000, so the
   default deployment sends none. The meta tools use the largest cap among the
   connectors the request admits, so two callers on plain `/mcp` can see
-  different values. `search_tools` carries none. `skills` and
+  different values. `search_tools` and `refresh_catalog` carry none. `skills` and
   `authorize_connector` return results no configured cap bounds and carry none.
 - The 8,192 extra characters cover a direct call's truncation notice (under
   1,000 characters), `read_result`'s header, and a program's logs (4,000), error
@@ -1117,8 +1121,8 @@ An authorization or permission refusal retires that credential's catalog in
 every isolate: it is neither listed nor reused, fresh or stale, by discovery or
 by a call's five-minute fallback, until a listing succeeds. On a shared
 credential that covers everyone using it; otherwise only the refused caller. A
-credential change, OAuth connect or disconnect, or operator invalidation
-retires it at once for every owner, and any of these during a probe also takes
+credential change, OAuth connect or disconnect, operator invalidation or
+completed [catalog refresh](#catalog-refresh) retires it at once for every owner, and any of these during a probe also takes
 the tools out of that search. A listing lifts only the retirement it read before
 asking, so a refusal that lands while it runs stays until a later listing
 succeeds. A custom connector's listing is kept only if its credential did not
@@ -1135,6 +1139,61 @@ change while it listed. Limits:
 - A connector whose `tools/list` keeps answering 401 or 403 has no catalog to
   fall back on, so every call that must resolve a tool through it fails until a
   listing succeeds, even when the credential may call but not list.
+
+### Catalog refresh
+
+A cached catalog hides a tool its downstream just gained or changed until the
+TTL passes. `refresh_catalog { connector }` lists one connector from its
+downstream now, within `discovery.probeTimeoutMs`. A complete listing retires
+every catalog cached for that connector, for every caller, pool and isolate, so
+each next search, describe or call lists it again. It takes exactly one
+connector id: no list, wildcard or "all".
+
+```json
+{ "connector": "tickets", "refreshed": true, "toolCount": 14, "added": ["merge_tickets"], "removed": [] }
+```
+
+`refreshed: true` carries `toolCount`, the tools the caller's scope sees after
+the listing. `added` and `removed` appear only when a complete earlier catalog
+was still stored for this caller. Each names at most 50 tools, with
+`addedOmitted` or `removedOmitted` counting the rest, and like `toolCount`
+covers only tools the caller's pool grants and the deployment does not hide. A
+tool changed under the same name is in neither list.
+
+`refreshed: false` carries a `reason` and a fixed `message`:
+
+- `cooldown`: a refresh of this connector started less than 60 seconds ago, by
+  any caller on any endpoint. Nothing is retired and the downstream is not
+  contacted. `lastRefreshAgoMs` and `retryAfterMs` say when it started and when
+  the next is allowed. The 60 seconds are fixed, not configurable.
+- `static_catalog`: the tools are declared in deployment code (`api()`), so
+  there is nothing to refresh. It starts no cooldown.
+- `listing_failed`: the listing failed, timed out or was incomplete. The result
+  is an error whose `error` has the fields of a `catalogErrors` entry, and
+  `retryAfterMs` is the rest of the cooldown, which a failed attempt starts too.
+
+**What a failure leaves.** The connector is listed first and its catalogs are
+retired only after a complete listing, so a failed refresh changes nothing:
+fresh catalogs keep serving and [stale listings](#stale-listings) stay
+available. The cost is one more listing: the listing that proves the downstream
+answers is not stored, so each caller's first use afterwards lists again, and
+a downstream that fails in between leaves that use no catalog to fall back on,
+as after any invalidation. A refusal during the listing still retires that
+credential's catalog, as above. A custom `Connector` already lists on every
+request; refreshing it only drops its retained fallback copy.
+
+**Scope.** The connector resolves through the caller's scope. One outside the
+pool, withheld by `members` or otherwise hidden answers `Unknown connector`,
+exactly as `authorize_connector` does; a caller who sees any tool of a
+connector may refresh it. A read-only endpoint lists and runs the tool, since
+it changes only Connecta's cache. Programs cannot call it: it is not in the
+`connecta.*` API. A [native pool](#native-tool-surface) does not list it.
+Activity records one `refresh` operation with its outcome and typed error
+code, never tool names.
+
+Use it only with a specific reason to believe a connector's tools changed, such
+as a user saying they just deployed one. Catalogs refresh on their own when the
+TTL passes or a credential, connection or operator action invalidates them.
 
 ### Pages and summaries
 
@@ -1648,7 +1707,9 @@ A native pool lists:
   the same checks as `connecta.result`;
 - `authorize_connector` and `skills`, always.
 
-`search_tools`, `call_tool` and `call_destructive_tool` are not listed. A tool
+`search_tools`, `call_tool`, `call_destructive_tool` and `refresh_catalog` are
+not listed, so a native pool has no on-demand
+[catalog refresh](#catalog-refresh); its catalogs follow their TTL. A tool
 whose connector has a guide appends `Guide: skills <name>` with that
 connector's own guide name.
 

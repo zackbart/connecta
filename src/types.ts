@@ -227,7 +227,7 @@ export interface CredentialTestResult {
 /**
  * How agent-facing text names Connecta's routes on the surface serving an
  * operation: `call_tool`, `call_destructive_tool`, `search_tools`,
- * `execute_code`, `authorize_connector` and `skills` on the six-tool surface,
+ * `execute_code`, `authorize_connector` and `skills` on the meta surface,
  * and other wording where those tools are not listed.
  */
 export interface AgentRouteNames {

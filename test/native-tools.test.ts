@@ -302,6 +302,7 @@ describe("native tool surface", () => {
         "call_tool",
         "execute_code",
         "execute_read_code",
+        "refresh_catalog",
         "search_tools",
         "skills",
       ].sort(),
