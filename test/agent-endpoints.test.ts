@@ -354,6 +354,7 @@ describe("agent endpoint admission", () => {
         writers: { tools: ["notes"], readOnly: false, members: ["agent:bot"] },
         granted: { tools: ["notes", "wiki"], readOnly: true, writes: ["notes.delete"], members: ["agent:bot"] },
         exact: { tools: ["notes.delete"], readOnly: true, members: ["agent:bot"] },
+        listed: { tools: ["notes", "wiki"], readOnly: ["notes"], members: ["agent:bot"] },
       },
     });
     const bot = await issueAgentToken(storage, "bot");
@@ -374,6 +375,9 @@ describe("agent endpoint admission", () => {
     expect(deleted.count).toBe(2);
     const exact = await rpc(c, "/agent/exact", bot, "call_destructive_tool", { address: "notes.delete", args: {} });
     expect(JSON.stringify(exact)).toContain("read_only_endpoint");
+    const byList = await rpc(c, "/agent/listed", bot, "call_destructive_tool", { address: "notes.delete", args: {} });
+    expect(JSON.stringify(byList)).toContain("read_only_endpoint");
+    expect(JSON.stringify(byList)).toContain("This endpoint refuses writes to this tool");
     expect(deleted.count).toBe(2);
     const missing = async (path: string, address: string) =>
       (await rpc(c, path, bot, "call_destructive_tool", { address, args: {} })).result.structuredContent.error;
@@ -384,13 +388,14 @@ describe("agent endpoint admission", () => {
       message: `Unknown tool "search" on connector "notes". ${omitted}`,
     });
     expect(outsidePool).not.toHaveProperty("suggestions");
-    for (const path of ["/agent/readers", "/agent/granted"]) {
+    for (const path of ["/agent/readers", "/agent/granted", "/agent/listed"]) {
       expect(await missing(path, "notes.purge")).toMatchObject({
         code: "unknown_tool",
         message: `Unknown tool "purge" on connector "notes". ${omitted}`,
       });
     }
     expect((await missing("/agent/writers", "notes.purge")).message).toBe('Unknown tool "purge" on connector "notes"');
+    expect((await missing("/agent/listed", "wiki.purge")).message).toBe('Unknown tool "purge" on connector "wiki"');
     expect(deleted.count).toBe(2);
     await c.close();
   });

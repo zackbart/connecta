@@ -259,6 +259,7 @@ export function expectMemberViewWithholds(response: unknown, expected: MemberVie
       "owner",
       "tools",
       "writes",
+      "readOnlyConnectors",
       "unlisted",
       "members",
     ]);

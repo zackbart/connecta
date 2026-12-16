@@ -55,7 +55,8 @@ tell you the change exists but is not allowed here, and refuses attempts to call
 them before sending anything. Guessing a tool name or asking from a program
 does not bypass it. A read-only pool can still name a few exact write actions
 it allows; every other write stays refused, including one a service adds
-later. A whole service connection can also be read-only; a writable pool
+later. A pool can also be read-only for some of its connections and writable
+for the rest. A whole service connection can also be read-only; a writable pool
 cannot reopen that connection for writes.
 
 ```mermaid

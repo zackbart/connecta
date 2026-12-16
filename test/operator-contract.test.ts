@@ -180,16 +180,38 @@ describe("operator config contract", () => {
           unlisted: ["shared", "journal"],
           members: [{ namespace: "directory", id: "bob" }],
         },
+        listed: {
+          tools: ["shared", "journal"],
+          readOnly: ["shared", "journal"],
+          members: [{ namespace: "directory", id: "carol" }],
+        },
       },
     };
     const open = deployment(config);
     const anonymous = await read(open);
     expect(anonymous.config.connectors.map((c) => c.id)).toEqual(["shared"]);
-    expect(anonymous.config.pools.map(({ tools, writes, unlisted }) => ({ tools, writes, unlisted }))).toEqual([
-      { tools: ["shared"], writes: ["shared.write"], unlisted: ["shared"] },
+    expect(
+      anonymous.config.pools.map(({ tools, writes, readOnlyConnectors, unlisted }) => ({
+        tools,
+        writes,
+        readOnlyConnectors,
+        unlisted,
+      })),
+    ).toEqual([
+      { tools: ["shared"], writes: ["shared.write"], readOnlyConnectors: [], unlisted: ["shared"] },
+      { tools: ["shared"], writes: [], readOnlyConnectors: ["shared"], unlisted: [] },
     ]);
-    expect(anonymous.pools.map(({ tools, writes, unlisted }) => ({ tools, writes, unlisted }))).toEqual([
-      { tools: [{ connectorId: "shared", tools: "all" }], writes: ["shared.write"], unlisted: ["shared"] },
+    const all = [{ connectorId: "shared", tools: "all" }];
+    expect(
+      anonymous.pools.map(({ tools, writes, readOnlyConnectors, unlisted }) => ({
+        tools,
+        writes,
+        readOnlyConnectors,
+        unlisted,
+      })),
+    ).toEqual([
+      { tools: all, writes: ["shared.write"], readOnlyConnectors: [], unlisted: ["shared"] },
+      { tools: all, writes: [], readOnlyConnectors: ["shared"], unlisted: [] },
     ]);
     expect(anonymous.matrix.map((cell) => cell.connectorId)).not.toContain("journal");
     expect(anonymous.live.connectors.map((row) => row.id)).toEqual(["shared"]);

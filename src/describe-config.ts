@@ -104,13 +104,16 @@ export interface ConnectaConfigDescription {
   /** Agents declared in code, by name, in declaration order. Never token state. */
   agents: string[];
   /**
-   * `readOnly` is resolved: the pool's own value, else the deployment's.
+   * `readOnly` is resolved for the whole pool: its own boolean, else the
+   * deployment's, and false when its `readOnly` lists connectors, which
+   * `readOnlyConnectors` then names ([] otherwise).
    * `path` is where its members connect: plain `/mcp` for people,
    * `/agent/<name>` for agents. `members` are resolved references in declaration order. `owner` is the
    * Workspace address agents act as, or null. `description` is the trimmed
    * text the pool's endpoints add to their MCP instructions, or null.
-   * `writes` are a read-only pool's exact write grants and `unlisted` the
-   * connector ids its roster leaves out, each [] when unset.
+   * `writes` are the exact write grants on connectors the pool serves
+   * read-only and `unlisted` the connector ids its roster leaves out, each []
+   * when unset.
    */
   pools: Array<{
     name: string;
@@ -120,6 +123,7 @@ export interface ConnectaConfigDescription {
     unlisted: string[];
     members: DescribedMember[];
     readOnly: boolean;
+    readOnlyConnectors: string[];
     surface: "meta" | "native";
     executeCode: boolean;
     owner: string | null;
@@ -448,7 +452,8 @@ export function describeConfig(input: DescribeConfigInput): ConnectaConfigDescri
     })),
     agents: [...config.agents],
     pools: Object.entries(config.pools ?? {}).map(([name, pool]) => ({
-      readOnly: pool.readOnly ?? config.readOnly,
+      readOnly: typeof pool.readOnly === "boolean" ? pool.readOnly : pool.readOnly === undefined && config.readOnly,
+      readOnlyConnectors: typeof pool.readOnly === "object" ? pool.readOnly.map(String) : [],
       surface: pool.surface ?? "meta",
       executeCode: pool.executeCode !== false,
       name,

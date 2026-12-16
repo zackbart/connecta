@@ -1019,7 +1019,8 @@ nothing (`W9`).
 
 Deployment code decides whether an endpoint writes. `readOnly` on
 `createConnecta()` is required for `/mcp`; each pool inherits it unless it sets
-its own; a connector's `readOnly` (default `false`) applies on every endpoint.
+its own, which may list the connectors that pool serves read-only; a
+connector's `readOnly` (default `false`) applies on every endpoint.
 The client owns approval.
 
 Each catalog entry gets one read or write verdict per request from the
@@ -1093,8 +1094,9 @@ call must use the original arguments when the echo is partial or absent. A retur
 
 **W12.** Fully read-only endpoints refuse every served write; writable
 endpoints allow writes within their grants; a read-only pool with `writes`
-serves writes for exactly those addresses; a read-only connector refuses every
-served write. Refusals are `read_only_endpoint` before validation or dispatch
+serves writes for exactly those addresses; a pool whose `readOnly` lists
+connectors refuses their writes outside its `writes`; a read-only connector
+refuses every served write. Refusals are `read_only_endpoint` before validation or dispatch
 (`E4`). Exact grants alone admit no write to `execute_read_code`
 ([read programs](./meta-tools.md#read-programs)). Writable meta endpoints list
 `execute_read_code` unless `execute.readRoute: false`; native surfaces follow

@@ -86,9 +86,10 @@ in its description. Approval belongs to the client. A read-only endpoint keeps
 its tools, lists write tools in discovery with `callable: false`
 ([refused writes](#refused-writes)), and refuses every call the deployment
 classifies as a write; `call_destructive_tool` still runs reads there.
-Connector `readOnly` applies the same restriction on every endpoint: effective
-read-only is endpoint OR connector. Neither changes connector visibility or
-read grants. [Classification overrides](./integrating.md#another-remote-mcp-server)
+Connector `readOnly` applies the same restriction on every endpoint, and a
+pool's `readOnly` list applies it to the listed connectors in that pool:
+effective read-only is endpoint OR connector OR the pool's list. None changes
+connector visibility or read grants. [Classification overrides](./integrating.md#another-remote-mcp-server)
 can serve a source write as a read. Guides are documentation and may name tools
 the endpoint refuses.
 
@@ -168,7 +169,7 @@ same refusal.
 **Refusal.** Every call whose effective or source class is write is refused
 below the sandbox, before validation and dispatch, with `retryable: false`:
 `destructive_tool_requires_approval` where a write route exists (including a
-write a read-only pool's `writes` grants), `read_only_endpoint` where none does.
+write a pool's `writes` grants), `read_only_endpoint` where none does.
 A program that reads and then attempts a write gets that refusal with zero
 writes sent; catching it changes nothing. A plain `"read"` override does not
 bring a source write here. `"read-repeatable"` does: the deployment accepted
@@ -182,8 +183,9 @@ its TTL, so a tool the downstream has since reclassified as a write is refused
 with nothing sent. Such calls are every call from a read program, every call
 from `execute_code` on a read-only endpoint, and a call from writable
 `execute_code` or `call_destructive_tool` to a `readOnly` connector or to a
-tool a read-only pool's `writes` does not grant. Other calls keep the catalog
-their request retained.
+tool, on a connector the pool serves read-only (all of them under
+`readOnly: true`, the listed ones under a `readOnly` list), that the pool's
+`writes` does not grant. Other calls keep the catalog their request retained.
 
 A reclassification therefore reaches such a call within its catalog TTL, plus
 at most five minutes while a relisting fails transiently, against the last
@@ -369,8 +371,8 @@ direct storage writes, need not be seen until the next request.
 ### Refused writes
 
 A scope that refuses writes it can otherwise see lists them instead of omitting
-them: a read-only endpoint, a `readOnly` connector, and a read-only pool's write
-its `writes` does not grant. `search_tools`, `connecta.search` and
+them: a read-only endpoint, a `readOnly` connector, and a pool's write, on a
+connector it serves read-only, that its `writes` does not grant. `search_tools`, `connecta.search` and
 `connecta.describe` return each with `classification: "write"` and
 `callable: false`; only refused tools carry the field. `execute_read_code`
 marks writes it refuses the same way without changing their served
@@ -1734,7 +1736,8 @@ never changes.
 `"read"` override never gives read annotations to a tool whose source declares a
 write; `"read-repeatable"` does, accepting that a host may repeat the call
 ([overrides](./integrating.md#another-remote-mcp-server)). A read-only endpoint
-or connector leaves the writes it refuses out of the list.
+or connector, and a pool on a connector its `readOnly` lists, leaves the writes
+it refuses out of the list.
 
 **Calls take the existing paths.** A read's name is the `call_tool` call for its
 address and a write's name the `call_destructive_tool` call, so classification,
@@ -1827,7 +1830,7 @@ its guidance from [endpoint facts](#endpoint-facts); see that package for setup.
   "readOnly": false,
   "connectors": [
     { "id": "crm", "title": "Customer records", "readFirst": "connector:crm" },
-    { "id": "tickets" },
+    { "id": "tickets", "readOnly": true },
     { "id": "warehouse", "unlisted": true }
   ]
 }
@@ -1838,10 +1841,13 @@ its guidance from [endpoint facts](#endpoint-facts); see that package for setup.
 - `executeReadCode`: whether `execute_read_code` is listed; always `false` on
   native.
 - `readOnly`: the effective policy, true when the endpoint or every connector it
-  reaches is read-only; `false` on a read-only pool with `writes`.
+  reaches is read-only; `false` on a read-only pool with `writes` and on a pool
+  whose `readOnly` lists connectors.
 - `connectors[]`: each connector the caller's scope reaches, in registry order,
   with `title` when it says more than the id, `account` when declared,
-  `readFirst` (the connector's own guide name) for a required guide, and
+  `readFirst` (the connector's own guide name) for a required guide,
+  `readOnly: true` for a connector the pool's `readOnly` lists, where every
+  write outside the pool's `writes` is refused, and
   `unlisted: true` for a connector the pool's `unlisted` names or a tool-less
   `googleAccount()` beside a product connector that declares `account` and is
   not itself `unlisted`: keep it off the model's

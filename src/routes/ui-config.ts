@@ -80,6 +80,9 @@ const writeAddresses = (access: ConnectorAccess, ids: readonly string[]): string
     ids.includes(id) ? [...tools].filter(validName).map((tool) => `${id}.${tool}`) : [],
   );
 
+const readOnlyConnectorIds = (access: ConnectorAccess, ids: readonly string[]): string[] =>
+  [...(access.readOnlyConnectors ?? [])].filter((id) => ids.includes(id));
+
 const servesConnector = (pool: ResolvedPool, id: string) =>
   pool.access.connectorIds === "all" || pool.access.connectorIds.includes(id);
 
@@ -561,6 +564,7 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
         grant.tools === "all" ? [grant.connectorId] : grant.tools.map((tool) => `${grant.connectorId}.${tool.name}`),
       ),
       writes: pool.writes.filter((address) => allIds.includes(address.split(".")[0]!)),
+      readOnlyConnectors: pool.readOnlyConnectors.filter((id) => allIds.includes(id)),
       unlisted: pool.unlisted.filter((id) => allIds.includes(id)),
     }));
     const people = new Map<string, IdentityReference>();
@@ -609,6 +613,7 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
       owner: ownersVisible ? (pool.owner ?? null) : null,
       tools: grants(pool.access, allIds),
       writes: writeAddresses(pool.access, allIds),
+      readOnlyConnectors: readOnlyConnectorIds(pool.access, allIds),
       unlisted: [...(pool.unlisted ?? [])].filter((id) => allIds.includes(id)),
       members: pool.members.map((member) =>
         member.kind === "agent" ? { kind: "agent", name: member.name } : human(member),
@@ -848,6 +853,7 @@ function memberRead(
         owner: null,
         tools: grants(pool.access, allIds),
         writes: writeAddresses(pool.access, allIds),
+        readOnlyConnectors: readOnlyConnectorIds(pool.access, allIds),
         unlisted: [],
         members: [],
       })),

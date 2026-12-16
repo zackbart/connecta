@@ -103,7 +103,8 @@ snippet carries a token. Rows also show each pool's effective `surface`
 - Who can use it is `root.maintainers` on `/mcp` and the pool's `members`
   elsewhere. A people pool's row shows the `/mcp` URL its members use; an agent
   pool's row shows `/agent/<pool>`.
-- Expanding a row lists everyone, then each connector with its tools (writes
+- Expanding a row lists everyone, then each connector (marked "read-only" when
+  the pool's `readOnly` lists it) with its tools (writes
   amber, refused writes omitted) and what it runs as: "Shared · saved <date>", "Shared · connected
   <date>", "Shared · not configured", "Shared · set in deployment", "Shared ·
   no credential needed", "Personal · N of M connected", "Workspace · people:
@@ -132,7 +133,7 @@ List / Matrix (`?view=matrix`) switches to connectors by endpoint, `/mcp`
 first. Each cell shows how much of the live catalog that endpoint grants (only
 granted names still in the live catalog count)
 ("all", a count, a dash for none, "?" for an unknown catalog; read-only columns
-hatched) and opens a list of the cell's tools with read or write pills, a write
+and a pool's read-only connectors hatched) and opens a list of the cell's tools with read or write pills, a write
 struck through where the endpoint refuses it, and its runs-as.
 
 ### Connector detail

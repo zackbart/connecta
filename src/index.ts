@@ -111,12 +111,25 @@ function resolvePools(
         }
       }
     }
-    const poolReadOnly = pool.readOnly ?? inherited.readOnly;
+    const readOnlyConnectors =
+      typeof pool.readOnly === "object" ? resolveReadOnlyConnectors(name, pool.readOnly, registry) : undefined;
+    const poolReadOnly =
+      typeof pool.readOnly === "boolean" ? pool.readOnly : readOnlyConnectors === undefined && inherited.readOnly;
     if (pool.writes !== undefined) {
-      access = withWrites(access, resolveWriteGrants(name, pool.writes, poolReadOnly, registry));
+      access = withWrites(access, resolveWriteGrants(name, pool.writes, readOnlyConnectors ?? poolReadOnly, registry));
     }
     if (access.connectorIds.length === 0) {
       throw new Error(`ConnectaConfig.pools.${name}: a pool must name at least one connector or tool`);
+    }
+    if (readOnlyConnectors) {
+      const reached = access.connectorIds;
+      const unreached = [...readOnlyConnectors].findIndex((id) => reached !== "all" && !reached.includes(id));
+      if (unreached >= 0) {
+        throw new ConfigError(
+          `ConnectaConfig.pools.${name}.readOnly[${unreached}] must be a connector id this pool's tools or writes reach.`,
+        );
+      }
+      access = { ...access, readOnlyConnectors };
     }
     const unlisted = pool.unlisted === undefined ? undefined : resolveUnlisted(name, pool.unlisted, access);
     const skills = pool.skills === undefined ? undefined : resolvePoolSkills(name, pool.skills, registry);
@@ -147,16 +160,31 @@ function resolvePools(
   return resolved;
 }
 
+function resolveReadOnlyConnectors(name: string, value: readonly unknown[], registry: Registry): ReadonlySet<string> {
+  const path = `ConnectaConfig.pools.${name}.readOnly`;
+  if (value.length === 0) {
+    throw new ConfigError(`${path} is empty; list the connectors this pool serves read-only, or set true or false.`);
+  }
+  const ids = new Set<string>();
+  value.forEach((id, index) => {
+    if (!isConnectorId(id)) throw new ConfigError(`${path}[${index}] must be a connector id.`);
+    if (!registry.getConnector(id)) throw new ConfigError(`${path}[${index}]: unknown connector "${id}".`);
+    if (ids.has(id)) throw new ConfigError(`${path}[${index}] repeats "${id}".`);
+    ids.add(id);
+  });
+  return ids;
+}
+
 function resolveWriteGrants(
   name: string,
   writes: readonly unknown[],
-  readOnly: boolean,
+  readOnly: boolean | ReadonlySet<string>,
   registry: Registry,
 ): ToolAccess {
   const path = `ConnectaConfig.pools.${name}.writes`;
-  if (!readOnly) {
+  if (readOnly === false) {
     throw new ConfigError(
-      `${path} needs readOnly: true. A writable pool already serves every write its tools reach; list the exact addresses in tools instead.`,
+      `${path} needs readOnly: true, or a readOnly list naming each connector it writes to. A writable pool already serves every write its tools reach; list the exact addresses in tools instead.`,
     );
   }
   if (writes.length === 0) throw new ConfigError(`${path} is empty; omit it instead.`);
@@ -175,6 +203,11 @@ function resolveWriteGrants(
   for (const [id, tools] of grants) {
     const connector = registry.getConnector(id);
     if (!connector) throw new ConfigError(`${path}: unknown connector "${id}".`);
+    if (readOnly !== true && !readOnly.has(id)) {
+      throw new ConfigError(
+        `${path}: this pool serves connector "${id}" writable, so it already serves every write its tools reach there. List the exact addresses in tools instead, or add "${id}" to readOnly.`,
+      );
+    }
     if (!connector.staticTools) continue;
     const known = new Set(connector.staticTools.map((tool) => tool.name));
     for (const tool of tools) {

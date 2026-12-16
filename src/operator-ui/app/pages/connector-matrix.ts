@@ -168,7 +168,7 @@ interface Shown {
 
 const Popover = (h: H, shown: Shown, inline: boolean, side: Placement | null) => {
   const { open, row, column, cell } = shown;
-  const readOnly = column.readOnly || row.readOnly;
+  const readOnly = column.readOnly || row.readOnly || cell.readOnly;
   return h.div
     .key(open.key)
     .attr("role", "dialog")
@@ -309,9 +309,10 @@ export const ConnectorMatrix = Html.component({
                     const key = `${row.id}\u0000${column.key}`;
                     const anchor = h.id(`chip-${rowIndex}-${columnIndex}`);
                     const opened = model.open?.key === key;
+                    const readOnly = column.readOnly || (cell.kind !== "none" && cell.readOnly);
                     return h.td
                       .key(column.key)
-                      .class("matrix-cell", column.readOnly && "read-only")
+                      .class("matrix-cell", readOnly && "read-only")
                       .children(
                         cell.kind === "none"
                           ? h.span
@@ -325,7 +326,7 @@ export const ConnectorMatrix = Html.component({
                               h.button
                                 .attr("id", anchor)
                                 .attr("type", "button")
-                                .class("matrix-chip", cell.kind, column.readOnly && "read-only")
+                                .class("matrix-chip", cell.kind, readOnly && "read-only")
                                 .attr("aria-label", name)
                                 .attr("aria-haspopup", "dialog")
                                 .attr("aria-expanded", opened ? "true" : "false")

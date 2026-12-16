@@ -338,7 +338,7 @@ describe("read programs (execute_read_code)", () => {
       ttlSeconds: number,
       waitMs: number,
       route: "read" | "read-only" | "writable" = "read",
-      restriction?: "read-only connector" | "write grants",
+      restriction?: "read-only connector" | "write grants" | "pool lists connector" | "pool lists another connector",
     ) => {
       let destructive = false;
       let listings = 0;
@@ -377,7 +377,11 @@ describe("read programs (execute_read_code)", () => {
       const execute = createExecuteTool(
         restriction === "write grants"
           ? registry.scoped({ connectorIds: "all", writes: new Map([["shifty", new Set(["save"])]]) })
-          : registry,
+          : restriction === "pool lists connector"
+            ? registry.scoped({ connectorIds: "all", readOnlyConnectors: new Set(["shifty"]) })
+            : restriction === "pool lists another connector"
+              ? registry.scoped({ connectorIds: "all", readOnlyConnectors: new Set(["steady"]) })
+              : registry,
         BASE,
         scriptedExecutor(new Map([["async () => program", program]])),
         silentLogger,
@@ -420,6 +424,16 @@ describe("read programs (execute_read_code)", () => {
     expect(granted.result).toEqual({ first: { ok: true }, later: Array(3).fill("read_only_endpoint") });
     expect(granted.sent).toEqual(["sync:read", "save:write"]);
     expect(granted.listings).toBe(2);
+
+    const listed = await run(0.01, 30, "writable", "pool lists connector");
+    expect(listed.result).toEqual({ first: { ok: true }, later: Array(3).fill("read_only_endpoint") });
+    expect(listed.sent).toEqual(["sync:read"]);
+    expect(listed.listings).toBe(2);
+
+    const unlisted = await run(0.01, 30, "writable", "pool lists another connector");
+    expect(unlisted.result).toEqual({ first: { ok: true }, later: Array(3).fill("sent") });
+    expect(unlisted.sent).toEqual(sentLater);
+    expect(unlisted.listings).toBe(1);
   });
 
   it("sends follow-up work from a read program to the read route", async () => {
@@ -909,7 +923,7 @@ describe("writable-endpoint programs (#706, #820)", () => {
     );
     expect(() => construct({ readOnly: "yes" })).toThrow("ConnectaConfig.readOnly must be true or false");
     expect(() => construct({ pools: { named: { tools: ["notes"], readOnly: 1 } } })).toThrow(
-      "ConnectaConfig.pools.named.readOnly must be true or false",
+      "ConnectaConfig.pools.named.readOnly must be true, false, or an array of connector ids",
     );
     expect(() => construct({ connectors: [{ ...notes, approval: "never" }] })).toThrow("approval was removed");
   });

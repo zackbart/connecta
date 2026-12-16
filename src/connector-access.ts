@@ -6,11 +6,15 @@ export const POOL_NAME_RE = /^[a-z0-9_-]+$/;
 /**
  * One derived view: which connectors, and for connectors granted by address
  * only, which tools. A connector absent from `toolAccess` is visible whole.
+ * `writes` are the only writes the view serves on the connectors it restricts:
+ * `readOnlyConnectors` when present, otherwise every connector once `writes`
+ * is present.
  */
 export interface ConnectorAccess {
   connectorIds: "all" | readonly string[];
   toolAccess?: ToolAccess;
   writes?: ToolAccess;
+  readOnlyConnectors?: ReadonlySet<string>;
 }
 
 const CONNECTOR_ID_RE = /^[a-z0-9_-]+$/;
@@ -50,7 +54,8 @@ function splitToolAddress(address: unknown): [connectorId: string, tool: string]
   return [address.slice(0, dot), address.slice(dot + 1)];
 }
 
-export const isConnectorId = (value: unknown): boolean => typeof value === "string" && CONNECTOR_ID_RE.test(value);
+export const isConnectorId = (value: unknown): value is string =>
+  typeof value === "string" && CONNECTOR_ID_RE.test(value);
 
 export function parseWriteGrants(value: readonly unknown[]): ToolAccess {
   const grants = new Map<string, Set<string>>();

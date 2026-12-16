@@ -16,8 +16,15 @@ endpoint, including writes named in a pool's `writes`, maintainers' plain
 `/mcp`, programs, `call_tool` and `call_destructive_tool`. Search and describe
 list its write and unclassified tools as `callable: false`, and native listings
 omit them ([refused writes](./meta-tools.md#refused-writes)). Effective
-read-only is endpoint `readOnly` OR connector `readOnly`; connector `false`
-never widens an endpoint. Guides may still name unavailable tools.
+read-only is endpoint `readOnly` OR connector `readOnly` OR the pool's
+`readOnly` list; connector `false` never widens an endpoint. Guides may still
+name unavailable tools.
+
+To serve a connector read-only to one pool and writable to others, list its id
+in that pool's `readOnly` instead: `readOnly: ["tickets", "notes"]` keeps the
+pool's other connectors writable, and the pool's `writes` may name exact
+writes on a listed connector. See
+[writable and read-only endpoints](./auth.md#writable-and-read-only-endpoints).
 
 ## Add or remove a connector
 

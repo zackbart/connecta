@@ -78,8 +78,9 @@ export default defineConfig((env: Env) => {
     storage,
     publicUrl,
     // Required default for the maintainer endpoint and pools. Pools can override
-    // it. A read-only pool may allow exact writes via writes. Search and describe
-    // mark refused writes callable: false. The MCP host controls approval.
+    // it, or list the connectors they serve read-only. A read-only pool may
+    // allow exact writes via writes. Search and describe mark refused writes
+    // callable: false. The MCP host controls approval.
     readOnly: false,
     // Required: model-written programs run in a bounded QuickJS child.
     executor: quickJsExecutor(),

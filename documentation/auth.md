@@ -1168,10 +1168,9 @@ createConnecta({
 - **`authElicitation`** (inherits the deployment's, default `true`): `false`
   returns connector authorization as an explicit handoff instead of an MCP URL
   elicitation ([authorization recovery](./meta-tools.md#authorization-recovery)).
-- **`writes`**, only on a pool whose effective `readOnly` is `true`: exact
+- **`writes`**, only on connectors the pool serves read-only: exact
   `connector.tool` addresses served as writes, in scope without also appearing
-  in `tools`; an entry whose tool classifies as a read is a read grant. Every
-  other write stays refused, including one a vendor adds later; see
+  in `tools`; an entry whose tool classifies as a read is a read grant. See
   [writable and read-only endpoints](#writable-and-read-only-endpoints).
 - **`unlisted`**: connector ids that endpoint facts mark `unlisted: true`, so a
   client such as `connecta-eve` keeps them off its model's roster. It is not
@@ -1189,10 +1188,10 @@ createConnecta({
   application-level. Agent pools publish no protected-resource metadata.
 
 Construction refuses malformed names and options, unknown connectors, empty
-pools, invalid membership (above), a non-boolean `readOnly`, an invalid `owner`
+pools, invalid membership (above), a `readOnly` neither boolean nor list, an invalid `owner`
 or `description`, and addresses absent from an `api()` static catalog; `writes`
-on a writable pool, empty, or naming a bare connector, a non-address, an
-unknown connector, or a tool absent from an `api()` static catalog; `unlisted` empty, repeated, or outside the pool's `tools` and
+empty, on a connector the pool serves writable, or naming a bare connector, a non-address, an
+unknown connector, or a tool absent from an `api()` static catalog; a `readOnly` list or `unlisted` empty, repeated, or outside the pool's `tools` and
 `writes`; and `skills` that is not a non-empty array of distinct configured
 source ids. Each `ConfigError` names the pool. Remote catalogs are checked at
 lazy load.
@@ -1261,25 +1260,31 @@ approve. On a read-only endpoint, search and describe list write tools with
 are refused with `read_only_endpoint` before validation or dispatch. Reads,
 including reads through `call_destructive_tool`, still run.
 
-A read-only pool may name exact writes in `writes`, serving whole connectors
-read-only plus a few named writes. Its endpoints then present as writable
+A pool's `readOnly` may instead list connector ids it reaches. It is then
+writable, whatever the deployment's `readOnly`, except on those connectors,
+which it serves read-only: reads run, including ones a vendor adds later.
+
+A pool may name exact writes in `writes` on connectors it serves read-only:
+every connector under `readOnly: true`, the listed ones under a list. Its
+endpoints then present as writable, as a pool with a list always does
 (they list `call_destructive_tool`, annotate `execute_code` as a write, list
 `execute_read_code` where a writable endpoint would, and report
 `readOnly: false`). A granted write runs
 through `call_destructive_tool`, programs, and a native pool's own write tool,
-never through `call_tool` or a read program. Every other write is listed with
+never through `call_tool` or a read program. Every other write on those
+connectors is listed with
 `callable: false`, absent from native tool lists, and refused with
 `read_only_endpoint` before validation or dispatch, including writes a vendor
 adds later. An address in
-`tools` grants no write on a read-only pool; only `writes` does. A connector's
+`tools` grants no write there; only `writes` does. A connector's
 own `readOnly: true` still refuses its writes.
 
 ```ts
 pools: {
   assistant: {
-    tools: ["analytics", "code", "inbox"],
-    readOnly: true,
-    writes: ["tickets.save_issue", "tickets.save_comment"],
+    tools: ["crm", "tickets", "notes"],
+    readOnly: ["tickets", "notes"],
+    writes: ["tickets.add_comment"],
     members: ["agent:assistant"],
   },
 },
