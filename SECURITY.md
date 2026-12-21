@@ -12,7 +12,7 @@ sensitive payloads in a public issue.
 
 ## Dependency policy
 
-CI blocks moderate, high, and critical production dependency advisories. Lower
+The local release check blocks moderate, high, and critical production dependency advisories. Lower
 findings are reviewed for reachability and recorded when an upstream package has
 not yet released a compatible fix.
 

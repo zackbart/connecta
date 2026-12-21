@@ -7,10 +7,18 @@ script literally, and these runners refuse it.
 
 ## Required behavioral checks
 
-[AGENTS.md](../AGENTS.md#verification) says which checks a change needs, and the
-`behavior` job in [ci.yml](../.github/workflows/ci.yml) is the authoritative
-sequence. None of these checks needs a login, model, external network or vendor
-account.
+Run the behavioral checks locally on Linux. They require no login, model,
+external network or vendor account.
+
+```sh
+pnpm run build:operator-ui
+pnpm run eval:selftest --workerd-isolation-only
+pnpm run eval:retrieval
+pnpm run eval:outcomes
+pnpm run eval:smoke --out eval/results/smoke.json
+pnpm run eval:perf --samples 1
+pnpm run eval:selftest --native-only
+```
 
 **Prerequisites:** the Node and pnpm versions in [package.json](../package.json),
 and `flock` on PATH (`brew install flock` on macOS). Workerd-backed checks
@@ -18,7 +26,7 @@ and `flock` on PATH (`brew install flock` on macOS). Workerd-backed checks
 ARM64, Python 3 and Landlock ABI 4 or newer; they fail closed elsewhere. Smoke
 targets need Chromium once per machine: `pnpm run test:browser:install`.
 `eval:selftest --workerd-isolation-only` needs `pnpm run build:operator-ui`
-first, as CI does.
+first.
 
 **On macOS**, run the Node-only subset:
 
@@ -30,12 +38,12 @@ pnpm run build && pnpm run eval:perf --samples 1
 pnpm run eval:selftest --discovery-only --targets node
 ```
 
-and leave the workerd checks to CI.
+Run the workerd checks on Linux.
 
 **The full selftest.** `pnpm run eval:selftest` with no mode option is the only
 check that plays every active task's reference, no-op and counterexamples on
 every arm and grading mode, and runs the fake-transport, gateway, egress,
-injection, Google and comparator controls. CI runs only its
+injection, Google and comparator controls. The sequence above runs only its
 `--workerd-isolation-only` and `--native-only` modes, so run the full selftest
 on Linux after changing a grader, a task, a fake vendor, the
 fake transport, the comparator or an agent runner. `--tasks <ids>` narrows the
@@ -281,7 +289,7 @@ provider's `eval/tasks.ts`; shared tasks go in `tasks/` and are registered in
   answers (wrong destination, right destination without facts, a duplicate
   write) in [tasks/counterexamples.ts](tasks/counterexamples.ts). Enroll a
   representative journey in `eval:outcomes` (`SCENARIOS` in
-  [run-outcomes.ts](run-outcomes.ts), or the provider's `outcomes` list) so CI
+  [run-outcomes.ts](run-outcomes.ts), or the provider's `outcomes` list) so the local suite
   exercises it, then run the full selftest.
 - **Freeze prompts once measured.** Never tune a prompt toward one arm's
   results; a changed prompt or grader starts a new baseline, and the

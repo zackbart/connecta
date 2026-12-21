@@ -7,8 +7,8 @@ Cloudflare Workers, with Effect inside and Promises at the published edge.
 Read [PRINCIPLES.md](./PRINCIPLES.md) before changing a subsystem, then pick the
 task guide in [documentation/README.md](./documentation/README.md);
 [architecture](./ARCHITECTURE.md) maps the source. Before
-provider, MCP spec, release or CI work, read the matching skill in
-`.claude/skills/`: add-provider, add-spec-feature, release or triage-ci.
+provider, MCP spec, release or test work, read the matching skill in
+`.claude/skills/`: add-provider, add-spec-feature, release or triage-checks.
 
 ## Writing docs
 
@@ -38,9 +38,11 @@ provider, MCP spec, release or CI work, read the matching skill in
 ## Verification
 
 `pnpm run check` must pass before work is done. `check:fast` is a partial
-loop; configuration changes and deleted modules need the full `check`. CI
-([ci.yml](./.github/workflows/ci.yml)) runs the rest, including the evals in
-[eval/README.md](./eval/README.md). Emitting builds, declarations and consumer
+loop. Run the full `check` locally for configuration changes and deleted modules.
+Run [browser tests](./test/browser/README.md) for UI changes and the
+[behavioral checks](./eval/README.md) for eval changes. Run `pnpm run release:check`
+locally before publishing. GitHub Actions only builds and publishes releases.
+Emitting builds, declarations and consumer
 checks stay on `typescript` 6; move one to `typescript-native` only with proof
 of equal output.
 
@@ -75,7 +77,7 @@ Security reviews run at xhigh reasoning.
 Every PR gets an independent review before merge, in at most two rounds: a full first round, then a diff-only second round in which only production-reachable defects block.
 Parallel builders use separate worktrees off `origin/main`, or off the lower item's branch when stacked. A build may stack on an unmerged lower item; merges stay in plan order.
 One checklist item is one PR; reference its owning issue in the body.
-The orchestrator squash-merges clean, green PRs with the PR title as summary and deletes the branch.
+The orchestrator squash-merges reviewed PRs that pass local checks with the PR title as summary and deletes the branch.
 Deployments, advisory publication and npm publishing require the owner's authorization
 for that release or operation. Authorization given in the session remains valid.
 Bundle caps in `scripts/bundle-budget.json` are ceilings, not ratchets: about twice

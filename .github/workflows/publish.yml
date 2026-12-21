@@ -52,11 +52,7 @@ jobs:
         id: dist-tags
         run: node scripts/npm-dist-tag.mjs edge-auth=packages/edge-auth eve=packages/connecta-eve core=. >> "$GITHUB_OUTPUT"
       - run: pnpm --filter @zackbart/connecta install --frozen-lockfile
-      - name: Install Chromium and system dependencies
-        timeout-minutes: 16
-        uses: ./.github/actions/install-chromium
-      - name: Validate core on its supported CI runtime
-        run: pnpm run release:check:core
+      - run: pnpm run build
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -65,8 +61,7 @@ jobs:
             pnpm-lock.yaml
             packages/connecta-eve/pnpm-lock.yaml
       - run: pnpm --filter @zackbart/connecta-eve install --frozen-lockfile
-      - name: Validate Eve on Node 24
-        run: pnpm run release:check:eve
+      - run: pnpm --filter @zackbart/connecta-eve run build
       - name: Use an npm CLI with trusted-publishing support
         run: npm install --global npm@^11.5.1
       - name: Publish edge-auth unless already published

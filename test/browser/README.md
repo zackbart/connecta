@@ -11,23 +11,13 @@ these rules.
 The baselines are `*-linux.png` from `ubuntu-latest` with the lockfile's
 Playwright Chromium. macOS runs routing and readiness checks but skips
 screenshot comparison, and `pnpm run test:browser:snapshots` refuses non-Linux
-hosts; never commit Darwin baselines. Missing baselines fail CI, and visual
-comparisons never retry.
+hosts. Never commit Darwin baselines. Missing baselines fail the Linux tests,
+and visual comparisons never retry.
 
-Without a matching Linux Chromium, use the manual **Operator snapshots**
-workflow, which uploads baselines and never commits them:
-
-```sh
-git push origin <branch>
-gh workflow run operator-snapshots.yml --ref <branch>
-gh run download <run-id> --name operator-linux-snapshots \
-  --dir test/browser/operator-visual.spec.ts-snapshots
-```
-
-Review the images, commit the intended changes and push; the normal browser job
-must then pass against that commit. On a matching Linux host, run
-`pnpm run test:browser:install --with-deps`, then
-`pnpm run test:browser:snapshots`. `OPERATOR_VISUAL_INSPECT=1` keeps local
+On a matching Linux host, run `pnpm run test:browser:install --with-deps`,
+then `pnpm run test:browser:snapshots`. Review the images and run
+`pnpm run test:browser` before committing the intended changes.
+`OPERATOR_VISUAL_INSPECT=1` keeps local
 screenshots under the ignored `test-results/` without touching baselines.
 
 ## Fixtures

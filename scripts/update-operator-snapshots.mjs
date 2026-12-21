@@ -1,9 +1,7 @@
 import { spawnSync } from "node:child_process";
 
 if (process.platform !== "linux") {
-  console.error(
-    "Operator snapshots must be updated on Linux Chromium. Use the Operator snapshots workflow; see test/browser/README.md.",
-  );
+  console.error("Operator snapshots must be updated on Linux Chromium. See test/browser/README.md.");
   process.exit(1);
 }
 const result = spawnSync(

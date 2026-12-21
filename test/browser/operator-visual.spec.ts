@@ -77,7 +77,10 @@ for (const [name, path, heading] of pages) {
 async function screenshot(page: Page, name: string) {
   await page.evaluate("window.scrollTo(0, 0)");
   if (process.platform === "linux") await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true });
-  else test.info().annotations.push({ type: "snapshot", description: "Linux Chromium comparison runs in CI" });
+  else
+    test
+      .info()
+      .annotations.push({ type: "snapshot", description: "Run screenshot comparisons on Linux with Chromium" });
   if (process.env.OPERATOR_VISUAL_INSPECT)
     await page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: true, animations: "disabled" });
 }

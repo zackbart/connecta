@@ -1164,7 +1164,7 @@ if (packedSecret !== "sk_packed_0123456789") throw new Error("packed deadboltSou
     if (process.env.CI || process.env.CONNECTA_REQUIRE_DOCKER === "1") {
       throw new Error(
         "Docker is unavailable, so the generated container went untested. " +
-          "CI must exercise `connecta init` + `docker compose up`.",
+          "Docker is required to exercise `connecta init` + `docker compose up`.",
       );
     }
     console.log("package smoke: Docker unavailable — skipped the generated-container check");
