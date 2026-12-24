@@ -2022,17 +2022,10 @@ describe("search_tools", () => {
     ) as SearchResult;
     const byId = toolsByConnector(parsed);
     expect(required(required(byId.weather).tools[0]).inputSchema).toBe("{ city: string }");
-    expect(required(required(byId.weather).tools[0])).toMatchObject({
-      inputKeys: ["city"],
-      requiredInputKeys: ["city"],
-      outputKeys: ["temperature"],
-    });
     expect(required(required(byId.weather).tools[0]).outputSchema).toContain("temperature");
     expect(required(required(byId.weather).tools[0])).toMatchObject({ classification: "read" });
     expect(required(required(byId.weather).tools[0])).not.toHaveProperty("annotations");
     const emptyOutput = required(required(byId.weather).tools[1]);
-    expect(emptyOutput.inputKeys).toEqual([]);
-    expect(emptyOutput.requiredInputKeys).toEqual([]);
     expect(emptyOutput.outputSchema).toBe("{}");
     expect(emptyOutput).not.toHaveProperty("outputKeys");
     expect(required(required(byId.crm).tools[0]).inputSchema).toBe("{ id: string }");
@@ -2043,6 +2036,54 @@ describe("search_tools", () => {
     expect(required(described).annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
   });
 });
+
+it.each([
+  { includeSchemas: "json", listed: ["plain", "hyphened", "hyphened_output"] },
+  { includeSchemas: "compact", listed: ["hyphened", "hyphened_output"] },
+  { includeSchemas: "typescript", listed: ["hyphened", "hyphened_output"] },
+] as const)(
+  "lists a row's field names beside a $includeSchemas schema only where its text leaves them unclear",
+  async ({ includeSchemas, listed }) => {
+    const accepting = (name: string, field: string, total: string) => ({
+      name,
+      inputSchema: {
+        type: "object",
+        properties: { [field]: { type: "string" }, note: { type: "string" } },
+        required: [field],
+      },
+      outputSchema: { type: "object", properties: { [total]: { type: "number" } } },
+      annotations: { readOnlyHint: true },
+    });
+    const crm = connectorWith({
+      id: "crm",
+      kind: "api",
+      tools: [
+        accepting("plain", "city", "total"),
+        accepting("hyphened", "x-city", "total"),
+        accepting("hyphened_output", "city", "x-total"),
+      ],
+    });
+    const page = textOf(await createMetaTools(makeRegistry([crm]), BASE).searchTools({ includeSchemas })) as {
+      tools: { name: string; inputKeys?: string[]; requiredInputKeys?: string[]; outputKeys?: string[] }[];
+    };
+    const keys = Object.fromEntries(
+      page.tools.map(({ name, inputKeys, requiredInputKeys, outputKeys }) => [
+        name,
+        { inputKeys, requiredInputKeys, outputKeys },
+      ]),
+    );
+    const lists = (field: string, total: string) => ({
+      inputKeys: [field, "note"],
+      requiredInputKeys: [field],
+      outputKeys: [total],
+    });
+    expect(keys).toEqual({
+      plain: listed.includes("plain" as never) ? lists("city", "total") : {},
+      hyphened: lists("x-city", "total"),
+      hyphened_output: lists("city", "x-total"),
+    });
+  },
+);
 
 describe("compact schema rendering", () => {
   async function shapeOf(schema: any): Promise<string> {

@@ -390,7 +390,7 @@ export interface CatalogSearchArgs {
   fullDescriptions?: boolean;
   includeSchemas?: SchemaFormat;
   /** Code-mode helper metadata; never exposed by the public search_tools schema. */
-  includeSchemaKeys?: boolean;
+  includeSchemaKeys?: boolean | "unlessPlain";
   maxTextBytes?: number;
 }
 
@@ -549,6 +549,11 @@ function guideRequiredReasons(
   if (schemaTruncated) reasons.push("schema_truncated");
   return reasons.length > 0 ? reasons : undefined;
 }
+
+const PLAIN_FIELD_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*(?![\s\S])/;
+
+const everyNamePlain = (keys: ReturnType<typeof schemaKeyMetadata>) =>
+  [...(keys.inputKeys ?? []), ...(keys.outputKeys ?? [])].every((name) => PLAIN_FIELD_NAME.test(name));
 
 function schemaKeyMetadata(
   input: JsonSchema,
@@ -2405,7 +2410,9 @@ export class CatalogService {
           : schemaFormat && output.schema
             ? renderSearchSchema(output.schema, schemaFormat)
             : undefined;
-        const schemaKeys = withSchemas && args.includeSchemaKeys ? schemaKeyMetadata(input, output.schema) : undefined;
+        const listedKeys = withSchemas && args.includeSchemaKeys ? schemaKeyMetadata(input, output.schema) : undefined;
+        const schemaKeys =
+          listedKeys && args.includeSchemaKeys === "unlessPlain" && everyNamePlain(listedKeys) ? undefined : listedKeys;
         const summary =
           match.tool.description && args.fullDescriptions !== true && summarized(selected)
             ? discoverySummary(match.tool.description)

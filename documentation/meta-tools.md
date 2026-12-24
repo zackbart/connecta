@@ -312,8 +312,11 @@ these. Read-only lookup belongs in `connecta.search` inside a program;
 `"typescript"` and accepts `includeSchemaKeys: false`. `connector` and `safety`
 grant no authority and change no admission.
 
-**Schemas on a page.** With schemas, a row may carry `inputKeys`,
-`requiredInputKeys` and `outputKeys`. Where the provider declared no output
+**Schemas on a page.** A `"json"` row from `search_tools` may carry `inputKeys`,
+`requiredInputKeys` and `outputKeys`. Its `"compact"` and `"typescript"` rows
+name their fields in the text, `?` marking an optional one, and carry the lists
+only when a field name is not a plain identifier. `connecta.search` rows carry
+them in every format (`S2`). Where the provider declared no output
 shape but an earlier call observed one, the row carries it with
 `outputSchemaSource: "observed"`: routing evidence, never a provider contract.
 Compact search spends bytes on shape, not prose; its rendering rules are under
@@ -1021,7 +1024,8 @@ its run publishes it; until then paging returns `result_not_retained`
 
 ## Lexical discovery
 
-`search_tools` and `connecta.search` return the same flat page. Top-level search
+`search_tools` and `connecta.search` return the same flat page, field-name lists
+aside. Top-level search
 omits schemas unless asked; programs default to TypeScript signatures. Route
 policy and the page budget can change rows and page boundaries between the two.
 

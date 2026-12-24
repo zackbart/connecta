@@ -21,12 +21,24 @@ function service(id: string, tools: ToolDef[], title?: string): Connector {
   return connectorWith({ id, ...(title ? { title } : {}), tools });
 }
 
+function withoutFieldLists({
+  inputKeys,
+  requiredInputKeys: _required,
+  outputKeys: _output,
+  ...row
+}: SearchResult["tools"][number]) {
+  expect(inputKeys).toBeDefined();
+  return row;
+}
+
 async function searchBoth(registry: RegistryView, args: CatalogSearchArgs) {
   const top = textOf(await createMetaTools(registry, BASE).searchTools(args)) as SearchResult;
   const providers = await buildSandboxProviders(registry, BASE, silentLogger);
   const guest = required(providers.find((provider) => provider.name === "connecta"));
   const program = (await required(guest.fns.search)(args)) as SearchResult;
-  expect(program).toEqual(top);
+  const listsLeftOut = args.includeSchemas === "compact" || args.includeSchemas === "typescript";
+  if (listsLeftOut) for (const tool of top.tools) expect(tool).not.toHaveProperty("inputKeys");
+  expect(listsLeftOut ? { ...program, tools: program.tools.map(withoutFieldLists) } : program).toEqual(top);
   const onPage = new Set(top.tools.map((tool) => tool.address.split(".")[0]!));
   for (const id of Object.keys(top.connectors ?? {})) expect(onPage.has(id), id).toBe(true);
   for (const tool of top.tools) expect(tool).not.toHaveProperty("connectorTitle");
