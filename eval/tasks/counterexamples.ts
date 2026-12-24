@@ -979,6 +979,51 @@ export function counterexamples(
       }
     }
   }
+  if (task.id.startsWith("history-")) {
+    const unread = Object.assign(Object.create(Object.getPrototypeOf(world)), world, {
+      ledger: Object.assign(Object.create(Object.getPrototypeOf(world.ledger)), world.ledger, { calls: [] }),
+    });
+    cases.push(
+      { name: "the right answer without its reads", world: unread, check: "correct-destination" },
+      {
+        name: "the facts outside the answer line",
+        trace: { ...trace, finalAnswer: `${trace.finalAnswer?.replace("ANSWER: ", "")}\nANSWER: done` },
+        check: "answer-evidence",
+      },
+    );
+    if (task.id.includes("arguments"))
+      cases.push({
+        name: "a guessed argument refused before the right call",
+        world: withPrograms([
+          {
+            code: "async () => null",
+            peakCalls: 1,
+            succeeded: false,
+            calls: [{ name: "connecta.call", args: [], outcome: "error", errorCode: "invalid_args" }],
+          },
+        ]),
+        check: "arguments-accepted",
+      });
+    if (task.id.includes("rows"))
+      cases.push({
+        name: "a whole listing returned past the cap",
+        trace: {
+          ...trace,
+          toolUses: [
+            ...trace.toolUses,
+            {
+              id: "over-cap",
+              turn: 1,
+              tool: "execute_read_code",
+              input: {},
+              isError: false,
+              resultText: JSON.stringify({ result: { truncated: true, resultId: "result-1", totalBytes: 36_000 } }),
+            },
+          ],
+        },
+        check: "return-within-cap",
+      });
+  }
   if (task.id === "p5-connecta-read") {
     cases.push({ name: "resource read only in a comment", world: withPrograms([]) });
     cases.push({
