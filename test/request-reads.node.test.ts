@@ -60,6 +60,7 @@ interface Count {
   roundTrips: number;
   statements: number;
   log: string[];
+  sequence?: { longest: number };
   afterRead?: ((params: unknown[]) => Promise<void>) | undefined;
   beforeWrite?: (() => Promise<void>) | undefined;
 }
@@ -117,8 +118,14 @@ function report(label: string, count: Count, extra: Record<string, number> = {})
 function counted(latencyMs = 0) {
   const db = new DatabaseSync(":memory:");
   const count: Count = { roundTrips: 0, statements: 0, log: [] };
+  const trip = async () => {
+    const sequence = (count.sequence ??= { longest: 0 });
+    const position = sequence.longest + 1;
+    await new Promise((resolve) => setTimeout(resolve, latencyMs));
+    sequence.longest = Math.max(sequence.longest, position);
+  };
   const binding = () =>
-    latencyMs ? withD1Latency(countingD1(db, count) as unknown as D1Database, latencyMs) : countingD1(db, count);
+    latencyMs ? withD1Latency(countingD1(db, count) as unknown as D1Database, latencyMs, trip) : countingD1(db, count);
   return {
     count,
     db,
@@ -128,6 +135,7 @@ function counted(latencyMs = 0) {
       count.roundTrips = 0;
       count.statements = 0;
       count.log.length = 0;
+      count.sequence = { longest: 0 };
     },
   };
 }
@@ -1605,6 +1613,7 @@ describe("request budgets", () => {
   ) {
     installOwnedTransport();
     const traceLogs: unknown[] = [];
+    let modernRefuses = false;
     const origins = {
       legacy: "https://legacy-budget.example",
       modern: "https://modern-budget.example",
@@ -1657,7 +1666,8 @@ describe("request budgets", () => {
         if (response.headers.has("mcp-session-id")) oauthSessions.add(response.headers.get("mcp-session-id")!);
         return response;
       }
-      if (url.origin === origins.modern) return modern.fetch(request.url, request);
+      if (url.origin === origins.modern)
+        return modernRefuses ? new Response("", { status: 401 }) : modern.fetch(request.url, request);
       if (url.origin === origins.rest)
         return Response.json({ text: url.searchParams.has("large") ? "x".repeat(600_000) : "hi" });
       return new Response("unknown host", { status: 404 });
@@ -1863,6 +1873,9 @@ describe("request budgets", () => {
       d1,
       requests,
       settle,
+      refuseModern: (refuses: boolean) => {
+        modernRefuses = refuses;
+      },
       afterRead: (hook: Count["afterRead"]) => {
         d1.count.afterRead = hook;
       },
@@ -1960,6 +1973,50 @@ describe("request budgets", () => {
         JSON.stringify({ route: name, injectedD1LatencyMs: 25, reads: reads.length, observationReads, elapsedMs }),
       );
     }
+  }, 60_000);
+
+  it("INV-5: a refusal another isolate meets while a search waits on slow health withholds the cached catalog", async () => {
+    const d = await production();
+    const app = d.build();
+    const search = () => d.tool(app, "search_tools", { query: "echo text" });
+    await search();
+    await d.settle();
+    const listedModern = () => d.requests.filter((line) => /modern.*tools\/list/.test(line)).length;
+    d.requests.length = 0;
+    expect(await search()).toContain("modern.echo");
+    expect(listedModern()).toBe(0);
+    let refused = false;
+    d.afterRead(async (params) => {
+      if (!params.some((key) => typeof key === "string" && key.startsWith("connector-health:"))) return;
+      d.afterRead(undefined);
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      d.refuseModern(true);
+      await d.tool(d.build(), "refresh_catalog", { connector: "modern" }, true);
+      d.refuseModern(false);
+      d.requests.length = 0;
+      refused = true;
+    });
+    expect(await search()).toContain("modern.echo");
+    expect(refused).toBe(true);
+    expect(listedModern()).toBe(1);
+  });
+
+  it("an unscoped warm search waits for its connector health and its cached catalogs together", async () => {
+    const d = await production({ d1LatencyMs: 25 });
+    const app = d.build();
+    const search = () => d.tool(app, "search_tools", { query: "echo text" });
+    await search();
+    await d.settle();
+    d.d1.reset();
+    const start = performance.now();
+    expect(await search()).toContain("legacy.echo");
+    const { roundTrips, sequence } = d.d1.count;
+    const sequentialTrips = sequence?.longest;
+    const elapsedMs = Math.round(performance.now() - start);
+    console.log(
+      JSON.stringify({ route: "unscoped search", injectedD1LatencyMs: 25, roundTrips, sequentialTrips, elapsedMs }),
+    );
+    expect(sequentialTrips).toBe(3);
   }, 60_000);
 
   it.each([
