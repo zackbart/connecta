@@ -38,7 +38,8 @@ provider, MCP spec, release or test work, read the matching skill in
 ## Verification
 
 `pnpm run check` must pass before work is done. `check:fast` is a partial
-loop. Run the full `check` locally for configuration changes and deleted modules.
+loop. `scripts/check.mjs` runs the stages together: add a new one there with the
+stages it needs and the cores it uses. `CHECK_CORES=8` limits the total. Run the full `check` locally for configuration changes and deleted modules.
 Run [browser tests](./test/browser/README.md) for UI changes and the
 [behavioral checks](./eval/README.md) for eval changes. Run `pnpm run release:check`
 locally before publishing. GitHub Actions only builds and publishes releases.
