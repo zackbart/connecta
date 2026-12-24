@@ -1794,6 +1794,11 @@ describe("request budgets", () => {
       expect(response.status).toBe(200);
       return (await response.json()) as { status: string; observedAgeMs?: number };
     };
+    const activity = async (app: Connecta) => {
+      const response = await app.fetch(new Request(`${BASE}/ui/api/activity`), undefined, runtime);
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { events: unknown[] }).events;
+    };
     const measure = async (label: keyof typeof BUDGETS, run: () => Promise<unknown>) => {
       await settle();
       d1.reset();
@@ -1852,6 +1857,7 @@ describe("request budgets", () => {
       call,
       tool,
       detail,
+      activity,
       measure,
       oauth: oauth.state,
       storage,
@@ -2396,6 +2402,33 @@ describe("request budgets", () => {
         expect((await d.detail(app, id, "?observation=stored")).observedAgeMs).toBeGreaterThanOrEqual(0),
       );
   });
+
+  it("an operator UI activity page that ends in a run of withheld rows", async () => {
+    const d = await production();
+    const history = d1ActivityStore(d.d1.binding(), { retentionDays: 90 });
+    const start = Date.now();
+    for (let index = 0; index < 351; index++)
+      await history.record({
+        schemaVersion: 1,
+        id: crypto.randomUUID(),
+        occurredAt: new Date(start - index * 1_000).toISOString(),
+        requestId: crypto.randomUUID(),
+        actor: { kind: "cloudflare-access", id: "operator-1" },
+        connectorId: index < 49 || index === 350 ? "rest" : "retired",
+        toolName: "echo",
+        address: "rest.echo",
+        source: "call_tool",
+        outcome: "success",
+        durationMs: 1,
+        attempts: 1,
+        serverName: "connecta",
+        serverVersion: "1.0.0",
+      });
+    const app = d.build();
+    const page = () => d.activity(app);
+    expect(await page()).toHaveLength(50);
+    await d.measure("UI activity past 300 withheld rows", page);
+  });
 });
 
 function redactionWalks() {
@@ -2445,6 +2478,7 @@ const BUDGETS = {
   "UI stored detail, rest": { downstream: 0, roundTrips: 5, statements: 5 },
   "UI stored detail, keyed": { downstream: 0, roundTrips: 5, statements: 5 },
   "UI stored detail, oauth": { downstream: 0, roundTrips: 3, statements: 3 },
+  "UI activity past 300 withheld rows": { downstream: 0, roundTrips: 5, statements: 5 },
 };
 
 it("keeps every request budget within Workers Free's 50 D1 queries per invocation", () => {

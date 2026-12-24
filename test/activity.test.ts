@@ -10,11 +10,13 @@ import {
   recordToolActivity,
   type ActivityPage,
   type ActivityRequestContext,
+  type ActivityStore,
   type ToolCallActivityEvent,
 } from "../src/activity.js";
 import { api } from "../src/connectors/api.js";
 import { createExecuteTool } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
+import { openSqlite, sqliteActivityStore } from "../src/sqlite.js";
 import type { Connector, InboundAuth } from "../src/types.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
 import { createTestConnecta, makeRegistry, required, silentLogger } from "./helpers.js";
@@ -718,6 +720,7 @@ describe("activity reads", () => {
       label?: (id: string) => string | undefined;
       readGate?: (actor: { id?: string }) => boolean;
       auth?: InboundAuth[];
+      store?: ActivityStore;
     } = {},
   ) {
     const listings: Listing[] = [];
@@ -739,7 +742,7 @@ describe("activity reads", () => {
       pools: { team: { tools: ["notes.search", "wiki"], members: ["bob"] } },
       activity: activityHistory({
         ...(options.readGate ? { readGate: options.readGate } : {}),
-        store: {
+        store: options.store ?? {
           record() {},
           list: async (listing) => {
             listings.push(listing as Listing);
@@ -923,6 +926,60 @@ describe("activity reads", () => {
         { cursor: "after-hidden-1", limit: 1 },
         { cursor: "after-hidden-2", limit: 1 },
       ]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it.each([1, 2, 50])(
+    "answers past withheld rows from the built-in store exactly as a custom reader stepping one row at a time, %i a page",
+    async (limit) => {
+      const store = sqliteActivityStore(openSqlite(":memory:"));
+      const start = Date.now();
+      for (let index = 0; index < 320; index++)
+        await store.record(
+          row(crypto.randomUUID(), {
+            occurredAt: new Date(start - Math.floor(index / 3) * 1_000).toISOString(),
+            ...([0, 1, 251, 252, 319].includes(index) ? {} : { pool: "gone" }),
+          }),
+        );
+      const pagesFrom = async (options: { store?: ActivityStore }) => {
+        const { app, read } = reader((listing) => store.list!({ limit, ...listing }), options);
+        const pages: Array<{ events: Array<{ id: string }>; nextCursor?: string }> = [];
+        try {
+          do {
+            const cursor = pages.at(-1)?.nextCursor;
+            const { status, body } = await read(
+              `?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+            );
+            expect(status).toBe(200);
+            pages.push(body);
+          } while (pages.at(-1)!.nextCursor);
+        } finally {
+          await app.close();
+        }
+        return pages;
+      };
+      const stepped = await pagesFrom({});
+      expect(stepped.flatMap((page) => page.events)).toHaveLength(5);
+      expect(await pagesFrom({ store })).toEqual(stepped);
+    },
+  );
+
+  it("INV-7: stops a built-in store's read after a thousand withheld rows", async () => {
+    const store = sqliteActivityStore(openSqlite(":memory:"));
+    const start = Date.now();
+    for (let index = 0; index < 1_052; index++)
+      await store.record(
+        row(crypto.randomUUID(), {
+          occurredAt: new Date(start - index * 1_000).toISOString(),
+          ...(index === 1_051 ? {} : { pool: "gone" }),
+        }),
+      );
+    const { app, read } = reader(() => ({ events: [] }), { store });
+    try {
+      expect((await read("?limit=50")).status).toBe(503);
+      expect((await read("?limit=52")).body.events).toHaveLength(1);
     } finally {
       await app.close();
     }

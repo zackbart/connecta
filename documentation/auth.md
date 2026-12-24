@@ -2199,8 +2199,8 @@ connector, tool, and owner checks. A personal row needs the checked
 `principal` actor basis with a matching principal id and namespace; rows
 without a provable owner, legacy subject actors included, are withheld.
 Non-interactive reads return typed actors without directory labels. Cursors
-never expose a hidden row, a scan past 1,000 extra boundary reads returns 503
-without a cursor, and cancellation starts no further read.
+never expose a hidden row, a scan past 1,000 extra rows returns 503 without a
+cursor, and cancellation starts no further read.
 
 Every browser credential and OAuth mutation needs interactive identity,
 connector visibility, management permission, and an exact same-origin

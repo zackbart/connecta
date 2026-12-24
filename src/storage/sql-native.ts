@@ -506,8 +506,8 @@ function rowToEvent(row: ActivityRow): ToolCallActivityEvent {
     ...(row.deployment_id ? { deploymentId: row.deployment_id } : {}),
   };
 }
-function encodeCursor(row: ActivityRow): string {
-  return btoa(`${row.occurred_at_ms}:${row.id}`);
+function encodeCursor(occurredAtMs: number, id: string): string {
+  return btoa(`${occurredAtMs}:${id}`);
 }
 function decodeCursor(value: string): {
   occurredAtMs: number;
@@ -637,6 +637,7 @@ export function nativeSqlActivityStore(
         ]);
       });
     },
+    cursorAfter: (event) => encodeCursor(Date.parse(event.occurredAt), event.id),
     list({ cursor, limit, connectorId }): Effect.Effect<ActivityPage, unknown> {
       return Effect.gen(function* () {
         const boundedLimit = Number.isFinite(limit)
@@ -670,7 +671,7 @@ export function nativeSqlActivityStore(
         const last = visible.at(-1);
         return {
           events: visible.map(rowToEvent),
-          ...(hasMore && last ? { nextCursor: encodeCursor(last) } : {}),
+          ...(hasMore && last ? { nextCursor: encodeCursor(last.occurred_at_ms, last.id) } : {}),
         };
       });
     },

@@ -36,6 +36,7 @@ export interface NativeStorage {
 export interface NativeActivityStore {
   record(event: ToolCallActivityEvent): Effect.Effect<void, unknown>;
   list(options: ActivityListOptions): Effect.Effect<ActivityPage, unknown>;
+  cursorAfter(event: ToolCallActivityEvent): string;
 }
 
 const typed = <A>(operation: () => Effect.Effect<A, unknown>): Effect.Effect<A, unknown> =>
@@ -138,6 +139,7 @@ export function registerNativeActivity(edge: ActivityStore, native: NativeActivi
   activity.set(edge, {
     record: (event) => current(edge, "record", own.record, [event], () => native.record(event)),
     list: (options) => current(edge, "list", own.list, [options], () => native.list(options)),
+    cursorAfter: (event) => native.cursorAfter(event),
   });
   return edge;
 }
