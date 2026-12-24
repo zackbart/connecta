@@ -10,6 +10,7 @@ import { Registry, resolveMaxResultBytes, splitAddress } from "../src/registry.j
 import { memoryStorage } from "../src/storage/memory.js";
 import type { AuthenticatedIdentity, Connector, ConnectorStatus, KVStorage, Logger, ToolDef } from "../src/types.js";
 import { tagWorkspaceSubject } from "../src/workspace-subject.js";
+import { sentSecretsForRequest } from "../src/sent-secrets.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { calcConnector, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
@@ -377,6 +378,62 @@ describe("request-local catalogs", () => {
 
     await expect(registry.getTools("too_many", BASE)).rejects.toThrow("complete-catalog ceiling");
     await expect(registry.getTools("too_large", BASE)).rejects.toThrow("complete-catalog ceiling");
+  });
+  it("shares a frozen catalog between requests without sharing verdicts, redactions or edits", async () => {
+    const definitions = (): ToolDef[] => [
+      {
+        name: "read_note",
+        description: "Reads a note for vendor-token-1234567890.",
+        inputSchema: { type: "object", properties: { id: { type: "string" } } },
+        annotations: { readOnlyHint: true },
+      },
+    ];
+    const frozen = (value: unknown): void => {
+      if (typeof value !== "object" || value === null) return;
+      Object.values(value).forEach(frozen);
+      Object.freeze(value);
+    };
+    const tools = definitions();
+    frozen(tools);
+    const connector = connectorWith({ id: "crm", kind: "mcp", tools: async () => tools, call: async () => null });
+    const open = makeRegistry([connector]);
+    const strict = makeRegistry([connector], { classification: { crm: { read_note: "write" } } });
+
+    const [first] = await open.getTools("crm", BASE, {});
+    expect(first).toMatchObject({ ...definitions()[0], classification: "read" });
+    first!.name = "renamed";
+    first!.description = "edited";
+    expect(() => {
+      (first!.inputSchema as { type: string }).type = "array";
+    }).toThrow(TypeError);
+
+    const [written] = await strict.getTools("crm", BASE, {});
+    expect(written).toMatchObject({
+      name: "read_note",
+      classification: "write",
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    });
+
+    const echoing = {};
+    sentSecretsForRequest(echoing).add("vendor-token-1234567890");
+    expect(JSON.stringify(await open.getTools("crm", BASE, echoing))).not.toContain("vendor-token");
+    expect((await open.getTools("crm", BASE, {}))[0]).toMatchObject({
+      ...definitions()[0],
+      classification: "read",
+    });
+  });
+  it("reads a catalog its connector can still change again for every request", async () => {
+    const schema = { type: "object", properties: { id: { type: "string" } } };
+    const tools: ToolDef[] = Object.freeze([
+      Object.freeze({ name: "read_note", inputSchema: schema }),
+    ]) as unknown as ToolDef[];
+    const registry = makeRegistry([
+      connectorWith({ id: "crm", kind: "mcp", tools: async () => tools, call: async () => null }),
+    ]);
+    const [before] = await registry.getTools("crm", BASE, {});
+    schema.properties.id.type = "number";
+    expect(before!.inputSchema).toEqual({ type: "object", properties: { id: { type: "string" } } });
+    expect((await registry.getTools("crm", BASE, {}))[0]!.inputSchema).toEqual(schema);
   });
 });
 
