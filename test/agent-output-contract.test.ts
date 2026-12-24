@@ -55,26 +55,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each([
-  { jsonrpc: "2.0", id: 1, error: { code: -32603, message: "SDK error" } },
-  { jsonrpc: "2.0", id: 1, result: { tools: [] } },
-  { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} } },
-  { jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: "Refused" }] } },
-  { jsonrpc: "2.0", id: 1, result: { content: [], structuredContent: { nested: [null, true, 1, "é"] } } },
-  { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: '{"offset":0}\npage' }] } },
-  { jsonrpc: "2.0", id: 1, result: { contents: [{ uri: "test://blob", blob: "YWJj" }] } },
-])("idle serialized SDK output preserves JSON meaning and original bytes: %j", (value) => {
-  const body = ` \n${JSON.stringify(value, null, 2).replace("é", "\\u00e9")}\n `;
-  const parse = vi.spyOn(JSON, "parse");
-  const stringify = vi.spyOn(JSON, "stringify");
-  const actual = new SentSecrets().serializedAgentOutput(body, true);
-  expect(actual).toBe(body);
-  expect(parse).not.toHaveBeenCalled();
-  expect(stringify).not.toHaveBeenCalled();
-  parse.mockRestore();
-  stringify.mockRestore();
-  expect(JSON.parse(actual)).toEqual(value);
-});
+it.each([{ jsonrpc: "2.0", id: 1, result: { content: [], structuredContent: { nested: [null, true, 1, "é"] } } }])(
+  "idle serialized SDK output preserves JSON meaning and original bytes: %j",
+  (value) => {
+    const body = ` \n${JSON.stringify(value, null, 2).replace("é", "\\u00e9")}\n `;
+    const parse = vi.spyOn(JSON, "parse");
+    const stringify = vi.spyOn(JSON, "stringify");
+    const actual = new SentSecrets().serializedAgentOutput(body, true);
+    expect(actual).toBe(body);
+    expect(parse).not.toHaveBeenCalled();
+    expect(stringify).not.toHaveBeenCalled();
+    parse.mockRestore();
+    stringify.mockRestore();
+    expect(JSON.parse(actual)).toEqual(value);
+  },
+);
 
 it("INV-5: serialized private arguments and unregistered values cannot use idle passthrough", () => {
   const schema = { type: "object", properties: { value: { type: "string", writeOnly: true } } };

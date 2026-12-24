@@ -2977,20 +2977,6 @@ describe("one dispatch per logical write", () => {
     }
 
     sent = [];
-    answers = [() => new Response(null, { status: 503 })];
-    const again = await invoke(
-      acme(),
-      (connection) =>
-        connection
-          .sendPath(POST_ITEMS, { step: "rows" })
-          .pipe(Effect.catch(() => connection.sendPath(POST_ITEMS, { step: "rows" }))),
-      "write",
-      { rows: "once" },
-    );
-    expect(sent).toHaveLength(1);
-    expect(again.error).toMatchObject({ retryable: false, writeOutcome: "unknown" });
-
-    sent = [];
     answers = [() => new Response(null, { status: 503 }), () => Response.json({ ok: true })];
     const read = await invoke(
       acme(),

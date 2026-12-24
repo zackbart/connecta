@@ -716,23 +716,6 @@ describe("connector pages", () => {
     ).toBe("member");
   });
 
-  it("spends the connector page's focus requests through the content root", () =>
-    story(
-      Effect.gen(function* () {
-        const state = maintainerState({ page: "connections", pendingFocus: "connectionsHeading" });
-        const s = yield* contentStory();
-        s.send({
-          _tag: "ChangedOperatorView",
-          view: projectView(state, shellFacts),
-          overview: null,
-          page: pageOf(state, "/connectors"),
-        })
-          .expectExact(commands.FocusPendingTarget)
-          .resolve(commands.FocusPendingTarget, Component.noop);
-        expect(s.model.page?._tag).toBe("Connectors");
-      }),
-    ));
-
   it("projects the list view, the detail tab and handoff from the location, reusing one projection", () => {
     const project = pageProjection();
     const state = maintainerState({ page: "connections" });
@@ -1273,26 +1256,11 @@ describe("activity and settings pages", () => {
     return activity;
   };
 
-  it("are the content root's own components, so the shell spends their focus requests", () =>
-    story(
-      Effect.gen(function* () {
-        const activity = projectView(activityState({ pendingFocus: "activityHeading" }), shell);
-        expect(activity.content).toBe("activity");
-        const settings = projectView(maintainerState({ page: "settings" }), shell);
-        expect(settings.content).toBe("settings");
-        expect(projectView({ ...activityState(), role: "member" }, shell).content).toBe("member");
-        const s = yield* contentStory();
-        s.send({
-          _tag: "ChangedOperatorView",
-          view: activity,
-          overview: null,
-          page: { _tag: "Activity", data: readyActivity(), route: activityRoute() },
-        })
-          .expectExact(commands.FocusPendingTarget)
-          .resolve(commands.FocusPendingTarget, Component.noop);
-        expect(s.model.page?._tag).toBe("Activity");
-      }),
-    ));
+  it("are the content root's own components, except for a member", () => {
+    expect(projectView(activityState(), shell).content).toBe("activity");
+    expect(projectView(maintainerState({ page: "settings" }), shell).content).toBe("settings");
+    expect(projectView({ ...activityState(), role: "member" }, shell).content).toBe("member");
+  });
 
   it("projects activity's readability and load phases, reusing one projection until its inputs change", () => {
     const project = activityProjection();

@@ -2387,6 +2387,14 @@ describe("remoteMcp() dispatched refresh grants", () => {
       "429 with Retry-After",
       () => Response.json({ error: "too_many_requests" }, { status: 429, headers: { "retry-after": "30" } }),
     ],
+    [
+      "a dispatched network failure",
+      () => {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+        });
+      },
+    ],
   ];
 
   it.each(failureAnswers)(
@@ -2415,33 +2423,6 @@ describe("remoteMcp() dispatched refresh grants", () => {
       expect(server.redeemed).toEqual(["refresh-old"]);
     },
   );
-
-  it("requires re-consent after a dispatched network failure and never resends the refresh token (INV-5)", async () => {
-    const storage = await seededStorage();
-    const answer = {
-      current: (): Response => {
-        throw new TypeError("fetch failed", {
-          cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
-        });
-      },
-    };
-    const server = downstream(answer);
-    const c = connector();
-    const passive = scope(storage);
-    const { classified } = await failureOf(c.listTools(passive));
-    expect(classified).toMatchObject({ code: "downstream_oauth_required", retryable: false });
-    expect(await reader(storage).tokens()).toBeUndefined();
-    expect(await reader(storage).pendingAuthorizationUrl()).toBeUndefined();
-    await expect(c.status!(passive)).resolves.toMatchObject({ state: "auth_required" });
-    await c.closeScope?.(passive);
-    answer.current = () =>
-      Response.json({ access_token: "access-new", token_type: "Bearer", refresh_token: "refresh-new" });
-    const later = scope(storage);
-    await expect(c.listTools(later)).rejects.toMatchObject({ code: "downstream_oauth_required" });
-    await c.closeScope?.(later);
-    expect(server.counts.token).toBe(1);
-    expect(server.redeemed).toEqual(["refresh-old"]);
-  });
 
   it("requires re-consent in fixed text when rotation commit retries are exhausted (INV-5)", async () => {
     const seeded = await seededStorage();
@@ -3309,37 +3290,30 @@ describe("remoteMcp() early renewal before dispatch", () => {
     return { discovering: discovering.promise, release: () => discovered.resolve(), cancelled };
   }
 
-  it.each([
-    ["an early renewal", "near expiry"],
-    ["a handshake's 401 renewal", "challenged at connect"],
-  ] as const)(
-    "%s ends with the call it runs for when that call is cancelled before a token is claimed",
-    async (_label, grant) => {
-      const storage = grant === "near expiry" ? await savedGrant(30) : await earlierGrant();
-      const server = downstream();
-      const c = connector();
-      const base = scope(storage);
-      if (grant === "near expiry") await c.listTools(base);
-      else server.revoke("access-old");
-      const discovery = holdDiscovery();
-      const cancelled = new AbortController();
-      const call = c.callTool("write", {}, { ...base, signal: cancelled.signal }).then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      try {
-        await discovery.discovering;
-        cancelled.abort(new Error("the call was cancelled"));
-      } finally {
-        discovery.release();
-      }
-      expect(await call).toBeInstanceOf(Error);
-      expect(discovery.cancelled).toEqual([true]);
-      await c.closeScope?.(base);
-      expect(server.counts.token).toBe(0);
-      expect(server.sent).toEqual([]);
-    },
-  );
+  it("an early renewal ends with the call it runs for when that call is cancelled before a token is claimed", async () => {
+    const storage = await savedGrant(30);
+    const server = downstream();
+    const c = connector();
+    const base = scope(storage);
+    await c.listTools(base);
+    const discovery = holdDiscovery();
+    const cancelled = new AbortController();
+    const call = c.callTool("write", {}, { ...base, signal: cancelled.signal }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      await discovery.discovering;
+      cancelled.abort(new Error("the call was cancelled"));
+    } finally {
+      discovery.release();
+    }
+    expect(await call).toBeInstanceOf(Error);
+    expect(discovery.cancelled).toEqual([true]);
+    await c.closeScope?.(base);
+    expect(server.counts.token).toBe(0);
+    expect(server.sent).toEqual([]);
+  });
 
   it("a challenged call cancelled before its renewal claims a token takes the renewal with it", async () => {
     const storage = await earlierGrant();

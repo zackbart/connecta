@@ -30,7 +30,6 @@ it.each([
   ["https://h/{p:3}/{p}", "https://h/50%25/50%25off"],
   ["https://h/{p}", "https://h/50%252541%2525zz"],
 ])("INV-3: preserves encoded-percent data in template literals and values %s as %s", (template, uri) => {
-  expect(resourceUriMatchesTemplate(uri, template)).toBe(true);
   expect(resourceUriMatchesTemplates(uri, [{ uriTemplate: template }])).toEqual({ matched: true });
 });
 
@@ -72,7 +71,6 @@ it.each([
   ["https://h{/x}@h/", "https://h@h/"],
   ["https://h{/x}:443/", "https://h:443/"],
 ])("INV-3 INV-4: re-checks the literal authority after empty expansion %s as %s", (template, uri) => {
-  expect(resourceUriMatchesTemplate(uri, template)).toBe(false);
   expect(resourceUriMatchesTemplates(uri, [{ uriTemplate: template }])).toEqual({ matched: false });
 });
 
@@ -80,7 +78,6 @@ it.each(["https"])("INV-3 INV-4: refuses a WHATWG host absent from the RFC 3986 
   const uri = `${scheme}:/evil.com/static!`;
   const uriTemplate = `${scheme}:{/a}/static!`;
   expect(new URL(uri).host).toBe("evil.com");
-  expect(resourceUriMatchesTemplate(uri, uriTemplate)).toBe(false);
   expect(resourceUriMatchesTemplates(uri, [{ uriTemplate }])).toEqual({ matched: false });
   expect(resourceUriMatchesTemplate(`${scheme}:/evil.com/static`, `${scheme}:{/a}/static`)).toBe(false);
 });
@@ -97,7 +94,6 @@ it.each(["%E2%80%A8", "%EF%BC%8F", "%EF%BC%85"])(
       for (let depth = 0, value = decodeURIComponent(encoded); depth < 8; depth++) {
         const uri =
           "docs://manual/entry" + (expression === "{/page*}" ? "/" : expression === "{?page}" ? "?page=" : "") + value;
-        expect(resourceUriMatchesTemplate(uri, template)).toBe(false);
         expect(resourceUriMatchesTemplates(uri, [{ uriTemplate: template }])).toEqual({ matched: false });
         value = encodeURIComponent(value);
       }
@@ -110,7 +106,6 @@ it.each([
   ["https://h/{x}%252e/y", "https://h/%252e/y"],
   ["docs://manual/%25C2%25A0{x}", "docs://manual/%25C2%25A0"],
 ])("INV-3 INV-4: checks final path segments formed by literals and empty captures %s as %s", (template, uri) => {
-  expect(resourceUriMatchesTemplate(uri, template)).toBe(false);
   expect(resourceUriMatchesTemplates(uri, [{ uriTemplate: template }])).toEqual({ matched: false });
 });
 

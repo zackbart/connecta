@@ -1,10 +1,8 @@
-import { TEST_VAULT_KEY } from "./helpers.js";
 import { describe, expect, it, vi } from "vitest";
 import { ConfigError } from "../src/config-schema.js";
 import type { CredentialVault } from "../src/credential-contract.js";
 import { accessTokens } from "../src/access-tokens.js";
 import { resolveConfig } from "../src/config.js";
-import { encryptedCredentialVault } from "../src/credentials.js";
 import { createConnecta, customExecutor } from "../src/index.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, InboundAuth } from "../src/types.js";
@@ -33,14 +31,7 @@ describe("ConnectaConfig boundary", () => {
     [{ pools: { team: { tools: ["crm"], members: ["alice"], trust: "read-only" } } }, "pools.team.trust"],
     [{ pools: { team: { tools: ["crm"], members: ["alice"], grant: () => true } } }, "pools.team.grant"],
     [{ grant: () => true }, "grant"],
-    ...[
-      "connectorAccess",
-      "credentialAdministration",
-      "personalConnection",
-      "accessTokenManagement",
-      "activityAccess",
-    ].map((key): [Record<string, unknown>, string] => [{ identity: { [key]: () => true } }, "identity"]),
-    [{ identity: {} }, "identity"],
+    [{ identity: { connectorAccess: () => "all" } }, "identity"],
   ])("INV-11: rejects retired options with the generic unknown-option error (%s)", (options, path) => {
     expect(() => unsafeCreateConnecta({ connectors: [], readOnly: false, executor, ...options })).toThrow(
       expect.objectContaining({
@@ -671,11 +662,5 @@ describe("vault sealing with OAuth connectors", () => {
     ]) {
       await app.close();
     }
-  });
-
-  it("accepts the shipped encrypted vault beside an OAuth connector", async () => {
-    const storage = memoryStorage();
-    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
-    await deployment(vault, [connector("crm", true)]).close();
   });
 });

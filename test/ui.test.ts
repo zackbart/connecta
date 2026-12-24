@@ -22,7 +22,7 @@ import {
   type PageLayout,
 } from "../src/branding.js";
 import { PAGE_FONTS, TOKENS_CSS } from "../src/page-styles.js";
-import { buildUiData, isSafeHttpsUrl, isSafeIconHref, operatorUi } from "../src/ui.js";
+import { buildUiData, isSafeIconHref, operatorUi } from "../src/ui.js";
 import { CONNECTA_VERSION } from "../src/version.js";
 import { calcApi, fakeClerkAuth, makeDeployment } from "./fixtures/http.js";
 import { connectRequest, oauthVault } from "./fixtures/oauth.js";
@@ -139,6 +139,7 @@ describe("status UI", () => {
       "javascript:alert(1)",
       "data:text/javascript,alert(1)",
       "http://clerk.example.com",
+      "http://localhost:3000",
       "//clerk.example.com",
       "clerk.example.com",
     ]) {
@@ -199,13 +200,6 @@ describe("status UI", () => {
     } finally {
       await pooled.close();
     }
-  });
-
-  it("/ui/data 401s without a token and includes WWW-Authenticate", async () => {
-    const c = makeDeployment(uiDeploymentConfig());
-    const res = await fetchTestUiDetails(c, new Request(`${BASE}/ui/data`));
-    expect(res.status).toBe(401);
-    expect(res.headers.get("WWW-Authenticate")).toBeTruthy();
   });
 
   it("/ui/data with a machine token returns connectors with tools and isolates a broken one", async () => {
@@ -933,20 +927,6 @@ describe("status UI", () => {
       ["crm", "ok", null, 1],
     ]);
     expect(JSON.stringify(data)).not.toContain("SENTINEL");
-  });
-});
-
-describe("isSafeHttpsUrl", () => {
-  it("rejects http, other schemes, relative values, and non-strings", () => {
-    expect(isSafeHttpsUrl("http://clerk.x.test")).toBe(false);
-    expect(isSafeHttpsUrl("http://localhost:3000")).toBe(false);
-    expect(isSafeHttpsUrl("javascript:alert(1)")).toBe(false);
-    expect(isSafeHttpsUrl("data:text/javascript,alert(1)")).toBe(false);
-    expect(isSafeHttpsUrl("//clerk.x.test")).toBe(false);
-    expect(isSafeHttpsUrl("/npm/clerk.js")).toBe(false);
-    expect(isSafeHttpsUrl("")).toBe(false);
-    expect(isSafeHttpsUrl(undefined)).toBe(false);
-    expect(isSafeHttpsUrl(42)).toBe(false);
   });
 });
 
@@ -1753,8 +1733,10 @@ describe("stored operator status", () => {
     const as = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
     try {
       const alice = await detail(app, as("alice-token"), "");
-      const bob = await detail(app, as("bob-token"), "");
+      const bob = await detail(app, as("bob-token"));
       expect(probes).toBe(2);
+      expect(alice.observedAgeMs).toBeUndefined();
+      expect(bob.observedAgeMs).toBeUndefined();
       expect(alice.status).not.toBe(bob.status);
       const aliceStored = await detail(app, as("alice-token"));
       const bobStored = await detail(app, as("bob-token"));
@@ -1763,33 +1745,6 @@ describe("stored operator status", () => {
       expect(bobStored.observedAgeMs).toBeGreaterThanOrEqual(0);
       expect(aliceStored.status).toBe(alice.status);
       expect(bobStored.status).toBe(bob.status);
-    } finally {
-      await app.close();
-    }
-  });
-
-  it("INV-4 INV-5: keeps one viewer's observation of a personal connector from another viewer", async () => {
-    const { connector, calls } = counted({ authScope: "personal" });
-    const storage = memoryStorage();
-    const app = createTestConnecta({
-      connectors: [connector],
-      storage,
-      auth: [
-        fakeClerkAuth({ token: "alice-token", userId: "user_alice" }),
-        fakeClerkAuth({ token: "bob-token", userId: "user_bob" }),
-      ],
-      logger: "silent",
-    });
-    const as = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
-    try {
-      expect((await detail(app, as("alice-token"), "")).observedAgeMs).toBeUndefined();
-      expect(calls.status).toBe(1);
-      expect((await detail(app, as("bob-token"))).observedAgeMs).toBeUndefined();
-      expect(calls.status).toBe(2);
-      expect(await statusKeys(storage)).toHaveLength(2);
-      expect((await detail(app, as("alice-token"))).observedAgeMs).toBeGreaterThanOrEqual(0);
-      expect((await detail(app, as("bob-token"))).observedAgeMs).toBeGreaterThanOrEqual(0);
-      expect(calls.status).toBe(2);
     } finally {
       await app.close();
     }

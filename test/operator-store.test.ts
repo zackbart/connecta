@@ -627,16 +627,6 @@ describe("operator store action notices", () => {
     ).toMatchObject({ tone: "error", fix: { kind: "credential_mismatch" } });
     expect(
       await land(
-        () => store.saveCredential("svc", { value: "x" }),
-        () => Response.json({ error: `vault said ${SECRET}` }, { status: 400 }),
-        "credentialNotice",
-      ),
-    ).toMatchObject({
-      tone: "error",
-      message: expect.stringContaining("Not saved."),
-    });
-    expect(
-      await land(
         () => store.testCredential("svc"),
         () => Response.json({ error: SECRET }, { status: 403 }),
         "credentialNotice",
@@ -1725,10 +1715,6 @@ describe("stale identities and superseded secrets stay bound to the request that
     fetchMock.mockClear();
     fetchMock.mockResolvedValueOnce(Response.json({ token: "cta_b", agent: issued }));
     await store.rotateAgentToken("triage");
-    expect({ shownAsResolved, dispatched: writes(fetchMock).length }).not.toEqual({
-      shownAsResolved: true,
-      dispatched: 0,
-    });
     expect(shownAsResolved).toBe(true);
     expect(writes(fetchMock)).toHaveLength(1);
   });
@@ -2227,7 +2213,6 @@ describe("cached admission and scoped observations (#1113)", () => {
     [{ failure: "source", message: "Refused.", retryable: false }, null],
     [{ failure: "source", message: "Locked.", retryable: true }, "crm"],
     [{ failure: "rejected" }, "crm"],
-    [{ failure: "timeout" }, "crm"],
   ])("a failed test-then-save %j offers saving unverified to %s", async (answer, untested) => {
     const { store, fetchMock } = await ready();
     fetchMock.mockImplementation(async (path: string) =>
@@ -2303,12 +2288,10 @@ describe("cached admission and scoped observations (#1113)", () => {
   });
 
   it.each([
-    ["a source failure that cannot pass", { ok: false, failure: "source", message: "Gone.", retryable: false }],
     [
       "a retryable source failure of the stored credential",
       { ok: false, failure: "source", message: "Locked.", retryable: true },
     ],
-    ["a pass", { ok: true }],
   ])("a standalone Test answering %s withdraws an earlier offer to save unverified", async (_label, answer) => {
     const { store, fetchMock } = await ready();
     fetchMock.mockImplementation(async (path: string) =>

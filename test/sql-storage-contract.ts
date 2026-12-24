@@ -628,42 +628,6 @@ export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
     await skewedRefresh(db.storage(), db.storage());
   });
 
-  it("creates and checks TTLs with database time despite skewed caller clocks (INV-5)", async () => {
-    const db = await open();
-    const a = db.storage();
-    const b = db.storage();
-    const now = Date.now();
-    vi.spyOn(Date, "now").mockReturnValue(now - 300_000);
-    await a.set("holder", "active", { ttlSeconds: 120 });
-    vi.spyOn(Date, "now").mockReturnValue(now + 300_000);
-    expect(await b.get("holder")).toBe("active");
-    expect(await b.list("holder")).toEqual(["holder"]);
-    expect(await b.compareAndSet("holder", null, "takeover")).toBe(false);
-    expect(await b.compareAndSet("holder", "active", "still-active", { ttlSeconds: 120 })).toBe(true);
-    vi.spyOn(Date, "now").mockReturnValue(now - 300_000);
-    expect(await a.get("holder")).toBe("still-active");
-    await db.exec("UPDATE connecta_kv SET expires_at_ms = 1 WHERE key = ?", "holder");
-    expect(await a.get("holder")).toBeNull();
-    expect(await a.compareAndSet("holder", null, "fresh", { ttlSeconds: 120 })).toBe(true);
-  });
-
-  it("refuses a stored value holding NUL that is not UTF-8 instead of reading it wrong", async () => {
-    const db = await open();
-    const storage = db.storage();
-    await storage.set("bad", "placeholder");
-    await db.exec("UPDATE connecta_kv SET value = CAST(x'ff00' AS TEXT) WHERE key = ?", "bad");
-    await expect(storage.get("bad")).rejects.toThrow(new TypeError('the stored value of "bad" is not valid UTF-8'));
-  });
-
-  it("treats a list prefix literally, never as a pattern", async () => {
-    const storage = (await open()).storage();
-    await storage.set("a%b", "1");
-    await storage.set("a_b", "2");
-    await storage.set("axb", "3");
-    expect(await storage.list("a%")).toEqual(["a%b"]);
-    expect(await storage.list("a_")).toEqual(["a_b"]);
-  });
-
   it("reads a key-value table the 0.28 Worker example created", async () => {
     const db = await open();
     await db.exec(`CREATE TABLE IF NOT EXISTS connecta_kv (

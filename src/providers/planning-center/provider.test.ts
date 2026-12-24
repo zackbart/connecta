@@ -308,7 +308,6 @@ describe("Planning Center contracts", () => {
 
 describe("Planning Center excludeApps", () => {
   const withoutGiving = () => connection({ excludeApps: ["giving"] });
-  const names = async (connector: Connector) => (await connector.listTools(context())).map((tool) => tool.name);
 
   it("INV-4: refuses excluded and ambiguous paths through both hatches before any request", async () => {
     const connector = withoutGiving();
@@ -493,10 +492,8 @@ describe("Planning Center excludeApps", () => {
     ]);
   });
 
-  it("INV-4: removes the list tools and refuses every list, result, rule, and condition read while an app is excluded", async () => {
+  it("INV-4: refuses every list, result, rule, and condition read while an app is excluded", async () => {
     const connector = withoutGiving();
-    const remaining = await names(connector);
-    for (const name of ["list_lists", "list_list_people", "run_list"]) expect(remaining).not.toContain(name);
     const lists = expect.stringContaining("a People list's conditions can draw on a disabled product");
     for (const path of ["/people/v2/lists/7/people", "/people/v2/%6Cists/7", "/people/v2/campuses/1/lists"]) {
       await expect(call("pco_api_read", { path }, connector), path).rejects.toMatchObject(

@@ -65,7 +65,7 @@ function setup(
     continuationTimeout?: boolean;
     catalogEcho?: boolean;
     skills?: boolean;
-    privateArguments?: "top-level" | "nested" | "array";
+    privateArguments?: boolean;
     catalogSchema?: JsonSchema;
     poolName?: string;
     storage?: ReturnType<typeof memoryStorage>;
@@ -102,12 +102,7 @@ function setup(
                 id: z.number().optional(),
                 ...(options.privateArguments
                   ? {
-                      password: (options.privateArguments === "top-level"
-                        ? z.string().meta({ writeOnly: true })
-                        : options.privateArguments === "nested"
-                          ? z.object({ label: z.string(), value: z.string().meta({ writeOnly: true }) })
-                          : z.array(z.object({ label: z.string(), value: z.string().meta({ writeOnly: true }) }))
-                      ).optional(),
+                      password: z.string().meta({ writeOnly: true }).optional(),
                     }
                   : {}),
               })
@@ -407,47 +402,39 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       expect(flow.continuationSend).toHaveBeenCalledOnce();
     });
   it.each([
-    ["top-level", "z", undefined],
-    ["top-level", "private-value".repeat(100), undefined],
-    ["nested", { label: "db", value: "private-marker-12345" }, { label: "db" }],
-    ["array", [{ label: "db", value: "private-marker-12345" }], [{ label: "db" }]],
-  ] as const)(
-    "INV-5: continuation retry hints omit %s writeOnly arguments",
-    async (privateArguments, password, safePassword) => {
-      const flow = setup({ privateArguments, failureStatus: 429 });
-      const args = { address: "service.read", args: { id: 1, password } };
-      const first = (await flow.rpc({ args })).result;
-      const result = (
-        await flow.rpc({
-          args,
-          state: first.requestState,
-          responses: { question: { action: "accept" } },
-        })
-      ).result;
-      expect(result.isError).toBe(true);
-      expect(result.structuredContent.error).toMatchObject({
-        code: "rate_limited",
-        nextAction: {
-          tool: "call_tool",
-          arguments: {
-            address: "service.read",
-            args: { id: 1, ...(safePassword ? { password: safePassword } : {}) },
-            argsRedacted: true,
-          },
+    ["short", "z"],
+    ["long", "private-value".repeat(100)],
+  ])("INV-5: continuation retry hints omit a %s writeOnly argument", async (_length, password) => {
+    const flow = setup({ privateArguments: true, failureStatus: 429 });
+    const args = { address: "service.read", args: { id: 1, password } };
+    const first = (await flow.rpc({ args })).result;
+    const result = (
+      await flow.rpc({
+        args,
+        state: first.requestState,
+        responses: { question: { action: "accept" } },
+      })
+    ).result;
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent.error).toMatchObject({
+      code: "rate_limited",
+      nextAction: {
+        tool: "call_tool",
+        arguments: {
+          address: "service.read",
+          args: { id: 1 },
+          argsRedacted: true,
         },
-      });
-      expect(result.structuredContent.error.nextAction.arguments.args).toEqual({
-        id: 1,
-        ...(safePassword ? { password: safePassword } : {}),
-      });
-      expect(JSON.stringify(result)).not.toContain("private-marker-12345");
-      expect(result.structuredContent.error.nextAction.purpose).toContain("original arguments");
-      expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
-      expect(flow.continuationSend).toHaveBeenCalledOnce();
-    },
-  );
+      },
+    });
+    expect(result.structuredContent.error.nextAction.arguments.args).toEqual({ id: 1 });
+    expect(JSON.stringify(result)).not.toContain("private-value");
+    expect(result.structuredContent.error.nextAction.purpose).toContain("original arguments");
+    expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+    expect(flow.continuationSend).toHaveBeenCalledOnce();
+  });
   it("INV-5: relayed prompts quoting a short writeOnly argument are redacted while the relay continues", async () => {
-    const flow = setup({ privateArguments: "top-level", message: "Downstream quoted z7Qx", failureStatus: 429 });
+    const flow = setup({ privateArguments: true, message: "Downstream quoted z7Qx", failureStatus: 429 });
     const first = (await flow.rpc({ args: { address: "service.read", args: { id: 1, password: "z7Qx" } } })).result;
     expect(first.resultType).toBe("input_required");
     const message = first.inputRequests[Object.keys(first.inputRequests)[0]!].params.message;

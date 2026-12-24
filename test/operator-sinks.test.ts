@@ -935,15 +935,12 @@ describe("catalog intake finding lifecycle", () => {
       connectorIds: ["svc"],
       toolAccess: new Map([["svc", new Set(names)]]),
     });
-    for (const name of ["create\tnote", "create\u007fnote", "create\u009fnote"]) {
+    for (const name of ["create\tnote", "create\nnote", "create\u007fnote", "create\u0085note", "create\u009fnote"]) {
       expect(() => parseConnectorAccess([`svc.${name}`])).toThrow("invalid connector permission");
     }
   });
 
-  it("INV-6: rejects control-character grants and bounds warnings even for a manually scoped C1 grant", async () => {
-    for (const name of ["read\nAuthorization: Bearer planted-7f3a9c", "x\u0085planted-7f3a9c"]) {
-      expect(() => parseConnectorAccess([`svc.${name}`])).toThrow("invalid connector permission");
-    }
+  it("INV-6: bounds and redacts the warning for a manually scoped C1 grant", async () => {
     const name = "x\u0085planted-7f3a9c";
     const { logger, lines } = capturingLogger();
     const registry = makeRegistry(

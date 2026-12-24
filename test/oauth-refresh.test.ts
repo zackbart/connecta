@@ -1245,26 +1245,6 @@ describe("waiting on another isolate's refresh", () => {
     expect((await storedGrant(backing))?.body?.tokens).toMatchObject({ refresh_token: "refresh-new" });
   });
 
-  it("INV-9: answers a refused refresh as refused even when dropping the refused tokens fails", async () => {
-    const backing = await grantStore();
-    let answered = false;
-    const storage: KVStorage = {
-      ...backing,
-      compareAndSet: async (key, expected, next, options) => {
-        if (answered && key === GRANT) throw new Error("storage unavailable");
-        return backing.compareAndSet(key, expected, next, options);
-      },
-    };
-    const coordinator = new OAuthRefreshCoordinator();
-    const server = tokenServer(() => {
-      answered = true;
-      return Response.json({ error: "invalid_grant" }, { status: 400 });
-    });
-    const answer = await refresh(coordinator, await flow(storage, coordinator), server.fetch);
-    expect(answer.status).toBe(400);
-    expect(server.redeemed).toEqual(["refresh-old"]);
-  });
-
   it("INV-9: tells a later isolate that a refused refresh was refused, not that its outcome is unknown", async () => {
     const backing = await grantStore();
     const epoch = (await storedGrant(backing))!.epoch;

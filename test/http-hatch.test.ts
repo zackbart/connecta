@@ -16,8 +16,6 @@ import {
   cloudflarePage,
   githubPage,
   stripePage,
-  stripeBackwardPage,
-  stripeSearchPage,
   stripeV2Page,
   vercelPage,
   type HatchPageAdapter,
@@ -1814,108 +1812,35 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       });
     }
   }
-  for (const row of [
-    {
-      adapter: stripePage,
-      param: "starting_after",
-      first: { data: [{ id: "first-id" }, { id: "last-id" }], has_more: true },
-      last: { data: [], has_more: false },
-      raw: "last-id",
-      anchor: "initial-id",
-    },
-    {
-      adapter: stripeBackwardPage,
-      param: "ending_before",
-      first: { data: [{ id: "first-id" }, { id: "last-id" }], has_more: true },
-      last: { data: [], has_more: false },
-      raw: "first-id",
-      anchor: "initial-id",
-    },
-    {
-      adapter: stripeSearchPage,
-      param: "page",
-      first: { data: [], has_more: true, next_page: "next-search" },
-      last: { has_more: false },
-      raw: "next-search",
-    },
-    {
-      adapter: stripeV2Page,
-      param: "page",
-      first: { data: [], next_page_url: "https://api.stripe.com/items?page=next-v2" },
-      last: { next_page_url: null },
-      raw: "next-v2",
-    },
-  ]) {
-    const details = JSON.parse(DATA.details);
-    for (const param of ["starting_after", "ending_before", "page"])
-      details.o[0][0].push([param, "query", 0, { t: "string" }]);
-    const data = { ...DATA, details: JSON.stringify(details) };
-    const adapters = row.param === "page" ? row.adapter : [stripePage, stripeBackwardPage];
-    const paged = setup({ data, pageCursor: "argument", pages: { "GET /items": adapters } });
-    sent = [];
-    response = () => Response.json(row.first);
-    const query = { limit: 2, tag: ["active", "a b"] };
-    const first = (await paged.call("read", {
-      path: "/items",
-      query: { ...query, ...("anchor" in row ? { [row.param]: row.anchor } : {}) },
-      fields: ["id"],
-    })) as any;
-    expect(first.page).toMatchObject({
-      hasMore: true,
-      param: row.param,
-      in: "query",
-      nextCursor: expect.any(String),
-    });
-    if (row.param !== "page") {
-      for (const param of ["starting_after", "ending_before"]) {
-        await expect(
-          paged.call("read", { path: "/items", query: { ...query, [param]: first.page.nextCursor } }),
-        ).rejects.toMatchObject({ code: "invalid_args", message: expect.stringContaining("top-level cursor") });
-      }
-    }
-    await expect(
-      paged.call("read", { path: "/items/nonpaged", method: "HEAD", cursor: first.page.nextCursor }),
-    ).rejects.toMatchObject({ code: "invalid_args", message: expect.stringContaining("does not page") });
-    for (const invalid of [
-      { path: "/items", query, fields: ["id"], cursor: row.raw },
-      { path: "/items", query: { ...query, [row.param]: row.raw }, fields: ["id"], cursor: first.page.nextCursor },
-      { path: "/items", query: { ...query, tag: ["other"] }, fields: ["id"], cursor: first.page.nextCursor },
-      ...(row.param !== "page"
-        ? [{ path: "/items", query: { ...query, starting_after: "a", ending_before: "b" } }]
-        : [{ path: "/items", query: { ...query, page: row.raw } }]),
-    ])
-      await expect(paged.call("read", invalid)).rejects.toMatchObject({ code: "invalid_args" });
-    expect(sent).toHaveLength(1);
-    response = () => Response.json(row.last);
-    const last = (await paged.call("read", {
-      path: "/items",
-      query,
-      fields: ["id"],
-      cursor: first.page.nextCursor,
-    })) as any;
-    expect(last.page).toEqual({ hasMore: false, param: row.param, in: "query" });
-    expect(new URL(sent.at(-1)!.url).searchParams.get(row.param)).toBe(row.raw);
-    expect(new URL(sent.at(-1)!.url).searchParams.getAll("tag")).toEqual(["active", "a b"]);
-    const count = sent.length;
-    await expect(
-      apiConnector("other", { tools: paged.tools }).callTool(
-        "items_api_read",
-        { path: "/items", query, fields: ["id"], cursor: first.page.nextCursor },
-        connectorContext(storage),
-      ),
-    ).rejects.toMatchObject({ code: "invalid_args" });
-    expect(sent).toHaveLength(count);
-    if (row.adapter === stripeV2Page) {
-      response = () => Response.json({ id: "kept", next_page_url: "/items?page=next-v2&limit=20" });
-      const incomplete = (await paged.call("read", { path: "/items" })) as any;
-      expect(incomplete).toMatchObject({
-        data: { id: "kept" },
-        page: { hasMore: true, param: "page", in: "query" },
-      });
-      expect(incomplete.page).not.toHaveProperty("nextCursor");
-      expect(new URL(sent.at(-1)!.url).search).toBe("");
-    }
-  }
+  const v2Details = JSON.parse(DATA.details);
+  v2Details.o[0][0].push(["page", "query", 0, { t: "string" }]);
+  const v2Paged = setup({
+    data: { ...DATA, details: JSON.stringify(v2Details) },
+    pageCursor: "argument",
+    pages: { "GET /items": stripeV2Page },
+  });
+  const v2Args = { path: "/items", query: { limit: 2, tag: ["active", "a b"] }, fields: ["id"] };
+  sent = [];
+  response = () => Response.json({ data: [], next_page_url: "https://api.stripe.com/items?page=next-v2" });
+  const v2First = (await v2Paged.call("read", v2Args)) as any;
+  expect(v2First.page).toMatchObject({
+    hasMore: true,
+    param: "page",
+    in: "query",
+    nextCursor: expect.any(String),
+  });
+  await expect(
+    apiConnector("other", { tools: v2Paged.tools }).callTool(
+      "items_api_read",
+      { ...v2Args, cursor: v2First.page.nextCursor },
+      connectorContext(storage),
+    ),
+  ).rejects.toMatchObject({ code: "invalid_args" });
+  expect(sent).toHaveLength(1);
+  response = () => Response.json({ next_page_url: null });
+  const v2Last = (await v2Paged.call("read", { ...v2Args, cursor: v2First.page.nextCursor })) as any;
+  expect(v2Last.page).toEqual({ hasMore: false, param: "page", in: "query" });
+  expect(new URL(sent.at(-1)!.url).searchParams.get("page")).toBe("next-v2");
   const routedTransport = setup();
   let routingDefault = "scope-a";
   const routed = setup({

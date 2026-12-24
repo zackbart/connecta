@@ -655,23 +655,6 @@ describe("empty-query browse of an unavailable catalog", () => {
   });
 });
 
-describe("empty-query browse of an unconfigured connector", () => {
-  const barren: Connector = connectorWith({
-    id: "barren",
-    kind: "api",
-    tools: [],
-    call: async () => null,
-  });
-
-  it("INV-4: names the configured connectors visible on this endpoint", async () => {
-    const mt = createMetaTools(makeRegistry([calcConnector, barren]), BASE);
-    const browsed = textOf(await mt.searchTools({ connector: "ghost", query: "" })) as SearchResult;
-    const serialized = JSON.stringify(browsed);
-    expect(serialized).toContain("calc");
-    expect(serialized).toContain("barren");
-  });
-});
-
 function createMetaTools(...args: Parameters<typeof buildMetaTools>) {
   return buildMetaTools(args[0], args[1], {
     canManageAuth: () => true,

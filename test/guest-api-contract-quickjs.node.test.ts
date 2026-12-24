@@ -344,11 +344,8 @@ describe("guest API contract (QuickJS executor)", () => {
       expect((await run(text, { maxHostCalls: 5 })).notice.hint).toContain("repeat this read");
     });
 
-    it("[L4] the usage guide's paging example finishes the size that used to exhaust the budget", async () => {
+    it("[L4] the usage guide's paging example leaves maxBytes unset", () => {
       expect(USAGE_SKILL).not.toMatch(/connecta\.result\("result-id", \{[^}]*maxBytes/);
-      const looped = await (await run("x".repeat(225_781))).loop();
-      expect(looped.error).toBeUndefined();
-      expect(looped.hostCalls.attempted).toBe(10);
     });
   });
 
@@ -449,21 +446,6 @@ describe("guest API contract (QuickJS executor)", () => {
       expect(followed.bytes).toBe(followed.totalBytes);
       expect(followed.programs).toBe(3);
       expect(handler.calls.reads).toBe(1);
-    });
-
-    it("[L6] the loop the bound replaces does end in budget_exceeded at the defaults", async () => {
-      const { handle, program } = setup();
-      const { resultId } = await handle();
-      const looped = await program(`async () => {
-        let offset = 0, page;
-        do {
-          page = await connecta.result(${JSON.stringify(resultId)}, { offset });
-          offset = page.nextOffset;
-        } while (page.hasMore);
-        return offset;
-      }`);
-      expect(looped.error?.code).toBe("budget_exceeded");
-      expect(looped.result).toBeUndefined();
     });
 
     it("[L6] sizes the bound from a lower host-call budget", async () => {

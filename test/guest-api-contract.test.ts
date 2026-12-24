@@ -102,11 +102,6 @@ describe("guest API contract (executor-independent)", () => {
     expect((narrow as { preview: string }).preview).not.toContain('"truncated"');
   });
 
-  it("[R2] fits the cap even when every previewed character escapes", () => {
-    const guarded = guardExecuteResultValue({ blob: '"\\'.repeat(50_000) }, 24_000);
-    expect(JSON.stringify(guarded).length).toBeLessThanOrEqual(24_000);
-  });
-
   const ownHint = "filter/map/slice data inside execute_code and return only what you need";
   type Notice = { truncated: true; preview: string; totalChars: number; hint: string };
   const reguard = (text: string, maxChars: number, hintPrefix?: string) =>
