@@ -416,6 +416,36 @@ export function stashChargeContract(open: StashFixtureFactory): void {
     }
   });
 
+  it.each([
+    { name: "no one else books", contended: false, ledgerReads: 1 },
+    { name: "another isolate books in between", contended: true, ledgerReads: 2 },
+  ])("INV-7: settles a stash from the ledger it booked when $name", async ({ contended, ledgerReads }) => {
+    const f = await clocked(open);
+    const inner = f.storage;
+    let reads = 0;
+    const storage: KVStorage = {
+      ...inner,
+      async get(key) {
+        if (key === stashLedgerKeys.ledger) reads++;
+        return inner.get(key);
+      },
+      async set(...args) {
+        await inner.set(...args);
+        if (contended) expect(await make(inner, 2).stashResult("competitor", ["x"], 900)).toBe(true);
+      },
+    };
+    try {
+      expect(await make(storage, 2).stashResult("settled", ["x"], 900)).toBe(true);
+      expect(entries(await inner.get(stashLedgerKeys.ledger))).toEqual(
+        Array.from({ length: contended ? 2 : 1 }, () => [expect.any(String), 1, f.start + TTL_MS]),
+      );
+      expect(reads).toBe(ledgerReads);
+      expect(f.pauses()).toEqual([]);
+    } finally {
+      f.restore();
+    }
+  });
+
   it.each(["get", "compareAndSet"] as const)(
     "INV-7: returns within the settlement budget with stalled %s",
     async (operation) => {
@@ -454,6 +484,7 @@ export function stashChargeContract(open: StashFixtureFactory): void {
             late = gate.then(() => inner.compareAndSet(...args));
             return (await late) as boolean;
           }
+          if (written) return false;
           return inner.compareAndSet(...args);
         },
       };
