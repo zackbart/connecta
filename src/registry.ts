@@ -197,6 +197,17 @@ export function resolveMaxResultBytes(value: number | undefined, inherited: numb
   return value !== undefined && isValidMaxResultBytes(value) ? value : inherited;
 }
 
+const staticCatalogs = new WeakMap<readonly ToolDef[], ToolDef[]>();
+
+function staticFacts(tools: readonly ToolDef[]): ToolDef[] {
+  let facts = staticCatalogs.get(tools);
+  if (!facts) {
+    facts = tools.map((tool) => deepFreeze(snapshotTool(tool)));
+    staticCatalogs.set(tools, markCatalogFreshness(facts, Infinity));
+  }
+  return facts;
+}
+
 const acceptedCatalogs = new WeakMap<readonly ToolDef[], readonly ToolDef[]>();
 
 function acceptedFacts(listed: readonly ToolDef[], redacted: readonly ToolDef[]): ToolDef[] {
@@ -1232,7 +1243,7 @@ export class Registry implements RegistryView {
     return Effect.gen({ self: this }, function* () {
       const connector = this.connectors.get(id);
       if (!connector) throw new Error(`Unknown connector "${id}"`);
-      if (connector.staticTools) return markCatalogFreshness(connector.staticTools, Infinity);
+      if (connector.staticTools) return staticFacts(connector.staticTools);
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
       if (live) setViewService(ctx, LiveCatalogListing, true);
       yield* attachForwardedCredential(ctx, connector);

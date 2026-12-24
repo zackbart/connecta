@@ -422,6 +422,22 @@ describe("request-local catalogs", () => {
       classification: "read",
     });
   });
+  it("serves static tools from its own copy, with each deployment's verdict", async () => {
+    const schema = { type: "object", properties: { id: { type: "string" } } };
+    const connector = connectorWith({
+      id: "crm",
+      staticTools: [{ name: "read_note", inputSchema: schema, annotations: { readOnlyHint: true } }],
+    });
+    const open = makeRegistry([connector]);
+    const strict = makeRegistry([connector], { classification: { crm: { read_note: "write" } } });
+    const [first] = await open.getTools("crm", BASE, {});
+    first!.description = "edited";
+    expect(await strict.getTools("crm", BASE, {})).toMatchObject([{ name: "read_note", classification: "write" }]);
+    const [second] = await open.getTools("crm", BASE, {});
+    expect(second).toMatchObject({ name: "read_note", classification: "read", inputSchema: schema });
+    expect(second).not.toHaveProperty("description");
+    expect(Object.isFrozen(schema)).toBe(false);
+  });
   it("reads a catalog its connector can still change again for every request", async () => {
     const schema = { type: "object", properties: { id: { type: "string" } } };
     const tools: ToolDef[] = Object.freeze([
