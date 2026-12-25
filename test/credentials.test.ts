@@ -197,7 +197,7 @@ describe("CredentialVault", () => {
 
   it("reveals a value's last four characters only from twelve characters up", async () => {
     const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
-    const short = "abcdefg5678";
+    const short = "abcdefgwxyz";
     const long = "abcdefgh1234";
     expect([short.length, long.length]).toEqual([11, 12]);
     const named = await vault.setAll("named", { short, long }, "user_123");

@@ -350,36 +350,37 @@ function setup(
 }
 
 describe("native downstream input", { tags: ["workers"] }, () => {
-  it("INV-4 INV-9: native form and URL continuations preserve wire identity and send each read or write once", async () => {
-    for (const url of [undefined, "https://input.test/continue"]) {
-      for (const name of ["service__read", "service__WRITE__write"]) {
-        const flow = setup({ native: true, ...(url ? { url } : {}) });
-        const capabilities = { elicitation: url ? { url: {} } : { form: {} } };
-        const first = (await flow.rpc({ name, capabilities })).result;
-        expect(first.resultType).toBe("input_required");
-        expect(first.inputRequests["downstream/service/0"].params.mode).toBe(url ? "url" : "form");
-        expect(flow.call).toHaveBeenCalledOnce();
-        const state = first.requestState;
-        const responses = {
-          "downstream/service/0": { action: "accept", ...(!url ? { content: { name: "Alice" } } : {}) },
-        };
-        const other = name === "service__read" ? "service__WRITE__write" : "service__read";
-        expect((await flow.rpc({ name: other, state, responses, capabilities })).error.data.reason).toBe(
-          "invalid_request_state",
-        );
-        const changed = await flow.rpc({ name, args: { id: 2 }, state, responses, capabilities });
-        expect(changed.result.structuredContent.error.code).toBe("invalid_request_state");
-        expect(flow.call).toHaveBeenCalledOnce();
-        const done = (await flow.rpc({ name, state, responses, capabilities })).result;
-        expect(done.isError).toBeUndefined();
-        expect(flow.call).toHaveBeenCalledTimes(2);
-        expect(flow.continuationSend).toHaveBeenCalledOnce();
-        const replay = (await flow.rpc({ name, state, responses, capabilities })).result;
-        expect(replay.isError).toBe(true);
-        expect(replay.content[0].text).toContain("Invalid or expired requestState");
-        expect(flow.call).toHaveBeenCalledTimes(2);
-      }
-    }
+  it.each([
+    ["form", "service__read", undefined],
+    ["form", "service__WRITE__write", undefined],
+    ["URL", "service__read", "https://input.test/continue"],
+    ["URL", "service__WRITE__write", "https://input.test/continue"],
+  ])("INV-4 INV-9: a native %s continuation of %s preserves wire identity and sends once", async (_mode, name, url) => {
+    const flow = setup({ native: true, ...(url ? { url } : {}) });
+    const capabilities = { elicitation: url ? { url: {} } : { form: {} } };
+    const first = (await flow.rpc({ name, capabilities })).result;
+    expect(first.resultType).toBe("input_required");
+    expect(first.inputRequests["downstream/service/0"].params.mode).toBe(url ? "url" : "form");
+    expect(flow.call).toHaveBeenCalledOnce();
+    const state = first.requestState;
+    const responses = {
+      "downstream/service/0": { action: "accept", ...(!url ? { content: { name: "Alice" } } : {}) },
+    };
+    const other = name === "service__read" ? "service__WRITE__write" : "service__read";
+    expect((await flow.rpc({ name: other, state, responses, capabilities })).error.data.reason).toBe(
+      "invalid_request_state",
+    );
+    const changed = await flow.rpc({ name, args: { id: 2 }, state, responses, capabilities });
+    expect(changed.result.structuredContent.error.code).toBe("invalid_request_state");
+    expect(flow.call).toHaveBeenCalledOnce();
+    const done = (await flow.rpc({ name, state, responses, capabilities })).result;
+    expect(done.isError).toBeUndefined();
+    expect(flow.call).toHaveBeenCalledTimes(2);
+    expect(flow.continuationSend).toHaveBeenCalledOnce();
+    const replay = (await flow.rpc({ name, state, responses, capabilities })).result;
+    expect(replay.isError).toBe(true);
+    expect(replay.content[0].text).toContain("Invalid or expired requestState");
+    expect(flow.call).toHaveBeenCalledTimes(2);
   });
 });
 

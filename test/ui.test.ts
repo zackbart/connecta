@@ -1431,6 +1431,7 @@ it("INV-6 INV-8 INV-10: answers a stored detail from the last live read at once,
 
 describe("stored operator status", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
   const counted = (overrides: Partial<Connector> = {}) => {
@@ -1584,13 +1585,17 @@ describe("stored operator status", () => {
     };
     return { storage, backing, writes, writeStarted, release };
   };
-  const hangingStatus = (probing?: () => void) =>
-    counted({
+  const hangingStatus = () => {
+    let started!: () => void;
+    const probing = new Promise<void>((resolve) => (started = resolve));
+    const { connector } = counted({
       status: (ctx) => {
-        probing?.();
+        started();
         return new Promise((_, reject) => ctx.signal?.addEventListener("abort", () => reject(ctx.signal!.reason)));
       },
     });
+    return { connector, probing };
+  };
   const settles = (promise: Promise<unknown>) => {
     const state = { settled: false };
     void promise.finally(() => (state.settled = true));
@@ -1599,9 +1604,7 @@ describe("stored operator status", () => {
   const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it("INV-7: starts no observation write for a read its caller abandoned before recording", async () => {
-    let started!: () => void;
-    const probing = new Promise<void>((resolve) => (started = resolve));
-    const { connector } = hangingStatus(started);
+    const { connector, probing } = hangingStatus();
     const { storage, backing, writes } = heldStatusWrites();
     const app = createTestConnecta({ connectors: [connector], storage, logger: "silent" });
     try {
@@ -1621,7 +1624,8 @@ describe("stored operator status", () => {
   });
 
   it("INV-7: a timeout's observation write is awaited before the response, with no deadline of its own", async () => {
-    const { connector } = hangingStatus();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { connector, probing } = hangingStatus();
     const { storage, backing, writes, writeStarted, release } = heldStatusWrites();
     const app = createTestConnecta({
       connectors: [connector],
@@ -1632,8 +1636,10 @@ describe("stored operator status", () => {
     try {
       const response = app.fetch(new Request(`${BASE}/ui/connectors/crm`));
       const state = settles(response);
+      await probing;
+      await vi.advanceTimersByTimeAsync(40);
       await writeStarted;
-      await tick(1_200);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(state.settled).toBe(false);
       release();
       expect(((await (await response).json()) as { problem: string }).problem).toBe("connector_timeout");
@@ -1646,7 +1652,8 @@ describe("stored operator status", () => {
   });
 
   it("INV-7: a caller who leaves during the observation write settles only after the write does", async () => {
-    const { connector } = hangingStatus();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { connector, probing } = hangingStatus();
     const { storage, backing, writes, writeStarted, release } = heldStatusWrites();
     const app = createTestConnecta({
       connectors: [connector],
@@ -1660,9 +1667,11 @@ describe("stored operator status", () => {
         .fetch(new Request(`${BASE}/ui/connectors/crm`, { signal: caller.signal }))
         .catch(() => undefined);
       const state = settles(response);
+      await probing;
+      await vi.advanceTimersByTimeAsync(40);
       await writeStarted;
       caller.abort(new Error("caller left"));
-      await tick(100);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(state.settled).toBe(false);
       expect(writes.pending).toBe(1);
       release();

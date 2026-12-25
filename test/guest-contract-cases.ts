@@ -1045,6 +1045,8 @@ export async function checkReadDeadlineUtilities(executor: Executor): Promise<vo
 }
 
 export async function checkReadDeadlineCancels(executor: Executor): Promise<void> {
+  const deadlineMs = 2_000;
+  expect(required(executor.deadlineMs), "the sandbox outlives the advertised deadline").toBeGreaterThan(5 * deadlineMs);
   const operations = [
     { name: "search", code: `connecta.search({ connector: "slow" })` },
     { name: "describe", code: `connecta.describe({ address: "slow.read" })` },
@@ -1082,7 +1084,7 @@ export async function checkReadDeadlineCancels(executor: Executor): Promise<void
     };
     const observed = customExecutor(
       {
-        deadlineMs: required(executor.deadlineMs),
+        deadlineMs,
         execute: (program, providers) =>
           executor.execute(
             program,

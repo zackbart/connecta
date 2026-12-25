@@ -3813,7 +3813,8 @@ describe("stale catalog listing", NODE, () => {
   });
 
   it("INV-7: a settlement that did not land owns no refresh", async () => {
-    const f = await fixture({ ttl: 1_000 });
+    const listing = deferred<void>();
+    const f = await fixture({ ttl: 1_000, onStalled: () => listing.resolve() });
     const time = clock();
     const root = f.registry();
     await f.read(root);
@@ -3823,14 +3824,19 @@ describe("stale catalog listing", NODE, () => {
     vi.spyOn(f.store, "compareAndSet").mockImplementation(async (key, ...rest) =>
       key.includes("discovery") ? false : compareAndSet(key, ...rest),
     );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const listed = f.listings();
-    const deferred: Promise<unknown>[] = [];
-    const stale = await f.discover(f.viewFor(root), list, {
-      defer: (work) => void deferred.push(work),
+    const tail: Promise<unknown>[] = [];
+    const searching = f.discover(f.viewFor(root), list, {
+      defer: (work) => void tail.push(work),
       probeTimeoutMs: 400,
       unscopedProbeTimeoutMs: 50,
     });
-    await Promise.all(deferred);
+    await listing.promise;
+    await vi.advanceTimersByTimeAsync(50);
+    const stale = await searching;
+    await vi.advanceTimersByTimeAsync(400);
+    await Promise.all(tail);
     expect(stale).toMatchObject({ code: "timeout" });
     expect(f.listings() - listed).toBe(1);
   });
@@ -3882,16 +3888,20 @@ describe("stale catalog listing", NODE, () => {
     ["claim", 2, 0],
     ["settlement", 3, 1],
   ] as const)("INV-7: a slow %s stays inside the refresh's tail", async (_name, slowCall, dispatched) => {
-    const f = await fixture({ ttl: 1_000 });
+    let listing = deferred<void>();
+    const f = await fixture({ ttl: 1_000, onStalled: () => listing.resolve() });
     const time = clock();
     const root = f.registry();
     await f.read(root);
     time.now += 2_000;
     f.mode("stalled");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let healthWrites = 0;
+    const slowWrite = deferred<void>();
     const slowed = async (key: string) => {
-      if (key.includes("discovery") && ++healthWrites === slowCall)
-        await new Promise((resolve) => setTimeout(resolve, 3_000));
+      if (!key.includes("discovery") || ++healthWrites !== slowCall) return;
+      slowWrite.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
     };
     const compareAndSet = f.store.compareAndSet.bind(f.store);
     vi.spyOn(f.store, "compareAndSet").mockImplementation(async (key, ...rest) => {
@@ -3904,15 +3914,23 @@ describe("stale catalog listing", NODE, () => {
       return set(key, ...rest);
     });
     const listed = f.listings();
-    const deferred: Promise<unknown>[] = [];
-    await f.discover(f.viewFor(root), list, {
-      defer: (work) => void deferred.push(work),
+    const tail: Promise<unknown>[] = [];
+    const searching = f.discover(f.viewFor(root), list, {
+      defer: (work) => void tail.push(work),
       probeTimeoutMs: 400,
       unscopedProbeTimeoutMs: 50,
     });
-    const started = performance.now();
-    for (let settled = 0; settled < deferred.length; settled++) await deferred[settled];
-    expect(performance.now() - started).toBeLessThan(2_500);
+    await listing.promise;
+    listing = deferred<void>();
+    await vi.advanceTimersByTimeAsync(50);
+    await searching;
+    if (dispatched) {
+      await listing.promise;
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    await slowWrite.promise;
+    await vi.advanceTimersByTimeAsync(2_250);
+    for (let settled = 0; settled < tail.length; settled++) await tail[settled];
     expect(f.listings() - listed).toBe(1 + dispatched);
   });
 
@@ -4257,20 +4275,30 @@ it.each(["zero-TTL write", "cleanup delete"] as const)(
 function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
   const requests: string[] = [];
   const sessions = new Map<string, WebStandardStreamableHTTPServerTransport>();
-  const control: { stalled: boolean; held?: Promise<void>; asked: number; refused?: boolean } = {
+  const control: {
+    stalled: boolean;
+    onStalled?: () => void;
+    held?: Promise<void>;
+    asked: number;
+    refused?: boolean;
+    down?: boolean;
+  } = {
     stalled: false,
     asked: 0,
   };
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     control.asked++;
     await control.held;
-    if (control.stalled)
+    if (control.stalled) {
+      control.onStalled?.();
       await new Promise((_, reject) => {
         const signal = init?.signal;
         if (signal?.aborted) reject(signal.reason);
         signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
+    }
     if (control.refused) return new Response(null, { status: 401 });
+    if (control.down) return new Response(null, { status: 503 });
     const request = new Request(input, init);
     const body =
       request.method === "POST"
@@ -4610,13 +4638,9 @@ describe("pre-connect cached catalogs", NODE, () => {
     await d.search();
     offset += 301_000;
     const tickets = d.downstreams[1]!;
-    tickets.control.stalled = true;
+    tickets.control.down = true;
     const deferred: Promise<unknown>[] = [];
-    const options = {
-      defer: (work: Promise<unknown>) => void deferred.push(work),
-      concurrency: 1,
-      probeTimeoutMs: 200,
-    };
+    const options = { defer: (work: Promise<unknown>) => void deferred.push(work), concurrency: 1 };
     const refreshedBy = async () => {
       const before = d.downstreams.map((downstream) => downstream.control.asked);
       await d.search(undefined, options);
@@ -4705,8 +4729,13 @@ describe("pre-connect cached catalogs", NODE, () => {
     const d = await deployment();
     await d.search();
     await invalidateCatalogCache(d.store, d.ids.shared);
-    d.downstreams[0]!.control.stalled = true;
-    const page = await d.search(undefined, { concurrency: 1, unscopedProbeTimeoutMs: 400, discoveryBudgetMs: 150 });
+    const listing = deferred<void>();
+    Object.assign(d.downstreams[0]!.control, { stalled: true, onStalled: () => listing.resolve() });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const searching = d.search(undefined, { concurrency: 1, unscopedProbeTimeoutMs: 400, discoveryBudgetMs: 150 });
+    await listing.promise;
+    await vi.advanceTimersByTimeAsync(150);
+    const page = await searching;
     expect(names(page)).toEqual(["notes_read", "tickets_read"]);
     expect(page.catalogErrors.map((error) => error.connector)).toEqual([d.ids.shared]);
     expect(page.catalogErrors[0]).toMatchObject({ code: "timeout" });
