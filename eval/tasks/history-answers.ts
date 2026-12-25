@@ -86,18 +86,28 @@ export function roles(expected: readonly { name: string; label: RegExp }[], neve
   };
 }
 
-export function selects(ids: readonly string[], wrong: readonly string[]): Fact {
-  const names = (id: string) => new RegExp(`(?<![\\w-])#?${id}(?![\\w-])`, "i");
+export function selects(ids: readonly string[], key: RegExp): Fact {
+  const wanted = new Set(ids);
   return (line) => {
-    const chosen = clausesOf(line).filter((clause) => !WITH_ITS_REASON.test(clause));
-    const has = (id: string) => chosen.some((clause) => names(id).test(clause));
-    return ids.every(has) && !wrong.some(has);
+    const chosen = clausesOf(line)
+      .filter((clause) => !WITH_ITS_REASON.test(clause))
+      .flatMap((clause) => [...clause.matchAll(key)].map((match) => match[1]!.toUpperCase()));
+    return ids.every((id) => chosen.includes(id)) && chosen.every((id) => wanted.has(id));
   };
 }
 
 export function openedBy(person: string, others: readonly string[], repository: RegExp): Fact {
+  const opener = new RegExp(
+    `^@?${person}$|\\bby @?${person}(?![\\w'’])|\\b${person} (?:has )?opened\\b|\\bopener(?: is|:)? @?${person}(?![\\w'’])`,
+    "i",
+  );
+  const otherRole = /\b(?:not|never|\w+n['’]t)\b|\b(?:review|approv|merg|clos|assign|own)\w* (?:by|to)\b/i;
   return (answer) => {
     const line = answer.replace(repository, " ");
-    return !/^\s*no\b/i.test(line) && named(person).test(line) && !others.some((other) => named(other).test(line));
+    return (
+      !/^\s*no\b|\bunknown\b/i.test(line) &&
+      !others.some((other) => named(other).test(line)) &&
+      clausesOf(line).some((clause) => opener.test(clause) && !otherRole.test(clause))
+    );
   };
 }

@@ -168,6 +168,8 @@ const TWO_HOURS =
 const THIRTY_DAYS =
   /(?:\b(?:not|no)\s+)?(?:(?:[a-z]+\s+than|[a-z]+|>)\s*)?\b30\+?[- ]?days?(?: or \w+)?|(?:\b(?:more than|over)|>)\s*30\b/gi;
 const HARBOUR = /\balice(?:\s*\/\s*harbour|['’]s\s+(?:harbour\b|(?:\w+\s+)?repo\w*))/gi;
+const PULL_NUMBER = /(?:#|\b(?:PR|pull request) |(?<![\w-])(?=\d{3}(?![\w-])))(\d+)/gi;
+const ISSUE_KEY = /\b([A-Z]+-\d+)\b/gi;
 const besides = (names: string[], leader: string) => [...new Set(names)].filter((name) => name !== leader);
 
 const visitTally = tallies({
@@ -289,11 +291,23 @@ const TUNING: Spec[] = [
       'Does the branch "tide-tables" in alice/harbour have an open pull request? github_harbour.list_pull_requests lists them. Give its number and who opened it.',
     waste: "arguments-accepted",
     reads: [{ address: "github_harbour.list_pull_requests", args: { owner: "alice", repo: "harbour" } }],
-    facts: [selects(["214"], ["208", "211", "217"]), openedBy("alice", ["bob", "carol", "dana"], HARBOUR)],
-    alsoRight: ["Yes, alice/harbour PR #214 was opened by alice (not #211, which is closed)"],
+    facts: [selects(["214"], PULL_NUMBER), openedBy("alice", ["bob", "carol", "dana"], HARBOUR)],
+    alsoRight: [
+      "Yes, alice/harbour PR #214 was opened by alice (not #211, which is closed)",
+      "214, alice",
+      "Alice opened PR 214",
+      "#214; opener: alice",
+    ],
     wrong: [
       "#214 in alice/harbour",
       "#214 in alice's repo, opened by bob",
+      "PR #214 (owner: alice)",
+      "#214, repo owner alice, opener unknown",
+      "#214, repo owner alice",
+      "214, not opened by alice",
+      "#214 opened by alice's teammate",
+      "#214, reviewed by alice",
+      "#214 and #299, opened by alice",
       "alice/harbour #214, opened by carol",
       "#211, opened by alice",
       "No, #214 is closed; it was opened by alice",
@@ -393,9 +407,13 @@ const HELD_OUT: Spec[] = [
       "Which started issues in the Linear team STU are assigned to Erin Cole? linear_studio.list_issues lists them. Give their keys.",
     waste: "arguments-accepted",
     reads: [{ address: "linear_studio.list_issues", args: { teamKey: "STU" } }],
-    facts: [selects(["STU-41", "STU-47"], ["STU-44", "STU-52"])],
-    alsoRight: ["STU-41 and STU-47 (STU-52 is completed, so it is not included)", "STU-41, STU-47, but not STU-52"],
-    wrong: ["STU-41, STU-47, STU-52", "STU-41", "STU-41, not STU-47", "STU-410, STU-47"],
+    facts: [selects(["STU-41", "STU-47"], ISSUE_KEY)],
+    alsoRight: [
+      "STU-41 and STU-47 (STU-52 is completed, so it is not included)",
+      "STU-41, STU-47, but not STU-52",
+      "STU-41 and STU-47, excluding STU-99",
+    ],
+    wrong: ["STU-41, STU-47, STU-52", "STU-41", "STU-41, not STU-47", "STU-410, STU-47", "STU-41, STU-47, STU-99"],
     answer: "ANSWER: STU-41, STU-47",
   },
   {
