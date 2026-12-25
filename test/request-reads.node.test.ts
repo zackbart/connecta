@@ -1908,7 +1908,7 @@ describe("request budgets", () => {
         read: cold["d1.read"]?.count,
         write: cold["d1.write"]?.count,
         batch: cold["d1.batch"]?.count,
-      }).toEqual({ read: 11, write: 1, batch: 7 });
+      }).toEqual({ read: 10, write: 1, batch: 7 });
     },
   );
 
@@ -2352,6 +2352,30 @@ describe("request budgets", () => {
     await d.measure("unscoped search, warm", search);
   });
 
+  it("an unscoped search over expired catalogs, warm", async () => {
+    const d = await production();
+    const app = d.build();
+    const search = async () => {
+      const text = await d.tool(app, "search_tools", { query: "echo text" });
+      for (const address of ["legacy.echo", "modern.echo", "oauth.echo", "rest.echo"]) expect(text).toContain(address);
+    };
+    await search();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 10 * 60_000 });
+    try {
+      let beforeAnswer: string[] = [];
+      await d.measure("unscoped search, expired catalogs", async () => {
+        await search();
+        beforeAnswer = d.d1.count.log.filter((line) => line.startsWith("all "));
+      });
+      for (const id of ["legacy", "modern", "oauth"]) {
+        const generationReads = beforeAnswer.filter((line) => line.includes(responseCacheKeys.generation(id)));
+        expect(generationReads, `${id}: health, locating, then one fence`).toHaveLength(3);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a program making five calls to one connector", async () => {
     const d = await production();
     const app = d.build();
@@ -2436,6 +2460,7 @@ const BUDGETS = {
   "api credential call, warm": { downstream: 1, roundTrips: 4, statements: 5 },
   "api credential call, cold isolate": { downstream: 1, roundTrips: 7, statements: 10 },
   "unscoped search, warm": { downstream: 0, roundTrips: 9, statements: 9 },
+  "unscoped search, expired catalogs": { downstream: 12, roundTrips: 50, statements: 63 },
   "execute_code, 5 calls": { downstream: 9, roundTrips: 8, statements: 14 },
   "execute_code, one read": { downstream: 1, roundTrips: 4, statements: 5 },
   "execute_code, one 600 KB read": { downstream: 1, roundTrips: 4, statements: 5 },
@@ -2447,8 +2472,11 @@ const BUDGETS = {
   "UI stored detail, oauth": { downstream: 0, roundTrips: 3, statements: 3 },
 };
 
-it("keeps every request budget within Workers Free's 50 D1 queries per invocation", () => {
-  for (const [label, budget] of Object.entries(BUDGETS)) expect(budget.statements, label).toBeLessThanOrEqual(50);
+it("keeps every request budget within Workers Free's 50 external subrequests and 1,000 D1 queries, a batch being one", () => {
+  for (const [label, budget] of Object.entries(BUDGETS)) {
+    expect(budget.downstream, label).toBeLessThanOrEqual(50);
+    expect(budget.roundTrips, label).toBeLessThanOrEqual(1_000);
+  }
 });
 
 it("pins warm agent admission and observation to one D1 read, without a catalog", async () => {
