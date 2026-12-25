@@ -149,10 +149,10 @@ and skill sources only, never from catalogs, calls or auth state.
 
 ## Read programs
 
-`execute_read_code` runs a program with the same guest API, sandbox and budgets
-as `execute_code`, annotated `readOnlyHint: true, destructiveHint: false`, so a
-host that gates on annotations does not prompt for it. On a writable endpoint
-`execute_code` stays annotated as a write.
+`execute_read_code` runs a program with `execute_code`'s guest API, sandbox and
+budgets, annotated `readOnlyHint: true, destructiveHint: false`, so a host
+gating on hints won't prompt. Its text states shapes and cap.
+On a writable endpoint `execute_code` stays annotated as a write.
 
 | Endpoint                                 | Lists `execute_read_code`              |
 | ---------------------------------------- | -------------------------------------- |

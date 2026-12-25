@@ -2375,9 +2375,9 @@ function connectorInventory(connectors: readonly InventoryConnector[], maxBytes:
   return truncated(shown);
 }
 
-const READ_PROGRAM_DESCRIPTION = (hostLimits: { maxHostCalls: number }, inventory: string) =>
-  `Run a JavaScript program for reads with no write approval; programs that write: ${META_ROUTES.program}.
-Same API as ${META_ROUTES.program}; ${hostLimits.maxHostCalls} host calls. Search and describe mark refused tools callable: false; refused calls remain unsent if caught. Read-repeatable tools can write at source: check an unknown write's target first; never rerun for output. Check search_tools for the exact address before ${META_ROUTES.write} or ${META_ROUTES.program}. Use async () => { ... }, connecta.search({ query, connector? }), connecta.describe({ address }), connecta.call(address, args), connecta.result(id, { offset }). Check await connecta.budget(); return partial results and nextOffset or provider cursor.
+const READ_PROGRAM_DESCRIPTION = (hostLimits: { maxHostCalls: number; maxResultChars: number }, inventory: string) =>
+  `Run JavaScript for reads with no write approval; programs that write: ${META_ROUTES.program}.
+${hostLimits.maxHostCalls} host calls. connecta.search({ query, connector? }) returns { tools, catalogErrors, absence? }; connecta.describe({ address }) { tools }; connecta.call(address, args), connecta.result(id, { all: true }) { data }; connecta.skill(name) { text }. Describe unseen tools in an earlier program: guessed args are refused. Returns over ${hostLimits.maxResultChars.toLocaleString("en-US")} chars become a resultId: reduce, or sample new shapes. callable: false is refused. Read-repeatable tools can write at source: check an unknown write's target first; never rerun for output. Check await connecta.budget(); return partials and a cursor.
 ${inventory}`;
 
 function programLead(routes: AgentRouteNames, readOnly: boolean, native: boolean, readRoute: boolean): string {
@@ -2480,6 +2480,7 @@ export function registerExecuteTool(
   const hostLimits = {
     maxHostCalls: resolveBudget(ctx.maxHostCalls, EXECUTE_MAX_HOST_CALLS),
     hostCallTimeoutMs: resolveBudget(ctx.hostCallTimeoutMs, EXECUTE_HOST_CALL_TIMEOUT_MS),
+    maxResultChars: resolveBudget(ctx.maxResultChars, MAX_EXECUTE_RESULT_CHARS),
   };
   const connectors = registry.listConnectors();
   const maxWrites = resolveBudget(ctx.maxWrites, DEFAULT_MAX_WRITES);
@@ -2562,9 +2563,7 @@ export function registerExecuteTool(
         : authCall(run, []);
       return withinOutputSchema(EXECUTE_OUTPUT, ctx.native ? (nativeRecovery(result) as typeof result) : result);
     });
-  const programResultMeta = resultSizeMeta(
-    resolveBudget(ctx.maxResultChars, MAX_EXECUTE_RESULT_CHARS) + MAX_EXECUTE_LOG_CHARS,
-  );
+  const programResultMeta = resultSizeMeta(hostLimits.maxResultChars + MAX_EXECUTE_LOG_CHARS);
   const newRunner = (config: RunnerConfig) =>
     createExecuteTool(registry, ctx.baseUrl, ctx.executor, ctx.logger, ctx.activity, config);
   server.registerTool(
