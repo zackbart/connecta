@@ -1,3 +1,5 @@
+import { catalogOwnerPartition } from "../catalog-policy.js";
+import { forgetSignInSkips } from "../discovery-health.js";
 import { ConnectorCallError } from "../errors.js";
 import { authorizationCredential } from "../inbound-credential.js";
 import { Effect } from "effect";
@@ -201,6 +203,7 @@ async function connect(context: RouteContext): Promise<Response> {
     await drainOAuthStartResets(scope);
     if (force || (!status.authorizationReused && status.state !== "ok")) await registry.invalidateStored(id);
     if (status.state === "ok") {
+      await runEdge(forgetSignInSkips(catalogOwnerPartition(ctx).storage, id, opts.config.logger));
       if (!(await finishOAuthConnectStart(opts, handoff, "started"))) return invalidLink();
       return withSessionCookies(
         new Response("This connector is already connected.", { headers: { "Cache-Control": "no-store" } }),

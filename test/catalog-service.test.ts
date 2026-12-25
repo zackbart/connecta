@@ -13,6 +13,7 @@ import { d1Storage, type D1DatabaseBinding } from "../src/d1.js";
 import { bindDiscoveryEndpoint } from "../src/discovery-health.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { sha256Hex } from "../src/bytes.js";
+import { tagPrincipalForwarding } from "../src/request-principal.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { makeRegistry, TEST_VAULT_KEY } from "./helpers.js";
 import { CredentialVault } from "../src/credentials.js";
@@ -785,6 +786,58 @@ describe("discovery health across requests", () => {
     expect(listings).toEqual(["alice", "bob", "carol"]);
   });
 
+  it("INV-4: two callers of one shared connector, and one caller in two pools, each keep their own skip", async () => {
+    const { state, connector } = signedOutConnector("crm");
+    const registry = makeRegistry([connector], { storage: memoryStorage() });
+    const view = (id: string, pool?: string) =>
+      registry.scoped({
+        connectorIds: "all",
+        caller: {
+          identity: { actor: { kind: "human", id, namespace: "test" }, interactive: true },
+          authenticated: true,
+          ...(pool ? { pool } : {}),
+        },
+      });
+    const views = [view("alice"), view("bob"), view("alice", "team"), view("alice", "ops")];
+    for (const each of views) await searchOnce(each, { query: "read" });
+    expect(state.listings).toBe(4);
+    for (const each of views) await searchOnce(each, { query: "read" });
+    expect(state.listings).toBe(4);
+  });
+
+  it("a later search in the same request asks again once the sign-in is finished", async () => {
+    const { state, connector } = signedOutConnector("crm");
+    const registry = makeRegistry([connector], { storage: memoryStorage() });
+    const service = new CatalogService(registry, BASE, { probeTimeoutMs: 300 });
+    try {
+      await service.search({ query: "read" });
+      expect((await service.search({ query: "read" })).catalogErrors[0]!.message).toContain("was skipped");
+      expect(state.listings).toBe(1);
+      state.signedIn = true;
+      await registry.invalidateStored("crm");
+      expect((await service.search({ query: "read" })).catalogErrors).toEqual([]);
+      expect(state.listings).toBe(2);
+    } finally {
+      openRequest(service.requestScope).close();
+    }
+  });
+
+  it("asks a signed-out connector once more after the minute, while others keep skipping it", async () => {
+    const { state, connector } = signedOutConnector("crm");
+    const registry = makeRegistry([connector], { storage: memoryStorage() });
+    await searchOnce(registry, { query: "read" });
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now: now + 61_000 });
+    try {
+      const pages = await Promise.all([1, 2].map(() => searchOnce(registry, { query: "read" })));
+      expect(state.listings).toBe(2);
+      for (const { page } of pages) expect(page.catalogErrors).toEqual([signInFailure("crm")]);
+      expect(pages.filter(({ page }) => page.catalogErrors[0]!.message.includes("was skipped"))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks again when a sign-in finishes while an older probe is still being refused", async () => {
     const storage = memoryStorage();
     const { state, connector } = signedOutConnector("crm");
@@ -803,9 +856,14 @@ describe("discovery health across requests", () => {
     ["a refusal that came at once", {}, 0],
     ["a sign-in Connecta does not store", { startAuth: undefined }, 260],
     ["a caller's own forwarded credential", { forwardCaller: { kind: "cloudflare-access" } }, 260],
+    ["a connector that acts as each caller", "forwards the principal", 260],
   ] as const)("does not remember %s", async (_case, overrides, answerMs) => {
     const storage = memoryStorage();
-    const { state, connector } = signedOutConnector("crm", overrides as Partial<Connector>);
+    const { state, connector } = signedOutConnector(
+      "crm",
+      typeof overrides === "string" ? {} : (overrides as Partial<Connector>),
+    );
+    if (typeof overrides === "string") tagPrincipalForwarding(connector);
     state.answerMs = answerMs;
     const registry = makeRegistry([connector, healthy], { storage });
     await searchOnce(registry, { query: "read" });

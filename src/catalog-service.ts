@@ -1512,7 +1512,10 @@ export class CatalogService {
         );
       const unread = ids.filter((id) => {
         const known = this.health.get(id);
-        return !known || (!scoped && known.skip !== undefined && known.skip.retryAt <= Date.now());
+        return (
+          !known ||
+          (!scoped && known.skip !== undefined && (known.skip.retryAt <= Date.now() || needsSignIn(known.skip.code)))
+        );
       });
       const readHealth = Effect.map(
         withinBudget(

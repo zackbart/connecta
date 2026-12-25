@@ -47,8 +47,9 @@ describe("operator data routes", () => {
     expect(pulled).toBeLessThan(200 * 1_024);
   });
 
-  it("a finished sign-in, a saved credential and a deleted one each make the next search ask a skipped connector", async () => {
+  it("a finished sign-in, a visit that finds it connected, a restart, a disconnect, and a saved or deleted credential each make the next search ask a skipped connector", async () => {
     const storage = memoryStorage();
+    const started = { state: "auth_required" as "auth_required" | "ok" };
     const listings = { crm: 0, vaulted: 0 };
     const accepted = { crm: false, vaulted: false };
     const listTools = (id: "crm" | "vaulted") => async () => {
@@ -62,7 +63,8 @@ describe("operator data routes", () => {
       kind: "mcp",
       listTools: listTools("crm"),
       callTool: async () => null,
-      startAuth: async () => ({ state: "auth_required" }),
+      startAuth: async () => ({ ...started, authorizationUrl: "https://auth.example/authorize?state=fresh" }),
+      disconnectAuth: async () => {},
       verifyState: async () => true,
       finishAuth: async () => {
         accepted.crm = true;
@@ -129,6 +131,28 @@ describe("operator data routes", () => {
       expect(deleted.status).toBeLessThan(300);
       expect(await refused()).toEqual([["vaulted", false]]);
       expect(listings.vaulted).toBe(3);
+
+      accepted.vaulted = true;
+      await credentialRequest(connecta, "/ui/credentials/vaulted", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: "right" }),
+      });
+      accepted.crm = false;
+      const disconnect = () => credentialRequest(connecta, "/ui/oauth/crm", { method: "DELETE" });
+      const visit = (mode: string) => connectRequest(connecta, `/ui/oauth/crm?mode=${mode}`, { method: "POST" });
+      for (const change of [
+        disconnect,
+        () => visit("restart"),
+        async () => {
+          started.state = "ok";
+          return visit("continue");
+        },
+      ]) {
+        expect((await change()).status).toBeLessThan(400);
+        expect(await refused()).toEqual([["crm", false]]);
+        expect(await refused()).toEqual([["crm", true]]);
+      }
     } finally {
       await connecta.close();
     }

@@ -1057,18 +1057,17 @@ omitted, never `null`. Rows carry the address, served `classification` and no
 a connector's rows once per page. `schemaFormat` is `"json"` for JSON Schema and
 `"text"` for compact strings and signatures.
 
-**Catalog errors.** `catalogErrors` is always present, serialized before
-`tools`, and must be read on every page: it holds typed failures from visible
-catalogs, even beside healthy matches. Each entry has `connector`, `code`,
-`message` and `retryable`, may carry `retryAfterMs`, `retry`, `nextAction`,
-`stale`, `ageMs` and the [authorization handoff](#authorization-recovery) fields
-(`recovery`, `status`, `authorizationUrl`, `operatorUrl`, `instructions`,
-`credential`), and has no others; `queryAnalysis.catalogError` has the same
-fields with `connector` optional. Named accounts lead,
-then credential and permission failures. Messages are fixed text, never
-connector-supplied error text. `provider_permission_denied` asks the resource
-owner to grant access and offers no reconnect. Discovery never starts recovery.
-A scoped search also puts its failure in `queryAnalysis.catalogError`.
+**Catalog errors.** `catalogErrors` comes before `tools` and must be read on
+every page: it holds typed failures from visible catalogs, even beside healthy
+matches. Each entry has `connector`, `code`, `message` and `retryable`, may
+carry `retryAfterMs`, `retry`, `nextAction`, `stale`, `ageMs` and the
+[authorization handoff](#authorization-recovery) fields (`recovery`, `status`,
+`authorizationUrl`, `operatorUrl`, `instructions`, `credential`), and has no
+others; a scoped search repeats its failure in `queryAnalysis.catalogError`,
+where `connector` is optional. Named accounts lead, then credential and
+permission failures. Messages are fixed text, never connector-supplied error
+text. `provider_permission_denied` asks the resource owner to grant access and
+offers no reconnect. Discovery never starts recovery.
 
 **Unscoped search timing.** Each connector gets at most 5 seconds (or
 `discovery.probeTimeoutMs` when shorter) within a nine-second search budget, and

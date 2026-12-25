@@ -7,7 +7,7 @@ import type { RegistryView } from "./registry.js";
 import { causeError } from "./runtime/run.js";
 import { Storage } from "./runtime/services.js";
 import { forwardsPrincipal } from "./request-principal.js";
-import { storageCompareAndSet, storageGetMany } from "./runtime/storage.js";
+import { storageCompareAndSet, storageGetMany, storageList } from "./runtime/storage.js";
 import { type StorageKey, connectorHealthKeys, CONNECTOR_HEALTH_LINGER_MS } from "./storage/keys.js";
 import type { Connector, KVStorage, Logger } from "./types.js";
 
@@ -227,6 +227,27 @@ export function claimDiscoveryProbe(
       Effect.catchCause(() => Effect.succeed(false)),
     );
   });
+}
+
+export function forgetSignInSkips(storage: KVStorage, connectorId: string, logger: Logger): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const keys = yield* storageList(connectorHealthKeys.prefix(connectorId));
+    const values = yield* storageGetMany(keys);
+    yield* Effect.forEach(
+      keys,
+      (key, index) => {
+        const raw = values[index] ?? null;
+        const fact = parseFact(raw);
+        return fact && needsSignIn(fact.code) ? storageCompareAndSet(key, raw, null) : Effect.void;
+      },
+      { discard: true },
+    );
+  }).pipe(
+    Effect.provideService(Storage, storage),
+    Effect.catchCause((cause) =>
+      Effect.sync(() => logFailure(logger, "discovery health write failed", failureRecord({}, causeError(cause)))),
+    ),
+  );
 }
 
 const REACHABLE_CODES: ReadonlySet<string> = new Set([...SIGN_IN_CODES, "provider_permission_denied"]);
