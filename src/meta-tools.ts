@@ -1259,7 +1259,7 @@ function metaToolsForRequest(
                       authInvoke<CatalogSearchPage>(catalog, "search", [
                         {
                           ...args,
-                          includeSchemaKeys: args.includeSchemas !== undefined,
+                          includeSchemaKeys: args.includeSchemas === "json" || "unlessPlain",
                           maxTextBytes: MAX_INLINE_DISCOVERY_BYTES,
                         },
                       ]),
