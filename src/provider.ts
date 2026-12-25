@@ -528,7 +528,11 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
     enumerable: false,
     value: (): ConnectorDescription => {
       const base = describe?.() ?? { source: { kind: "custom" as const } };
-      return { ...base, source: { ...base.source, provider } };
+      const source = { ...base.source, provider };
+      return Object.defineProperties({} as ConnectorDescription, {
+        ...Object.getOwnPropertyDescriptors(base),
+        source: { value: source, writable: true, enumerable: true, configurable: true },
+      });
     },
   });
   return stamped;

@@ -116,10 +116,18 @@ export function encodedFieldProvenance(
 }
 
 type EncodedPath = readonly (string | "*")[];
+const MAX_ENCODED_PATHS = 4_096;
+const encodedPaths = new Map<string, EncodedPath>();
 function encodedPath(path: string): EncodedPath {
+  const known = encodedPaths.get(path);
+  if (known) return known;
   if (typeof path !== "string" || !/^[A-Za-z0-9_]+(?:\[\*\])?(?:\.[A-Za-z0-9_]+(?:\[\*\])?)*$/.test(path))
     throw new Error("Encoded fields require exact JSON paths with only whole array wildcards.");
-  return Object.freeze(path.split(".").flatMap((part) => (part.endsWith("[*]") ? [part.slice(0, -3), "*"] : [part])));
+  const parts = Object.freeze(
+    path.split(".").flatMap((part) => (part.endsWith("[*]") ? [part.slice(0, -3), "*"] : [part])),
+  );
+  if (encodedPaths.size < MAX_ENCODED_PATHS) encodedPaths.set(path, parts);
+  return parts;
 }
 
 function decodedBase64url(value: string): Uint8Array | undefined {

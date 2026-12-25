@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { activityHistory } from "../src/activity.js";
 import { describeConfigSources } from "../src/config-value-sources.js";
 import { d1ActivityStore, d1Storage } from "../src/d1.js";
-import { createConnecta, customExecutor, remoteMcp, type Connector } from "../src/index.js";
+import { api, createConnecta, customExecutor, remoteMcp, type Connector } from "../src/index.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { operatorUi } from "../src/ui.js";
 import { SECRETS, VAULT_KEY, secretBearingDeployment } from "./fixtures/describe-config.js";
@@ -85,6 +85,55 @@ describe("describeConfig", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it("describes static tools on first read, once and frozen, while an unpublishable tool still fails at construction", async () => {
+    const notes = (inputSchema: Record<string, unknown>) =>
+      createConnecta({
+        readOnly: false,
+        connectors: [
+          api("notes", {
+            description: "Notes.",
+            tools: [
+              {
+                name: "read_note",
+                description: "Read a note.",
+                annotations: { readOnlyHint: true },
+                inputSchema,
+                handler: async () => null,
+              },
+            ],
+          }),
+        ],
+        executor,
+        logger: "silent",
+      });
+    const inputSchema = { type: "object", title: "planted-title", properties: { id: { type: "string" } } };
+    const stringify = vi.spyOn(JSON, "stringify");
+    const copies = () =>
+      stringify.mock.calls.filter(([value]) => (value as { title?: unknown } | null)?.title === inputSchema.title);
+    const app = notes(inputSchema);
+    try {
+      app.describeConfig();
+      expect(copies()).toHaveLength(0);
+      inputSchema.properties.id.type = "number";
+      const [notesDescription] = app.describeConfig().connectors;
+      const tools = notesDescription!.tools!;
+      expect(tools).toMatchObject([
+        { name: "read_note", inputSchema: { type: "object", properties: { id: { type: "string" } } } },
+      ]);
+      expect(copies()).toHaveLength(1);
+      expect(notesDescription!.tools).toBe(tools);
+      expect(copies()).toHaveLength(1);
+      expect(Object.isFrozen(tools[0]!.inputSchema)).toBe(true);
+      expect(JSON.parse(JSON.stringify(app.describeConfig())).connectors[0].tools).toEqual(tools);
+    } finally {
+      stringify.mockRestore();
+      await app.close();
+    }
+    expect(() => notes({ type: "object", properties: { id: { default: () => "note" } } })).toThrow(
+      /could not be cloned/,
+    );
   });
 
   it("names a custom executor by its own class even after Connecta wraps it in code admission", async () => {
