@@ -52,6 +52,6 @@ describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)",
   });
 
   it("[L3] a read the cap ends stops its downstream work before the program hears", async () => {
-    await checkReadDeadlineCancels(required(workerReadDeadlineExecutor));
+    await checkReadDeadlineCancels(required(workerExecutor));
   }, 60_000);
 });

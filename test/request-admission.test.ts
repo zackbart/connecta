@@ -103,14 +103,14 @@ function signalledCall() {
 function lifetimeAgentDeployment(connector: Connector = calcConnector) {
   const memory = memoryStorage();
   let stalled = false;
-  let stalledReads = 0;
+  const stalledRead = deferred<void>();
   const storage = new Proxy(memory, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
       if (typeof value !== "function") return value;
       return (...args: unknown[]) => {
         if (!stalled) return Reflect.apply(value, target, args);
-        stalledReads++;
+        stalledRead.resolve();
         return new Promise(() => {});
       };
     },
@@ -131,7 +131,7 @@ function lifetimeAgentDeployment(connector: Connector = calcConnector) {
     stall: () => {
       stalled = true;
     },
-    stalledReads: () => stalledReads,
+    stalledRead: stalledRead.promise,
   };
 }
 
@@ -705,7 +705,7 @@ describe("request admission", () => {
     const token = await issueAgentToken(pending.storage, "assistant");
     pending.stall();
     const settled = tracked(pending.connecta.fetch(mcpRpc("ping", {}, { id: 1, token, path: "/agent/team" })));
-    await waitFor(() => pending.stalledReads() > 0);
+    await pending.stalledRead;
     await vi.advanceTimersByTimeAsync(99);
     expect(settled.done()).toBe(false);
     await vi.advanceTimersByTimeAsync(1);

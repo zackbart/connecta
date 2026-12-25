@@ -721,7 +721,10 @@ describe("quickJsExecutor memory growth during a job pass", () => {
     const providers = [{ name: "h", fns: { noop: async () => "ok" } }];
     await executor.execute(`async () => "warm"`, providers);
     const child = childPid(executor);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
     const outcome = await executor.execute(`async () => { await h.noop(); ${GROW} for (;;) {} }`, providers);
+    vi.useRealTimers();
     expect(outcome.error).toContain("CPU budget");
     const next = await executor.execute(`async () => "next"`, providers);
     expect(next.result).toBe("next");

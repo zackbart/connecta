@@ -1747,17 +1747,29 @@ describe("remote MCP writes after an ambiguous failure", () => {
     expect(flow.applied).toEqual(["create_item 1", "list_items", "create_item 2"]);
   });
   it("INV-9: a direct write the SDK's request deadline ended after the server acted is unknown and never retryable", async () => {
-    const flow = setup();
+    let applied = deferred<void>();
+    const flow = setup({ onApplied: () => applied.resolve() });
     const ctx = flow.context({ timeoutMs: 100 });
     await flow.connector.listTools(ctx);
     flow.answers.set("create_item", "deadline");
     flow.answers.set("list_items", "deadline");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const expiredOnceApplied = async <T>(run: () => Promise<T>): Promise<T> => {
+      applied = deferred<void>();
+      const pending = run();
+      await applied.promise;
+      await vi.advanceTimersByTimeAsync(100);
+      return await pending;
+    };
     const direct = (name: string, args: Record<string, unknown>) =>
-      flow.connector.callTool(name, args, ctx).then(
-        () => {
-          throw new Error("expected the call to fail");
-        },
-        (failure: unknown) => failure as { code: string; retryable: boolean; writeOutcome?: string },
+      expiredOnceApplied(() =>
+        flow.connector.callTool(name, args, ctx).then(
+          () => {
+            throw new Error("expected the call to fail");
+          },
+          (failure: unknown) => failure as { code: string; retryable: boolean; writeOutcome?: string },
+        ),
       );
     for (const id of [1, 2])
       expect(await direct("create_item", { id })).toMatchObject({
@@ -1771,10 +1783,12 @@ describe("remote MCP writes after an ambiguous failure", () => {
     expect(read).toMatchObject({ code: "timeout", retryable: true });
     expect(read.writeOutcome).toBeUndefined();
 
-    const served = await new InvocationService(flow.registry, new CatalogService(flow.registry, BASE)).invoke(
-      "svc.create_item",
-      { id: 3 },
-      { source: "call_destructive_tool", timeoutMs: 100 },
+    const served = await expiredOnceApplied(() =>
+      new InvocationService(flow.registry, new CatalogService(flow.registry, BASE)).invoke(
+        "svc.create_item",
+        { id: 3 },
+        { source: "call_destructive_tool", timeoutMs: 100 },
+      ),
     );
     if (served.ok) throw new Error("expected the write to fail");
     expect(served.error).toMatchObject({
