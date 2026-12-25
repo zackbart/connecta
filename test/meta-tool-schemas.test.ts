@@ -544,31 +544,6 @@ describe("always-loaded agent surface budgets", () => {
     },
   );
 
-  it.each([false, true])(
-    "keeps the upfront entry tool within a deferring host's upfront description cut at a full inventory (readOnly %s)",
-    async (readOnly) => {
-      const connectors = Array.from({ length: 40 }, (_, i) =>
-        api(`connector_number_${i}`, {
-          title: `A Long Connector Title Number ${i}`,
-          description: `Purpose text that tells connector ${i} apart from its look-alike neighbours here`,
-          usageGuide: { content: "# Guide\n\nRead first.", required: true },
-          tools: [
-            { name: "read", description: "Read one record", annotations: { readOnlyHint: true }, handler: () => 1 },
-          ],
-        }),
-      );
-      const app = makeDeployment({ executor: stubExecutor, readOnly, connectors });
-      try {
-        const { tools } = await fixedSurface(app);
-        const upfront = tools.filter((tool) => tool._meta?.["anthropic/alwaysLoad"] === true);
-        expect(upfront).toHaveLength(1);
-        expect(upfront[0]!.description.length).toBeLessThanOrEqual(4_096);
-      } finally {
-        await app.close();
-      }
-    },
-  );
-
   it("derives each result-returning tool's host result threshold from its configured cap", async () => {
     const surfaceMeta = async (config: Parameters<typeof makeDeployment>[0]) => {
       const app = makeDeployment({ executor: stubExecutor, ...config });

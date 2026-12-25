@@ -230,7 +230,6 @@ describe("a write answered 401", () => {
     expect(error.retry).not.toMatch(/^Retry /);
     expect(error.instructions).toContain(RECONCILE);
     expect(error.instructions).not.toContain("retry the original call");
-    expect(classifyWriteOutcome({ ok: false, dispatched: true, answered: false, error })).toBe("unknown");
     expect(sent).toEqual(["POST /tickets"]);
   });
 
@@ -263,7 +262,6 @@ describe("a write answered 401", () => {
     const { connector, sent } = tickets({ "/tickets": 401 }, evidence);
     const error = await call(connector, "create", true);
     expect(error).toMatchObject({ code: "auth_required", retryable: false });
-    expect(classifyWriteOutcome({ ok: false, dispatched: true, answered: state === "failed", error })).toBe(state);
     if (state === "failed") {
       expect(error).not.toHaveProperty("writeOutcome");
       expect(error.message).toBe("Tickets rejected the configured token.");

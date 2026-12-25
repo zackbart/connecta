@@ -13,7 +13,16 @@ import type { InvocationOutcome } from "./invocation.js";
 import type { CatalogRefreshResult, CatalogSearchPage, CatalogSearchResult } from "./catalog-service.js";
 import type { DownstreamInputResult } from "./downstream-input-context.js";
 import type { AuthorizeConnectorResult } from "./authorization-handoff.js";
-import { authCall, authInvoke, authFlow, authMethod, authStorage, registerAuth } from "./auth/native.js";
+import {
+  authCall,
+  authInvoke,
+  authFlow,
+  authMethod,
+  authStorage,
+  authStorageMany,
+  registerAuth,
+} from "./auth/native.js";
+import { getNativeStorage } from "./runtime/native-storage.js";
 import { registryProgram } from "./runtime/registry.js";
 import { ALWAYS_LOAD_META, directResultCap, resultSizeMeta, toolMeta } from "./host-tool-meta.js";
 import { runEdge, withDeadlineEffect } from "./runtime/run.js";
@@ -184,6 +193,17 @@ const BASE64_GROUP_CHARS = 4;
 const RESULT_CHUNK_BYTES = BASE64_GROUP_BYTES * 16_384;
 
 const RESULT_MAX_CHUNKS = 32;
+
+const RESULT_CHUNKS_READ_AHEAD = 2;
+
+function likelyBodyChunks(offset: number, bytes: number): number[] {
+  if (offset >= RESULT_CHUNK_BYTES * RESULT_MAX_CHUNKS) return [];
+  const first = Math.floor(Math.max(0, offset - BASE64_GROUP_BYTES) / RESULT_CHUNK_BYTES);
+  const last = Math.floor((offset + bytes + BASE64_GROUP_BYTES) / RESULT_CHUNK_BYTES);
+  return Array.from({ length: Math.min(last - first + 1, RESULT_CHUNKS_READ_AHEAD + 1) }, (_, at) => first + at)
+    .filter((index) => index > 0)
+    .slice(0, RESULT_CHUNKS_READ_AHEAD);
+}
 
 function resultChunkBytes(totalBytes: number): number {
   return Math.max(
@@ -1239,7 +1259,7 @@ function metaToolsForRequest(
                       authInvoke<CatalogSearchPage>(catalog, "search", [
                         {
                           ...args,
-                          includeSchemaKeys: args.includeSchemas !== undefined,
+                          includeSchemaKeys: args.includeSchemas === "json" || "unlessPlain",
                           maxTextBytes: MAX_INLINE_DISCOVERY_BYTES,
                         },
                       ]),
@@ -1311,9 +1331,39 @@ function metaToolsForRequest(
               return value;
             }),
           );
+          const bodies = new Map<number, string | null>();
+          const batches = getNativeStorage(results)?.getMany !== undefined;
+          const readChunks = authMethod((indexes: readonly number[]) =>
+            authFlow<boolean>(function* () {
+              options.onStage?.("result storage");
+              options.signal?.throwIfAborted();
+              const keys = indexes.map((index) => resultKeys.chunk(args.id, index));
+              let readable = true;
+              try {
+                const values = yield* upwardStep(authStorageMany(results, keys));
+                indexes.forEach((index, at) => bodies.set(index, values[at] ?? null));
+              } catch {
+                readable = false;
+              }
+              options.signal?.throwIfAborted();
+              return readable;
+            }),
+          );
+          const readFirstChunks = authMethod(() =>
+            authFlow<string | false | null>(function* () {
+              if (!batches)
+                return yield* upwardStep(authCall<string | false | null>(read, [resultKeys.chunk(args.id, 0)]));
+              const likelyBytes = Math.min(args.maxBytes ?? globalCap, globalCap);
+              const likelyOffset = args.offset ?? (args.page ?? 0) * Math.max(4, likelyBytes);
+              const readable = yield* upwardStep(
+                authCall<boolean>(readChunks, [[0, ...likelyBodyChunks(likelyOffset, likelyBytes)]]),
+              );
+              return readable && (bodies.get(0) ?? null);
+            }),
+          );
           const stored =
             opts.heldResults?.stored(args.id) ??
-            (yield* upwardStep(authCall<string | false | null>(read, [resultKeys.chunk(args.id, 0)])));
+            (yield* upwardStep(authCall<string | false | null>(readFirstChunks, [])));
           if (stored === false) return unavailableResult();
           if (stored === null) {
             return toolError(
@@ -1457,12 +1507,20 @@ function metaToolsForRequest(
               Math.floor(Math.max(0, Math.min(requestedOffset, total) - 3) / BASE64_GROUP_BYTES) * BASE64_GROUP_BYTES;
             const end = Math.min(total, requestedOffset + maxBytes + 4);
             bytes = new Uint8Array(Math.max(0, end - start));
+            const firstChunk = Math.floor(start / chunkBytes);
             const lastChunk = Math.floor(Math.max(end - 1, start) / chunkBytes);
-            for (let index = Math.floor(start / chunkBytes); index <= lastChunk; index++) {
+            const missing = Array.from({ length: lastChunk - firstChunk + 1 }, (_, at) => firstChunk + at).filter(
+              (index) => index > 0 && !bodies.has(index),
+            );
+            if (batches && missing.length && !(yield* upwardStep(authCall<boolean>(readChunks, [missing]))))
+              return unavailableResult();
+            for (let index = firstChunk; index <= lastChunk; index++) {
               const encoded =
                 index === 0
                   ? stored.slice(header[0].length)
-                  : yield* upwardStep(authCall<string | false | null>(read, [resultKeys.chunk(args.id, index)]));
+                  : bodies.has(index)
+                    ? (bodies.get(index) ?? null)
+                    : yield* upwardStep(authCall<string | false | null>(read, [resultKeys.chunk(args.id, index)]));
               if (encoded === false) return unavailableResult();
               if (encoded === null) {
                 return toolError(

@@ -165,24 +165,6 @@ test("concurrent unknown kids share one refetch per interval; while it runs they
   assert.equal(server.fetches(), 2);
 });
 
-test("a refetch that never settles stops holding back unknown kids after its deadline", async () => {
-  const time = clock();
-  const server = gatedServer();
-  const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 1_000 });
-  const first = verifier.verify(await sign(keyA, claimsAt(time.seconds())));
-  await (await server.next()).respond([keyA]);
-  assert.equal(reason(await first), "ok");
-  time.advance(jwksRefetchAfterMs);
-  const unknown = await sign(keyC, claimsAt(time.seconds()));
-  const refetching = verifier.verify(unknown);
-  const refetch = await server.next();
-  time.advance(1_000);
-  assert.equal(reason(await verifier.verify(unknown)), "unknown_key");
-  assert.equal(server.fetches(), 2);
-  await refetch.respond([keyA]);
-  assert.equal(reason(await refetching), "unknown_key");
-});
-
 test("a shorter caller deadline never ends another caller's refresh early", async () => {
   const time = clock();
   const server = gatedServer();

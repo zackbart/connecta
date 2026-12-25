@@ -2,6 +2,22 @@
 
 All notable changes to this package are documented here.
 
+## 1.0.0-rc.4 — 2026-12-25
+
+This fourth release candidate is a small security update for credential redaction. Connecta now also redacts echoes of header and cookie credentials that hold non-ASCII text, and of Basic credentials sent in less common header forms. Every deployment should update, on any version up to 0.63.0 or 1.0.0-rc.3; 0.63.1 carries the same fix for deployments staying on 0.63.
+
+No configuration changes. If you send such a credential and its downstream may have repeated it in a response, rotate it after updating.
+
+Core and the Eve helper move together to 1.0.0-rc.4. The edge-auth package stays at 0.2.2.
+
+### Changed
+
+- Contributors run checks and browser snapshots locally. The npm publishing workflow builds the three packages from the release tag.
+
+### Fixed
+
+- Echoes of credentials sent in headers are now redacted in more cases: credentials holding non-ASCII text, and Basic credentials sent in less common header forms. The `short_secret_not_redacted` warning reads the same headers and counts characters instead of bytes.
+
 ## 1.0.0-rc.3 — 2026-12-16
 
 This third release candidate adds two features. A seventh meta-tool, `refresh_catalog`, lets an agent reload one connector's tool catalog on demand, so a tool a downstream just gained or changed is found before the catalog lifetime passes; the server holds each connector to one refresh a minute across every caller. And a pool's `readOnly` now accepts a list of connector ids, so one pool can serve some connectors in full and others read-only without naming every read by exact address.

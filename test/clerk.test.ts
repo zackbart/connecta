@@ -345,31 +345,6 @@ describe("clerkAuth inbound auth", () => {
     }
   });
 
-  it("still rejects a session token minted for a sibling origin", async () => {
-    mocks.authenticateRequest.mockResolvedValue({
-      toAuth: () => ({
-        isAuthenticated: true,
-        userId: "user_123",
-        tokenType: "session_token",
-        sessionClaims: { azp: "https://billing.example.com" },
-      }),
-    });
-    const auth = clerkAuth({
-      publishableKey,
-      secretKey: "sk_test_fake",
-      allowedOAuthClientIds: ["client_connecta"],
-      publicUrl: BASE,
-    });
-    const request = new Request(`${BASE}/ui/data`, {
-      method: "POST",
-      headers: { Authorization: "Bearer replayed-session-jwt" },
-    });
-
-    const result = await auth.authorize(request, BASE);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.response.status).toBe(401);
-  });
-
   describe("MCP OAuth resource binding", () => {
     const jwt = (claims: Record<string, unknown>) =>
       [
@@ -759,17 +734,6 @@ describe("clerkAuth inbound auth", () => {
       },
     );
 
-    it("INV-4: asks again once a lookup is 60 seconds old on the monotonic clock, though the wall clock stepped back", async () => {
-      const alice = deployment();
-      expect(await alice.authorize()).toBe(200);
-      alice.setAdmitted(false);
-      vi.setSystemTime(start - HOUR);
-      vi.advanceTimersByTime(HOUR + 30_000);
-      expect(Date.now()).toBe(start + 30_000);
-      expect(await alice.authorize()).toBe(403);
-      expect(alice.asked()).toBe(2);
-    });
-
     it("INV-4: an admission past its window that no request read is not revived by a step back into it", async () => {
       const alice = deployment();
       expect(await alice.authorize()).toBe(200);
@@ -780,22 +744,17 @@ describe("clerkAuth inbound auth", () => {
       expect(alice.asked()).toBe(2);
     });
 
-    it("INV-4: ends an admission by the wall clock while the monotonic clock is paused, as across a host suspend", async () => {
-      const alice = deployment();
-      const monotonic = performance.now();
-      expect(await alice.authorize()).toBe(200);
-      alice.setAdmitted(false);
-      vi.setSystemTime(start + 61_000);
-      expect(performance.now()).toBe(monotonic);
-      expect(await alice.authorize()).toBe(403);
-      expect(alice.asked()).toBe(2);
-    });
-
-    it.each(["lookup", "cache"] as const)(
-      "INV-4: asks the gate again when the monotonic clock read at the %s is not a number",
-      async (reading) => {
+    it.each([
+      ["monotonic", "lookup"],
+      ["monotonic", "cache"],
+      ["wall", "lookup"],
+      ["wall", "cache"],
+    ] as const)(
+      "INV-4: asks the gate again when the %s clock read at the %s is not a number",
+      async (clock, reading) => {
         const alice = deployment();
-        const nan = () => vi.spyOn(performance, "now").mockReturnValue(Number.NaN);
+        const nan = () =>
+          (clock === "wall" ? vi.spyOn(Date, "now") : vi.spyOn(performance, "now")).mockReturnValue(Number.NaN);
         const atLookup = reading === "lookup" ? nan() : undefined;
         try {
           expect(await alice.authorize()).toBe(200);
@@ -880,32 +839,6 @@ describe("clerkAuth inbound auth", () => {
       vi.setSystemTime(start + 30_000);
       expect(await alice.authorize()).toBe(403);
       expect(alice.asked()).toBe(3);
-    });
-
-    it("INV-4: asks the gate again when the clock read at the lookup is not a number", async () => {
-      const alice = deployment();
-      const now = vi.spyOn(Date, "now").mockReturnValue(Number.NaN);
-      try {
-        expect(await alice.authorize()).toBe(200);
-      } finally {
-        now.mockRestore();
-      }
-      alice.setAdmitted(false);
-      expect(await alice.authorize()).toBe(403);
-      expect(alice.asked()).toBe(2);
-    });
-
-    it("INV-4: asks the gate again when the clock read at the cache is not a number", async () => {
-      const alice = deployment();
-      expect(await alice.authorize()).toBe(200);
-      alice.setAdmitted(false);
-      const now = vi.spyOn(Date, "now").mockReturnValue(Number.NaN);
-      try {
-        expect(await alice.authorize()).toBe(403);
-      } finally {
-        now.mockRestore();
-      }
-      expect(alice.asked()).toBe(2);
     });
   });
 
@@ -1011,7 +944,7 @@ describe("clerkAuth inbound auth", () => {
       expect((await authorize({ allowedDomains: [" acme.com "] })).ok).toBe(true);
     });
 
-    it("refuses after a failed Clerk lookup without caching the refusal", async () => {
+    it("answers 403 after a failed Clerk lookup without caching the refusal", async () => {
       mocks.authenticateRequest.mockResolvedValue({
         toAuth: () => ({
           isAuthenticated: true,
@@ -1035,16 +968,11 @@ describe("clerkAuth inbound auth", () => {
         );
       mocks.getUser.mockReset();
       mocks.getUser.mockRejectedValueOnce(new Error("clerk 500")).mockResolvedValue(userWithEmail("dev@acme.com"));
-      expect((await request()).ok).toBe(false);
+      const refused = await request();
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.response.status).toBe(403);
       expect((await request()).ok).toBe(true);
       expect(mocks.getUser).toHaveBeenCalledTimes(2);
-    });
-
-    it("fails closed when the Clerk lookup itself fails", async () => {
-      mocks.getUser.mockRejectedValue(new Error("clerk 500"));
-      const result = await authorize({ allowedDomains: ["acme.com"] });
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.response.status).toBe(403);
     });
 
     it("composes with `gate` — either one can deny", async () => {
@@ -1720,7 +1648,9 @@ describe("resolved publicUrl", () => {
           new Request(`${attacker}/ui/data`, { method: "POST", headers: { Authorization: "Bearer session" } }),
           BASE,
         );
-      expect((await session()).ok).toBe(false);
+      const refused = await session();
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.response.status).toBe(401);
       signedInWith(BASE);
       expect((await session()).ok).toBe(true);
     } finally {

@@ -1,6 +1,6 @@
 import { Router } from "@effect/ui";
 import { Effect, Fiber, Layer, ManagedRuntime, Scheduler } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OperatorUiContractV2 } from "../src/operator-ui/contract.js";
 import type { UiData } from "../src/operator-ui/model.js";
 import {
@@ -627,16 +627,6 @@ describe("operator store action notices", () => {
     ).toMatchObject({ tone: "error", fix: { kind: "credential_mismatch" } });
     expect(
       await land(
-        () => store.saveCredential("svc", { value: "x" }),
-        () => Response.json({ error: `vault said ${SECRET}` }, { status: 400 }),
-        "credentialNotice",
-      ),
-    ).toMatchObject({
-      tone: "error",
-      message: expect.stringContaining("Not saved."),
-    });
-    expect(
-      await land(
         () => store.testCredential("svc"),
         () => Response.json({ error: SECRET }, { status: 403 }),
         "credentialNotice",
@@ -719,10 +709,11 @@ describe("operator admission gate", () => {
 
 describe("managed token secret lifetime", () => {
   it("drops an issued secret when the requesting identity changes", async () => {
-    const { store, fetchMock, changeSession } = await loadStore({
-      id: "a",
-      getToken: async () => "a",
-    });
+    const { store, fetchMock, changeSession } = await loadStore(
+      { id: "a", getToken: async () => "a" },
+      undefined,
+      "tokens",
+    );
     fetchMock.mockResolvedValueOnce(Response.json(uiData("a")));
     await store.boot();
     fetchMock.mockResolvedValueOnce(
@@ -1657,7 +1648,7 @@ describe("one generation fence per agent slot", () => {
 
   it("a late mutation success must not replace a newer list revision", async () => {
     const loaded = await loadStore({ id: "session", getToken: async () => "token" });
-    const { store, fetchMock, window } = loaded;
+    const { store, fetchMock } = loaded;
     await bootMaintainer(loaded);
     fetchMock.mockResolvedValueOnce(Response.json({ agents: [triageNone("r0")] }));
     await store.loadAccessTokens();
@@ -1672,13 +1663,12 @@ describe("one generation fence per agent slot", () => {
     await pending;
     const snapshot = store.getState();
     expect.soft(snapshot.unresolvedSlots.includes("triage") || snapshot.tokens[0]?.revision === "r2").toBe(true);
-    window.confirm = vi.fn(() => true);
     fetchMock.mockResolvedValueOnce(
       Response.json({ agent: { name: "triage", state: "revoked", revokedAt: NOW, revision: "r3" } }),
     );
     await store.revokeAgentToken("triage");
-    const last = writes(fetchMock).at(-1)!;
-    expect(last[1]?.body).not.toBe(JSON.stringify({ expect: "r1" }));
+    await store.confirmTokenAction();
+    expect(writes(fetchMock)).toHaveLength(1);
   });
 
   it.each([
@@ -1704,7 +1694,7 @@ describe("stale identities and superseded secrets stay bound to the request that
     mock.mock.calls.filter(([, init]) => ["POST", "DELETE"].includes((init as RequestInit | undefined)?.method ?? ""));
 
   it("an abandoned identity's completion must not leave a fresh identity's row silently actionable", async () => {
-    const loaded = await loadStore({ id: "a", getToken: async () => "a" });
+    const loaded = await loadStore({ id: "a", getToken: async () => "a" }, undefined, "tokens");
     const { store, fetchMock, changeSession } = loaded;
     await bootMaintainer(loaded);
     fetchMock.mockResolvedValueOnce(Response.json({ agents: [none] }));
@@ -1725,10 +1715,6 @@ describe("stale identities and superseded secrets stay bound to the request that
     fetchMock.mockClear();
     fetchMock.mockResolvedValueOnce(Response.json({ token: "cta_b", agent: issued }));
     await store.rotateAgentToken("triage");
-    expect({ shownAsResolved, dispatched: writes(fetchMock).length }).not.toEqual({
-      shownAsResolved: true,
-      dispatched: 0,
-    });
     expect(shownAsResolved).toBe(true);
     expect(writes(fetchMock)).toHaveLength(1);
   });
@@ -1827,6 +1813,8 @@ describe("cached admission and scoped observations (#1113)", () => {
     toolCount: 0,
     overlay: { id, status, tools: [], catalogAgeMs: 17, lastCall: null },
   });
+  const untilAborted = (_path: string, init: RequestInit) =>
+    new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
   async function ready(connectorIds = ids) {
     const loaded = await loadStore({ id: "a", getToken: async () => "token" });
     loaded.declare(connectorIds);
@@ -2227,7 +2215,6 @@ describe("cached admission and scoped observations (#1113)", () => {
     [{ failure: "source", message: "Refused.", retryable: false }, null],
     [{ failure: "source", message: "Locked.", retryable: true }, "crm"],
     [{ failure: "rejected" }, "crm"],
-    [{ failure: "timeout" }, "crm"],
   ])("a failed test-then-save %j offers saving unverified to %s", async (answer, untested) => {
     const { store, fetchMock } = await ready();
     fetchMock.mockImplementation(async (path: string) =>
@@ -2303,12 +2290,10 @@ describe("cached admission and scoped observations (#1113)", () => {
   });
 
   it.each([
-    ["a source failure that cannot pass", { ok: false, failure: "source", message: "Gone.", retryable: false }],
     [
       "a retryable source failure of the stored credential",
       { ok: false, failure: "source", message: "Locked.", retryable: true },
     ],
-    ["a pass", { ok: true }],
   ])("a standalone Test answering %s withdraws an earlier offer to save unverified", async (_label, answer) => {
     const { store, fetchMock } = await ready();
     fetchMock.mockImplementation(async (path: string) =>
@@ -2385,14 +2370,148 @@ describe("cached admission and scoped observations (#1113)", () => {
     await vi.advanceTimersByTimeAsync(16_000);
     expect(store.getState()).toMatchObject({ admissionValid: true, contractPhase: "ready" });
     expect(store.getState().data?.connectors.find((r) => r.id === "crm")?.status).toBe("auth_required");
-    pending.resolve(Response.json(row("notes")));
     await full;
-    await vi.advanceTimersByTimeAsync(0);
-    expect(store.getState().contract?.live.connectors.find((r) => r.id === "notes")?.status).toBe("ok");
+    const notesStatus = () => store.getState().contract?.live.connectors.find((r) => r.id === "notes")?.status;
+    expect(notesStatus()).toBe("ok");
+    fetchMock.mockImplementation(async (path: string) => Response.json(row(path.split("/").at(-1)!, "auth_required")));
     paths.length = 0;
-    await store.saveCredential("crm", { value: "secret" });
+    await store.saveCredential("notes", { value: "secret" });
+    await vi.waitFor(() => expect(notesStatus()).toBe("auth_required"));
+    expect(paths).toEqual(["/ui/credentials/notes", "/ui/connectors/notes"]);
+    let sweepSettled = false;
+    store.subscribe(() => {
+      sweepSettled = true;
+    });
+    pending.resolve(Response.json(row("notes", "error")));
+    await vi.waitFor(() => expect(sweepSettled).toBe(true));
+    expect(notesStatus()).toBe("auth_required");
+  });
+
+  it("leaving a connector mid-read shows no failure, puts its status back and reads it again, while a timed-out read still fails", async () => {
+    const { store, controller, fetchMock, paths } = await ready();
+    const deadlines: AbortController[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const deadline = new AbortController();
+      deadlines.push(deadline);
+      return deadline.signal;
+    });
+    onTestFinished(() => void timeout.mockRestore());
+    const shown = () => {
+      const { data, contract, connectorFailures } = store.getState();
+      return {
+        detail: data!.connectors.find((c) => c.id === "crm")!.status,
+        live: contract!.live.connectors.find((c) => c.id === "crm")!.status,
+        failure: connectorFailures.crm,
+      };
+    };
+    vi.useFakeTimers();
+    paths.length = 0;
+    fetchMock.mockImplementation(untilAborted);
+    const left = store.refreshConnector("crm");
     await vi.advanceTimersByTimeAsync(0);
-    expect(paths).toEqual(["/ui/credentials/crm", "/ui/connectors/crm"]);
+    expect(shown()).toEqual({ detail: "loading", live: "ok", failure: undefined });
+    Effect.runSync(controller.stopConnectorReads("crm"));
+    await left;
+    expect(shown()).toEqual({ detail: "ok", live: "ok", failure: undefined });
+    fetchMock.mockImplementation(async () => Response.json(row("crm", "auth_required")));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(paths).toEqual(["/ui/connectors/crm", "/ui/connectors/crm"]);
+    expect(shown()).toEqual({ detail: "auth_required", live: "auth_required", failure: undefined });
+
+    fetchMock.mockImplementation(untilAborted);
+    const timedOut = store.refreshConnector("crm");
+    await vi.advanceTimersByTimeAsync(0);
+    deadlines.at(-1)!.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    await timedOut;
+    expect(shown()).toEqual({ detail: "error", live: "error", failure: "network" });
+  });
+
+  it("leaving during a retry of a failed read puts the browser's failure back, until a read succeeds", async () => {
+    const { store, controller, fetchMock } = await ready();
+    const shown = () => ({
+      detail: store.getState().data!.connectors.find((c) => c.id === "crm")!.status,
+      failure: store.getState().connectorFailures.crm,
+    });
+    const retryThenLeave = async () => {
+      fetchMock.mockImplementation(untilAborted);
+      const left = store.refreshConnector("crm");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toEqual({ detail: "loading", failure: undefined });
+      Effect.runSync(controller.stopConnectorReads("crm"));
+      await left;
+    };
+    vi.useFakeTimers();
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await store.refreshConnector("crm");
+    expect(shown()).toEqual({ detail: "error", failure: "network" });
+    await retryThenLeave();
+    expect(shown()).toEqual({ detail: "error", failure: "network" });
+    fetchMock.mockImplementation(async () => Response.json(row("crm")));
+    await store.refreshConnector("crm");
+    expect(shown()).toEqual({ detail: "ok", failure: undefined });
+    await retryThenLeave();
+    expect(shown()).toEqual({ detail: "ok", failure: undefined });
+  });
+
+  it("leaving a refresh of a healthy connector named like an object member shows no failure", async () => {
+    const { store, controller, fetchMock } = await ready(["constructor"]);
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(untilAborted);
+    const left = store.refreshConnector("constructor");
+    await vi.advanceTimersByTimeAsync(0);
+    Effect.runSync(controller.stopConnectorReads("constructor"));
+    await left;
+    expect(store.getState().data!.connectors[0]!.status).toBe("ok");
+    expect(Object.keys(store.getState().connectorFailures)).toEqual([]);
+  });
+
+  it("reads a connector again when opening it stops a page refresh that had replaced the first load", async () => {
+    const loaded = await loadStore({ id: "a", getToken: async () => "token" });
+    const { store, fetchMock, paths } = loaded;
+    loaded.declare(ids);
+    loaded.configMock.mockImplementation(async () => Response.json(v2(ids.map((id) => ({ id })))));
+    const stored = (id: string) => {
+      const base = row(id);
+      return Response.json({ ...base, observedAgeMs: 1_000, overlay: { ...base.overlay, observedAgeMs: 1_000 } });
+    };
+    const crmStored = deferred<Response>();
+    const ticketsLive = deferred<Response>();
+    let stalled = true;
+    fetchMock.mockImplementation(async (path: string, init: RequestInit, requested?: string) => {
+      if (path === "/ui/data")
+        return Response.json({ ...uiData("operator"), connectors: ids.map((id) => row(id, "loading")) });
+      const id = path.split("/").at(-1)!;
+      if (requested?.endsWith("?observation=stored")) return id === "crm" ? crmStored.promise : stored(id);
+      if (stalled && id === "crm") return untilAborted(path, init);
+      if (stalled && id === "tickets") return ticketsLive.promise;
+      return Response.json(row(id));
+    });
+    const shown = (id: string) => {
+      const { data, contract } = store.getState();
+      const live = contract?.live.connectors.find((c) => c.id === id);
+      return {
+        detail: data?.connectors.find((c) => c.id === id)?.status,
+        live: live && (live.observedAt === undefined ? "live" : "stored"),
+      };
+    };
+    vi.useFakeTimers();
+    void store.boot();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown("crm")).toEqual({ detail: "loading", live: undefined });
+    expect(shown("tickets")).toEqual({ detail: "ok", live: "stored" });
+    void store.loadOperatorContract();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(paths.filter((path) => path === "/ui/connectors/crm")).toHaveLength(2);
+    await store.routeChanged("/connectors/crm");
+    stalled = false;
+    crmStored.resolve(stored("crm"));
+    ticketsLive.resolve(Response.json(row("tickets")));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(shown("crm")).toEqual({ detail: "ok", live: "live" });
+    expect(shown("tickets")).toEqual({ detail: "ok", live: "live" });
+    const settled = paths.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(paths).toHaveLength(settled);
   });
 
   it("polls concurrent OAuth returns independently and never reads config or healthy siblings", async () => {

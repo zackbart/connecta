@@ -310,38 +310,6 @@ describe("native tool surface", () => {
     expect(meta.result.ttlMs).toBe(3_600_000);
   });
 
-  it("points guided native tools at the serving skills route with bounded overhead", async () => {
-    const storage = memoryStorage();
-    const app = createTestConnecta({
-      storage,
-      accessTokens: accessTokens(storage),
-      agents: ["assistant"],
-      connectors: ["archive", "crm"].map((id) => ({
-        id,
-        usageGuide: "Use stable person ids.",
-        account: { product: "CRM", label: id },
-        listTools: async () => [{ name: "read", description: "Read person", annotations: { readOnlyHint: true } }],
-        callTool: async () => ({}),
-      })),
-      pools: {
-        native: { tools: ["archive", "crm"], members: ["agent:assistant"], surface: "native", executeCode: true },
-        nocode: { tools: ["archive", "crm"], members: ["agent:assistant"], surface: "native", executeCode: false },
-      },
-    });
-    try {
-      const token = await issueAgentToken(storage, "assistant");
-      for (const pool of ["native", "nocode"]) {
-        const listed = await rpc(app, token, pool, "tools/list", {});
-        const description = listed.result.tools.find((t: { name: string }) => t.name === "crm__read").description;
-        expect(description).toContain("Guide: skills crm");
-        expect(description.split("Guide: ")[1].length).toBeLessThan(64);
-        expect(description).not.toContain("search_tools");
-      }
-    } finally {
-      await app.close();
-    }
-  });
-
   it.each([false, true])(
     "INV-6 INV-8: refuses a live listing whose header declaration the SDK would drop, before it logs (modern %s)",
     async (modern) => {
@@ -490,6 +458,7 @@ describe("native tool surface", () => {
           surface: "native",
           executeCode: false,
         },
+        code: { tools: ["crm"], members: ["agent:assistant"], surface: "native", executeCode: true },
       },
     });
     try {
@@ -507,6 +476,10 @@ describe("native tool surface", () => {
       expect(overhead).toEqual(Array(200).fill(19));
       expect(overhead.reduce((a: number, b: number) => a + b, 0)).toBe(3800);
       expect(listed.result.tools.find((t: { name: string }) => t.name === "plain__read0").description).toBe("Read");
+      const coded = await rpc(app, token, "code", "tools/list", {});
+      expect(coded.result.tools.find((t: { name: string }) => t.name === "crm__read0").description).toBe(
+        "Read\n\nProgram address: crm.read0\n\nGuide: skills crm",
+      );
     } finally {
       await app.close();
     }
@@ -915,7 +888,7 @@ describe("native tool surface", () => {
       });
       for (const modern of [true, false]) {
         for (const name of ["crm__nope", "crm__wrong__get_person", "crm__export_all", "crm__export.all"]) {
-          const unknown = await rpc(connecta, token, "native", "tools/call", { name, arguments: { id: "p1" } }, modern);
+          const unknown = await rpc(connecta, token, pool, "tools/call", { name, arguments: { id: "p1" } }, modern);
           expect(unknown.error || unknown.result.isError).toBeTruthy();
           if (unknown.result)
             expect(envelope(unknown.result).error).toMatchObject({ code: "unknown_tool", retryable: false });
@@ -1236,13 +1209,13 @@ describe("native tool surface", () => {
     expect(meta.result.instructions).toBe(endpointInstructions(undefined, undefined, false, ["crm"], true));
   });
 
-  it("refuses a pool over the 1,000-tool native cap with a JSON-RPC error, since Eve 0.83 reads only the first tools/list page", async () => {
+  const listBulkPool = async (length: number) => {
     const storage = memoryStorage();
     const connecta = createTestConnecta({
       connectors: [
         api("bulk", {
           description: "Bulk",
-          tools: Array.from({ length: 1_001 }, (_, index) => ({
+          tools: Array.from({ length }, (_, index) => ({
             name: `read_${index}`,
             description: `Read item ${index}`,
             annotations: { readOnlyHint: true },
@@ -1257,32 +1230,16 @@ describe("native tool surface", () => {
       storage,
       accessTokens: accessTokens(storage),
     });
-    const listed = await rpc(connecta, await issueAgentToken(storage, "assistant"), "bulk", "tools/list", {});
+    return await rpc(connecta, await issueAgentToken(storage, "assistant"), "bulk", "tools/list", {});
+  };
+
+  it("refuses a pool over the 1,000-tool native cap with a JSON-RPC error, since Eve 0.83 reads only the first tools/list page", async () => {
+    const listed = await listBulkPool(1_001);
     expect(listed.error.message).toContain("over the 1000-tool native listing cap");
   });
 
   it("lists a pool of exactly 1,000 tools, the native cap itself", async () => {
-    const storage = memoryStorage();
-    const connecta = createTestConnecta({
-      connectors: [
-        api("bulk", {
-          description: "Bulk",
-          tools: Array.from({ length: 1_000 }, (_, index) => ({
-            name: `read_${index}`,
-            description: `Read item ${index}`,
-            annotations: { readOnlyHint: true },
-            inputSchema: { type: "object" as const },
-            handler: async () => ({}),
-          })),
-        }),
-      ],
-      agents: ["assistant"],
-      pools: { bulk: { tools: ["bulk"], members: ["agent:assistant"], surface: "native" } },
-      logger: silentLogger,
-      storage,
-      accessTokens: accessTokens(storage),
-    });
-    const listed = await rpc(connecta, await issueAgentToken(storage, "assistant"), "bulk", "tools/list", {});
+    const listed = await listBulkPool(1_000);
     expect(listed.error).toBeUndefined();
     expect(listed.result.tools.filter((tool: { name: string }) => tool.name.startsWith("bulk__")).length).toBe(1_000);
   });
@@ -1896,13 +1853,8 @@ describe("previews of reads over the cap, by surface", () => {
     expect(seen.nextAction.tool).toBe("execute_code");
   });
 
-  it("keeps the first bytes and read_result on a native pool without code, which lists no program", async () => {
+  it("keeps the first bytes and read_result on a native pool without code", async () => {
     const { connecta, token } = await admitted();
-    const listed = (await rpc(connecta, token, "nocode", "tools/list", {})).result.tools.map(
-      (tool: { name: string }) => tool.name,
-    );
-    expect(listed).toContain("read_result");
-    expect(listed).not.toContain("execute_code");
     const direct = (await rpc(connecta, token, "nocode", "tools/call", { name: "crm__list_people", arguments: {} }))
       .result;
     const { notice: seen } = notice(direct);

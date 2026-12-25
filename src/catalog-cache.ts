@@ -34,6 +34,7 @@ import { ownerReads, RequestScope } from "./runtime/request-scope.js";
 import type { RequestReads } from "./runtime/request-reads.js";
 import { serviceFor, setViewService, viewServices } from "./runtime/call.js";
 import { ConnectorCallError } from "./errors.js";
+import { isImmutable } from "./immutable-data.js";
 import { assertListedHeaderDeclarations } from "./header-declarations.js";
 import { fingerprintSerializedCatalog } from "./catalog-fingerprint.js";
 import {
@@ -547,6 +548,7 @@ function catalogTtlMs(ctx: ConnectorContext, hint: unknown, method: CatalogMetho
   );
 }
 
+const boundedCatalogs = new WeakSet<object>();
 /** Sanitize before SDK automatic writes and before its derived tool index. A stored
  * listing read back is taken with `freeze`: the same two walks, but over the very
  * objects storage gave this isolate, so a later pass of this request at the same
@@ -564,8 +566,12 @@ export function catalogIntake(
     use,
   );
   assertToolsKept(tools, clean.tools);
-  if (new TextEncoder().encode(JSON.stringify(clean)).byteLength > MAX_SERIALIZED_CATALOG_BYTES) throw catalogCeiling();
-  assertListedHeaderDeclarations(clean.tools);
+  if (!boundedCatalogs.has(clean)) {
+    if (new TextEncoder().encode(JSON.stringify(clean)).byteLength > MAX_SERIALIZED_CATALOG_BYTES)
+      throw catalogCeiling();
+    assertListedHeaderDeclarations(clean.tools);
+    if (isImmutable(clean)) boundedCatalogs.add(clean);
+  }
   return {
     ...clean,
     ttlMs: catalogTtlMs(ctx, result.ttlMs),
@@ -620,6 +626,7 @@ interface Manifest {
   fingerprint: string;
 }
 
+const privateBodies = new WeakMap<CatalogResult, CatalogResult>();
 const catalogStores = new WeakMap<KVStorage, string>();
 const validatedCatalogs = new Map<string, { value: CatalogResult; bytes: number }>();
 let validatedBytes = 0;
@@ -739,6 +746,7 @@ interface Listing {
   credentialIdentity?: string | undefined;
   generationStored?: boolean | undefined;
   manifests?: Map<string, string | null>;
+  missed: Set<string>;
   fence?: string | null | undefined;
 }
 /**
@@ -756,6 +764,11 @@ interface CacheOperation {
   listing?: Listing | undefined;
   stopped: () => boolean;
   io: <T>(read: () => Promise<T>) => Promise<T>;
+}
+
+interface BesideFence {
+  readonly key: string;
+  value?: string | null;
 }
 
 const catalogLocation = authMethod((ctx: ConnectorContext, config: string, authPartition: string) =>
@@ -882,6 +895,7 @@ export function catalogClientOptions(
     currentContext: () => ConnectorContext;
     fallbackTools: () => Promise<ListToolsResult | undefined>;
     cachedTools: (ctx: ConnectorContext) => Promise<ListToolsResult | undefined>;
+    freshTools: () => Promise<ListToolsResult | undefined>;
     peekTools: (ctx: ConnectorContext, serverIdentity?: string) => Promise<CatalogPeekEntry | undefined>;
     bindListing: (
       ctx: ConnectorContext,
@@ -1018,41 +1032,47 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             throw new Error("Catalog cache generation is busy.");
           }),
       );
-      const namespace = requestOwnerMethod((operation: CacheOperation, memoized: boolean = false) =>
-        authFlow<string | undefined>(function* () {
-          const { stopped, generation, io } = operation;
-          let supplied: { raw: string | null } | undefined;
-          let suppliedGeneration: string | null | undefined;
-          if (!memoized && resolveCredentialIdentity) {
-            const source = resolveCredentialIdentity.source;
-            const values = source
-              ? ((yield authCall(io, [
-                  requestOwnerMethod(() =>
-                    reads.readFresh(
-                      [source, { storage, key: responseCacheKeys.generation(connectorId) }],
-                      (storage, keys) => authStorageMany(storage, keys),
-                    ),
+      const namespace = requestOwnerMethod(
+        (operation: CacheOperation, memoized: boolean = false, beside?: BesideFence) =>
+          authFlow<string | undefined>(function* () {
+            const { stopped, generation, io } = operation;
+            let supplied: { raw: string | null } | undefined;
+            let suppliedGeneration: string | null | undefined;
+            const source = resolveCredentialIdentity?.source;
+            if (!memoized && (source || (beside && !resolveCredentialIdentity))) {
+              const values = (yield authCall(io, [
+                requestOwnerMethod(() =>
+                  reads.readFresh(
+                    [
+                      ...(source ? [source] : []),
+                      { storage, key: responseCacheKeys.generation(connectorId) },
+                      ...(beside ? [{ storage, key: beside.key }] : []),
+                    ],
+                    (storage, keys) => authStorageMany(storage, keys),
                   ),
-                ])) as (string | null)[] | undefined)
-              : undefined;
-            if (values) {
-              supplied = { raw: values[0] ?? null };
-              suppliedGeneration = values[1] ?? null;
+                ),
+              ])) as (string | null)[] | undefined;
+              if (values) {
+                if (source) supplied = { raw: values[0] ?? null };
+                suppliedGeneration = values[source ? 1 : 0] ?? null;
+                if (beside && suppliedGeneration !== null) beside.value = values.at(-1) ?? null;
+              }
             }
-            const identity = (yield authCall(io, [
-              requestOwnerMethod(() => authCall<string>(resolveCredentialIdentity, [supplied])),
-            ])) as string;
-            if (identity !== operation.credentialIdentity) return undefined;
-          }
-          const current = (yield authCall(currentGeneration, [operation, memoized, suppliedGeneration])) as
-            | string
-            | undefined;
-          if (!current || stopped()) return undefined;
-          generation.value ??= current;
-          return generation.value === current
-            ? responseCacheKeys.namespace(connectorId, configHash, generation.value)
-            : undefined;
-        }),
+            if (!memoized && resolveCredentialIdentity) {
+              const identity = (yield authCall(io, [
+                requestOwnerMethod(() => authCall<string>(resolveCredentialIdentity, [supplied])),
+              ])) as string;
+              if (identity !== operation.credentialIdentity) return undefined;
+            }
+            const current = (yield authCall(currentGeneration, [operation, memoized, suppliedGeneration])) as
+              | string
+              | undefined;
+            if (!current || stopped()) return undefined;
+            generation.value ??= current;
+            return generation.value === current
+              ? responseCacheKeys.namespace(connectorId, configHash, generation.value)
+              : undefined;
+          }),
       );
       const address = requestOwnerMethod((key: CacheKey, operation: CacheOperation) =>
         authFlow<string | undefined>(function* () {
@@ -1100,18 +1120,23 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
       );
       const staleAllowed = requestOwnerMethod((operation: CacheOperation) =>
         authFlow<boolean>(function* () {
-          if (operation.stopped() || !((yield authCall(namespace, [operation])) as string | undefined)) return false;
-          const key = (yield authCall(fenceKey, [operation, operation.generation.value!])) as string;
-          const fence = (yield authCall(operation.io, [
-            requestOwnerMethod(() =>
-              reads.read(
-                storage,
-                key,
-                authStorage(storage, "get", [key]) as Effect.Effect<string | null, unknown>,
-                true,
-              ),
-            ),
-          ])) as string | null;
+          const generation = operation.generation.value;
+          if (operation.stopped() || generation === undefined) return false;
+          const refusal: BesideFence = { key: (yield authCall(fenceKey, [operation, generation])) as string };
+          if (!((yield authCall(namespace, [operation, false, refusal])) as string | undefined)) return false;
+          const fence =
+            refusal.value !== undefined
+              ? refusal.value
+              : ((yield authCall(operation.io, [
+                  requestOwnerMethod(() =>
+                    reads.read(
+                      storage,
+                      refusal.key,
+                      authStorage(storage, "get", [refusal.key]) as Effect.Effect<string | null, unknown>,
+                      true,
+                    ),
+                  ),
+                ])) as string | null);
           return fence === null && !operation.stopped();
         }),
       );
@@ -1173,7 +1198,6 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           return undefined;
         }
       };
-      const privateBodies = new WeakMap<CatalogResult, CatalogResult>();
       const privateBody = (result: CatalogResult, reused: boolean) => {
         if (!reused) return { ...result, cacheScope: "private" as const };
         let body = privateBodies.get(result);
@@ -1182,7 +1206,12 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
       };
       const intake = (ctx: ConnectorContext, method: CatalogMethod, result: CatalogResult, stored = false) => {
         const body = sharing === "private" ? privateBody(result, stored) : result;
-        if (method === "tools/list") return catalogIntake(ctx, body as ListToolsResult, stored ? "freeze" : "store");
+        if (method === "tools/list") {
+          if (stored)
+            for (const reused of [body, body.tools as object])
+              sentSecretsForRequest(ctx.requestScope ?? ctx).freezeForReuse(reused);
+          return catalogIntake(ctx, body as ListToolsResult, stored ? "freeze" : "store");
+        }
         const field = method === "resources/list" ? "resources" : "resourceTemplates";
         const items = catalogItems(method, body).map(({ _meta: _ignored, ...item }) => item);
         if (items.length > MAX_CATALOG_TOOLS) throw catalogCeiling();
@@ -1249,7 +1278,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
       );
       const store: ResponseCacheStore = {
         get: requestOwnerMethod((key: CacheKey) => {
-          const decided: { root?: string; served?: boolean } = {};
+          const decided: { root?: string; served?: boolean; listing?: Listing | undefined } = {};
           return authFlow<
             | {
                 value: string;
@@ -1262,11 +1291,13 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             const operation = capture();
             const { ctx, stopped, io } = operation;
             const trace = traceFor(ctx.requestScope);
-            trace?.record("catalog.cache.lookup");
             const root = (yield authCall(address, [key, operation])) as string | undefined;
+            const listing = operation.listing;
+            if (root && listing?.missed.has(root)) return undefined;
+            trace?.record("catalog.cache.lookup");
             if (!root || stopped()) return undefined;
             decided.root = root;
-            const listing = operation.listing;
+            decided.listing = listing;
             if (listing && !listing.manifests?.has(root)) {
               const slots = sharing === "shared" ? [partition, sharedPartition] : [partition];
               const namespace = responseCacheKeys.namespace(connectorId, configHash, operation.generation.value!);
@@ -1348,11 +1379,12 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               fingerprint: string;
               byteLength: number;
             };
+            const expiredWhenRead = m.expiresAt <= Date.now();
             if (
               stopped() ||
               fingerprint.byteLength > MAX_SERIALIZED_CATALOG_BYTES ||
               fingerprint.fingerprint !== m.fingerprint ||
-              !((yield authCall(namespace, [operation])) as string | undefined) ||
+              !((listing && expiredWhenRead) || ((yield authCall(namespace, [operation])) as string | undefined)) ||
               stopped()
             )
               return undefined;
@@ -1380,11 +1412,13 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               if (stopped() || validated.issues) return undefined;
               accepted = validated.value;
             }
+            yield authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
+            if (stopped()) return undefined;
             const clean = intake(ctx, method, accepted, true);
             trace?.record("catalog.intake");
             trace?.record("catalog.chunks", 0, fingerprint.byteLength, 0, 0, m.chunkCount);
             rememberValidated(reuseKey, accepted, value);
-            if (m.expiresAt <= Date.now()) {
+            if (expiredWhenRead || m.expiresAt <= Date.now()) {
               trace?.record("catalog.cache.expired");
               if (method === "tools/list" && (!staleTools || staleTools.manifest.fetchedAt < m.fetchedAt))
                 staleTools = { result: clean as ListToolsResult, manifest: m };
@@ -1395,7 +1429,9 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             observeCatalogExpiry(ctx, method, clean.ttlMs, m.expiresAt);
             decided.served = true;
             const entry = {
-              value: JSON.stringify(clean),
+              get value() {
+                return JSON.stringify(clean);
+              },
               stamp: m.stamp,
               expiresAt: m.expiresAt,
               scope: m.scope,
@@ -1405,6 +1441,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {
+                if (decided.root && !decided.served) decided.listing?.missed.add(decided.root);
                 if (decided.root)
                   releaseHintedChunks(
                     reads,
@@ -1439,6 +1476,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               if (stopped()) return refuse("ended");
               if (!root) return refuse("fenced");
               operation.listing?.manifests?.delete(root);
+              operation.listing?.missed.delete(root);
               const result = JSON.parse(entry.value) as CatalogResult;
               const method = key.method as CatalogMethod;
               if (catalogTtlMs(ctx, result.ttlMs, method) === 0) {
@@ -1497,13 +1535,18 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               for (let attempt = 0; attempt < 16; attempt++) {
                 if (stopped()) return refuse("ended");
                 if (expiresAt <= Date.now()) return refuse("expired");
-                if (!((yield authCall(namespace, [operation])) as string | undefined)) return refuse("fenced");
+                const current: BesideFence = { key: root };
+                if (!((yield authCall(namespace, [operation, false, current])) as string | undefined))
+                  return refuse("fenced");
                 if (stopped()) return refuse("ended");
-                const previous = (yield authCall(io, [
-                  requestOwnerMethod(
-                    () => authStorage(storage, "get", [root]) as Effect.Effect<string | null, unknown>,
-                  ),
-                ])) as string | null;
+                const previous =
+                  current.value !== undefined
+                    ? current.value
+                    : ((yield authCall(io, [
+                        requestOwnerMethod(
+                          () => authStorage(storage, "get", [root]) as Effect.Effect<string | null, unknown>,
+                        ),
+                      ])) as string | null);
                 if (stopped()) return refuse("ended");
                 if (expiresAt <= Date.now()) return refuse("expired");
                 const stamp = Math.max(Date.now(), (manifest(previous)?.stamp ?? 0) + 1, lastStamp + 1);
@@ -1591,7 +1634,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
         ),
       };
       try {
-        const { stopped, io } = capture({ ctx, generation: connectionGeneration, ended: false });
+        const { stopped, io } = capture({ ctx, generation: connectionGeneration, ended: false, missed: new Set() });
         if (!connectionless && !stopped()) {
           const current = (yield authCall(io, [requestOwnerMethod(() => generationRead(true))])) as string | null;
           if (!stopped()) connectionGeneration.value = current ?? crypto.randomUUID();
@@ -1620,7 +1663,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               if (listingCtx.signal?.aborted) throw listingCtx.signal.reason;
               if (policy && serviceFor(listingCtx, CatalogPolicy) === undefined)
                 setViewService(listingCtx, CatalogPolicy, policy);
-              const listing: Listing = { ctx: listingCtx, generation: {}, ended: false };
+              const listing: Listing = { ctx: listingCtx, generation: {}, ended: false, missed: new Set() };
               active = listing;
               staleTools = undefined;
               const operation = capture();
@@ -1687,26 +1730,24 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             pinned,
           ]),
       );
+      const freshTools = requestOwnerMethod(() =>
+        authFlow<ListToolsResult | undefined>(function* () {
+          if (!active?.generationStored) return undefined;
+          const read = (slot: string) =>
+            authInvoke<CacheEntry | undefined>(store, "get", [
+              { method: "tools/list", params: "", partition: JSON.stringify(["", slot]) },
+            ]);
+          let entry = (yield read(partition)) as CacheEntry | undefined;
+          if (entry === undefined && sharing === "shared") {
+            const shared = (yield read("")) as CacheEntry | undefined;
+            entry = shared?.scope === "public" ? shared : undefined;
+          }
+          if (entry?.expiresAt === undefined || !(entry.expiresAt > Date.now())) return undefined;
+          return servedListings.get(entry);
+        }),
+      );
       const cachedTools = requestOwnerMethod((listingCtx: ConnectorContext) =>
-        authCall<ListToolsResult | undefined>(withListing, [
-          listingCtx,
-          requestOwnerMethod(() =>
-            authFlow<ListToolsResult | undefined>(function* () {
-              if (!active?.generationStored) return undefined;
-              const read = (slot: string) =>
-                authInvoke<CacheEntry | undefined>(store, "get", [
-                  { method: "tools/list", params: "", partition: JSON.stringify(["", slot]) },
-                ]);
-              let entry = (yield read(partition)) as CacheEntry | undefined;
-              if (entry === undefined && sharing === "shared") {
-                const shared = (yield read("")) as CacheEntry | undefined;
-                entry = shared?.scope === "public" ? shared : undefined;
-              }
-              if (entry?.expiresAt === undefined || !(entry.expiresAt > Date.now())) return undefined;
-              return servedListings.get(entry);
-            }),
-          ),
-        ]),
+        authCall<ListToolsResult | undefined>(withListing, [listingCtx, freshTools]),
       );
       const peekTools = requestOwnerMethod((listingCtx: ConnectorContext, serverIdentity = "") =>
         authCall<CatalogPeekEntry | undefined>(withListing, [
@@ -1823,6 +1864,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
         completeCatalogRefresh,
         fallbackTools,
         cachedTools,
+        freshTools,
         peekTools,
         bindListing,
         captureFence,

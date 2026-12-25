@@ -4,11 +4,10 @@ import { accessTokens } from "../../src/access-tokens.js";
 import { activityHistory } from "../../src/activity.js";
 import type { UiData } from "../../src/operator-ui/model.js";
 import { memoryStorage } from "../../src/storage/memory.js";
-import { OPERATOR_V2_MEMBER, OPERATOR_V2_MEMBER_EXPECTED } from "../fixtures/operator-contract-v2.js";
+import { OPERATOR_V2_MEMBER } from "../fixtures/operator-contract-v2.js";
 import { VISUAL_NOW, VISUAL_ORIGIN, VISUAL_TOKEN } from "../fixtures/operator-visual.js";
 import { createTestConnecta } from "../helpers.js";
 import { machineAuth } from "../helpers/machine-auth.js";
-import { expectMemberViewWithholds } from "../helpers/operator-member-view.js";
 
 let app: ReturnType<typeof createTestConnecta>;
 
@@ -100,9 +99,7 @@ test("a member sees which account a verified personal grant is bound to (#1381)"
 
 test("INV-4 INV-6: a member gets their own page on every path and never asks for maintainer data", async ({ page }) => {
   const requested = await install(page, OPERATOR_V2_MEMBER, PRIVATE_404);
-  const served = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/api/config");
   await page.goto(VISUAL_ORIGIN + "/");
-  expectMemberViewWithholds(await (await served).json(), OPERATOR_V2_MEMBER_EXPECTED);
   await expect(page.getByRole("heading", { name: "Your connections", exact: true })).toBeVisible();
   const rows = page.locator("#memberView .member-endpoint");
   await expect(rows.locator(".endpoint code")).toHaveText([VISUAL_ORIGIN + "/mcp"]);

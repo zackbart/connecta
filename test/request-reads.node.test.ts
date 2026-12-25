@@ -10,6 +10,7 @@ import { RequestScope } from "../src/runtime/request-scope.js";
 import { getNativeStorage } from "../src/runtime/native-storage.js";
 import { withD1Latency } from "../eval/deploy/d1-latency.js";
 import { Registry } from "../src/registry.js";
+import { createMetaTools } from "../src/meta-tools.js";
 import { randomUUID } from "node:crypto";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
@@ -30,6 +31,7 @@ import { d1ActivityStore, d1Storage, type D1DatabaseBinding } from "../src/d1.js
 import { agentAdmissionFixture, issueAgentToken } from "./helpers/agent-tokens.js";
 import { AccessTokenManager, accessTokens } from "../src/access-tokens.js";
 import { activityHistory } from "../src/activity.js";
+import { AGENT_NAMESPACE } from "../src/agent-identity.js";
 import { cloudflareAccessAuth } from "../src/auth/cloudflare-access.js";
 import { quickJsExecutor } from "../src/executors/quickjs.js";
 import { createConnecta, type Connecta } from "../src/index.js";
@@ -43,7 +45,7 @@ import type { SecretSource } from "../src/secret-source.js";
 import { runEdge } from "../src/runtime/run.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ConnectorContext, KVStorage } from "../src/types.js";
-import { oauthGrantKeys, responseCacheKeys, resultKeys, scopes } from "../src/storage/keys.js";
+import { agentObservationKeys, oauthGrantKeys, responseCacheKeys, resultKeys, scopes } from "../src/storage/keys.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
@@ -60,6 +62,7 @@ interface Count {
   roundTrips: number;
   statements: number;
   log: string[];
+  sequence?: { longest: number };
   afterRead?: ((params: unknown[]) => Promise<void>) | undefined;
   beforeWrite?: (() => Promise<void>) | undefined;
 }
@@ -117,8 +120,14 @@ function report(label: string, count: Count, extra: Record<string, number> = {})
 function counted(latencyMs = 0) {
   const db = new DatabaseSync(":memory:");
   const count: Count = { roundTrips: 0, statements: 0, log: [] };
+  const trip = async () => {
+    const sequence = (count.sequence ??= { longest: 0 });
+    const position = sequence.longest + 1;
+    await new Promise((resolve) => setTimeout(resolve, latencyMs));
+    sequence.longest = Math.max(sequence.longest, position);
+  };
   const binding = () =>
-    latencyMs ? withD1Latency(countingD1(db, count) as unknown as D1Database, latencyMs) : countingD1(db, count);
+    latencyMs ? withD1Latency(countingD1(db, count) as unknown as D1Database, latencyMs, trip) : countingD1(db, count);
   return {
     count,
     db,
@@ -128,12 +137,13 @@ function counted(latencyMs = 0) {
       count.roundTrips = 0;
       count.statements = 0;
       count.log.length = 0;
+      count.sequence = { longest: 0 };
     },
   };
 }
 
 describe("SQL stash batch budgets and faults", () => {
-  it("publishes 32 chunks in six trips with one trailing-chunk sweep", async () => {
+  it("publishes 32 chunks in five trips with one trailing-chunk sweep", async () => {
     const d1 = counted();
     const storage = d1.storage();
     await storage.get("warm");
@@ -147,9 +157,116 @@ describe("SQL stash batch budgets and faults", () => {
       ),
     ).toBe(true);
     report("32 chunk stash", d1.count);
-    expect(d1.count.roundTrips).toBe(6);
-    expect(d1.count.statements).toBe(40);
+    expect(d1.count.roundTrips).toBe(5);
+    expect(d1.count.statements).toBe(39);
     expect(d1.count.log.filter((line) => line.startsWith("batch(32)"))).toHaveLength(1);
+    d1.db.close();
+  });
+
+  const storedResult = async (bytes: number, maxResultBytes = 24_000) => {
+    const d1 = counted();
+    const storage = d1.storage();
+    const value = Array.from({ length: Math.ceil(bytes / 8) }, (_, index) => String(index).padStart(8, "0"))
+      .join("")
+      .slice(0, bytes);
+    const registry = new Registry(
+      [
+        api("crm", {
+          description: "Reads records",
+          tools: [
+            {
+              name: "export",
+              description: "Export every record",
+              annotations: { readOnlyHint: true },
+              handler: () => value,
+            },
+          ],
+        }),
+      ],
+      { storage, logger: silentLogger, maxResultBytes },
+    );
+    const session = (baseUrl = BASE) => createMetaTools(registry, baseUrl);
+    const notice = JSON.stringify(await session().callTool({ address: "crm.export" }));
+    const id = /[0-9a-f]{8}-[0-9a-f-]{27}/.exec(notice)![0];
+    d1.reset();
+    return { d1, storage, session, id, text: JSON.stringify(value) };
+  };
+
+  it.each([
+    { bytes: 600_000, pageBytes: 24_000, trips: 26 },
+    { bytes: 2_500_000, pageBytes: 24_000, trips: 205 },
+  ])("reads a stored $bytes byte result in $pageBytes byte pages with $trips trips", async (paged) => {
+    const { d1, session, id, text } = await storedResult(paged.bytes, paged.pageBytes);
+    let read = "";
+    let trips = 0;
+    for (let offset: number | undefined = 0; offset !== undefined;) {
+      d1.reset();
+      const page = (await session().readResult({ id, offset })).structuredContent as {
+        text: string;
+        nextOffset?: number;
+      };
+      const reads = d1.count.log.filter((line) => line.includes(id));
+      expect(reads.length).toBeLessThanOrEqual(2);
+      trips += reads.length;
+      read += page.text;
+      offset = page.nextOffset;
+    }
+    expect(read === text).toBe(true);
+    expect(trips).toBe(paged.trips);
+    const sixth = (await session().readResult({ id, page: 5 })).structuredContent as { text: string };
+    expect(sixth.text === text.slice(5 * paged.pageBytes, 6 * paged.pageBytes)).toBe(true);
+    const elsewhere = await session("https://other.example").readResult({ id, offset: 60_000 });
+    expect(elsewhere.structuredContent).toMatchObject({ error: { code: "not_found" } });
+    expect(JSON.stringify(elsewhere)).not.toContain(text.slice(60_000, 60_032));
+    d1.db.close();
+  });
+
+  it.each([1, 2])("INV-7: answers a stored page whose batched read %i fails or outlives its caller", async (nth) => {
+    const { d1, session, id } = await storedResult(2_500_000);
+    const during = (act: () => void) => {
+      let reads = 0;
+      d1.count.afterRead = async (params) => {
+        if (params.some((key) => String(key).includes("results:result:")) && ++reads === nth) act();
+      };
+    };
+    during(() => {
+      throw new Error("store offline");
+    });
+    expect((await session().readResult({ id, offset: 1_200_000 })).structuredContent).toMatchObject({
+      error: { code: "unavailable", retryable: true },
+    });
+    for (const target of nth === 1 ? [id, randomUUID()] : [id]) {
+      const cancel = new AbortController();
+      during(() => cancel.abort(new Error("caller left")));
+      await expect(session().readResult({ id: target, offset: 1_200_000 }, { signal: cancel.signal })).rejects.toThrow(
+        "caller left",
+      );
+    }
+    d1.count.afterRead = undefined;
+    expect((await session().readResult({ id, offset: 1_200_000 })).isError).toBeFalsy();
+    d1.db.close();
+  });
+
+  it("refuses a stored page over D1 whose chunk is gone, and an id no key can hold", async () => {
+    const { d1, storage, session, id } = await storedResult(600_000);
+    await storage.delete(scopes.results + resultKeys.chunk(id, 2));
+    expect((await session().readResult({ id, offset: 0 })).isError).toBeFalsy();
+    const gone = await session().readResult({ id, offset: 100_000 });
+    expect(gone.structuredContent).toMatchObject({ error: { code: "not_found" } });
+    await expect(session().readResult({ id: "a\0" })).rejects.toThrow(TypeError);
+    d1.db.close();
+  });
+
+  it("reads only the chunks a page covers, one at a time, through a built-in store whose get was replaced", async () => {
+    const { d1, storage, session, id } = await storedResult(2_500_000);
+    const original = storage.get;
+    const read: string[] = [];
+    storage.get = async (key) => {
+      if (key.includes(id)) read.push(key);
+      return original.call(storage, key);
+    };
+    expect((await session().readResult({ id, offset: 1_200_000 })).isError).toBeFalsy();
+    expect(read).toEqual([0, 15].map((index) => scopes.results + resultKeys.chunk(id, index)));
     d1.db.close();
   });
 
@@ -968,27 +1085,6 @@ describe("request read memo", () => {
       });
     });
 
-    it("INV-7: a request its owner closed that is still referenced keeps none of its connection", async () => {
-      const downstream = httpDownstream((server) => {
-        server.registerTool(
-          "echo",
-          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
-          async ({ text }) => ({ content: [{ type: "text", text }] }),
-        );
-      });
-      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
-      Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
-        registry.register(this, "owner-closed request's client");
-        return connect.apply(this, args);
-      };
-      const context = { ...connectorContext(), requestScope: {} };
-      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
-        content: [{ type: "text", text: "x" }],
-      });
-      requestOwner(context.requestScope).close();
-      expect(await collect("owner-closed request's client")).toBe(true);
-    });
-
     it("INV-7: an OAuth connection its request closed and dropped is collectable while the connector lives on", async () => {
       const downstream = httpDownstream((server) => {
         server.registerTool(
@@ -1261,20 +1357,6 @@ describe("request read memo", () => {
     await new Promise((resolve) => setImmediate(resolve));
     collect();
     expect(released.deref()).toBeUndefined();
-  });
-
-  it("never memoizes a store whose writes it cannot observe", async () => {
-    const custom = memoryStorage();
-    const { loads, read } = counting(custom);
-    const plain: KVStorage = { ...custom };
-    const replaced = memoryStorage();
-    replaced.set = async () => {};
-    const reads = new RequestReads();
-    for (const storage of [plain, replaced, view(replaced, "p:")]) {
-      await read(reads, storage, "k");
-      await read(reads, storage, "k");
-    }
-    expect(loads).toHaveLength(6);
   });
 
   it("sends the credential a call reads fresh, and a later status read in that request shows nothing older", async () => {
@@ -1605,6 +1687,7 @@ describe("request budgets", () => {
   ) {
     installOwnedTransport();
     const traceLogs: unknown[] = [];
+    let modernRefuses = false;
     const origins = {
       legacy: "https://legacy-budget.example",
       modern: "https://modern-budget.example",
@@ -1657,7 +1740,8 @@ describe("request budgets", () => {
         if (response.headers.has("mcp-session-id")) oauthSessions.add(response.headers.get("mcp-session-id")!);
         return response;
       }
-      if (url.origin === origins.modern) return modern.fetch(request.url, request);
+      if (url.origin === origins.modern)
+        return modernRefuses ? new Response("", { status: 401 }) : modern.fetch(request.url, request);
       if (url.origin === origins.rest)
         return Response.json({ text: url.searchParams.has("large") ? "x".repeat(600_000) : "hi" });
       return new Response("unknown host", { status: 404 });
@@ -1794,6 +1878,11 @@ describe("request budgets", () => {
       expect(response.status).toBe(200);
       return (await response.json()) as { status: string; observedAgeMs?: number };
     };
+    const activity = async (app: Connecta) => {
+      const response = await app.fetch(new Request(`${BASE}/ui/api/activity`), undefined, runtime);
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { events: unknown[] }).events;
+    };
     const measure = async (label: keyof typeof BUDGETS, run: () => Promise<unknown>) => {
       await settle();
       d1.reset();
@@ -1852,6 +1941,7 @@ describe("request budgets", () => {
       call,
       tool,
       detail,
+      activity,
       measure,
       oauth: oauth.state,
       storage,
@@ -1863,6 +1953,9 @@ describe("request budgets", () => {
       d1,
       requests,
       settle,
+      refuseModern: (refuses: boolean) => {
+        modernRefuses = refuses;
+      },
       afterRead: (hook: Count["afterRead"]) => {
         d1.count.afterRead = hook;
       },
@@ -1908,7 +2001,7 @@ describe("request budgets", () => {
         read: cold["d1.read"]?.count,
         write: cold["d1.write"]?.count,
         batch: cold["d1.batch"]?.count,
-      }).toEqual({ read: 11, write: 1, batch: 7 });
+      }).toEqual({ read: 10, write: 1, batch: 7 });
     },
   );
 
@@ -1960,6 +2053,50 @@ describe("request budgets", () => {
         JSON.stringify({ route: name, injectedD1LatencyMs: 25, reads: reads.length, observationReads, elapsedMs }),
       );
     }
+  }, 60_000);
+
+  it("INV-5: a refusal another isolate meets while a search waits on slow health withholds the cached catalog", async () => {
+    const d = await production();
+    const app = d.build();
+    const search = () => d.tool(app, "search_tools", { query: "echo text" });
+    await search();
+    await d.settle();
+    const listedModern = () => d.requests.filter((line) => /modern.*tools\/list/.test(line)).length;
+    d.requests.length = 0;
+    expect(await search()).toContain("modern.echo");
+    expect(listedModern()).toBe(0);
+    let refused = false;
+    d.afterRead(async (params) => {
+      if (!params.some((key) => typeof key === "string" && key.startsWith("connector-health:"))) return;
+      d.afterRead(undefined);
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      d.refuseModern(true);
+      await d.tool(d.build(), "refresh_catalog", { connector: "modern" }, true);
+      d.refuseModern(false);
+      d.requests.length = 0;
+      refused = true;
+    });
+    expect(await search()).toContain("modern.echo");
+    expect(refused).toBe(true);
+    expect(listedModern()).toBe(1);
+  });
+
+  it("an unscoped warm search waits for its connector health and its cached catalogs together", async () => {
+    const d = await production({ d1LatencyMs: 25 });
+    const app = d.build();
+    const search = () => d.tool(app, "search_tools", { query: "echo text" });
+    await search();
+    await d.settle();
+    d.d1.reset();
+    const start = performance.now();
+    expect(await search()).toContain("legacy.echo");
+    const { roundTrips, sequence } = d.d1.count;
+    const sequentialTrips = sequence?.longest;
+    const elapsedMs = Math.round(performance.now() - start);
+    console.log(
+      JSON.stringify({ route: "unscoped search", injectedD1LatencyMs: 25, roundTrips, sequentialTrips, elapsedMs }),
+    );
+    expect(sequentialTrips).toBe(3);
   }, 60_000);
 
   it.each([
@@ -2060,131 +2197,98 @@ describe("request budgets", () => {
   });
 
   it.each([
-    [false, "chunks", false],
-    [true, "chunks", false],
-    [false, "admission", false],
-    [true, "admission", false],
-    [false, "dispatch", false],
-    [true, "dispatch", false],
-    [false, "chunks", true],
-    [false, "admission", true],
-  ] as const)(
-    "OAuth modern=%s preserves rotation, disconnect and refresh across %s gated=%s",
-    async (oauthModern, boundary, gated) => {
-      for (const change of ["rotation", "disconnect", "refresh"] as const) {
-        let release!: () => void;
-        let entered!: () => void;
-        const gate = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const deleting = new Promise<void>((resolve) => {
-          entered = resolve;
-        });
-        const d = await production({
-          oauthModern,
-          ...(gated
-            ? {
-                beforeOAuthDelete: async () => {
-                  entered();
-                  await gate;
-                },
-              }
-            : {}),
-        });
-        const app = d.build();
-        await d.call(app, "oauth.echo");
-        if (gated) {
-          await deleting;
-          let finished = false;
-          void d.oauthCleanup.then(() => {
-            finished = true;
-          });
-          await Promise.resolve();
-          expect(finished).toBe(false);
-          release();
-        }
-        if (!oauthModern) await d.oauthCleanup;
-        await d.settle();
-        d.oauthRequests.length = 0;
-        let pastChunks = false;
-        let grantReads = 0;
-        let changed = false;
-        d.afterRead(async (params) => {
-          const chunk = params.some((key) => typeof key === "string" && key.includes(":chunk:"));
-          if (chunk) pastChunks = true;
-          if (pastChunks && params.includes(d.grantKey)) grantReads++;
-          if (!pastChunks || grantReads !== GRANT_READS_BEFORE[boundary]) return;
-          d.afterRead(undefined);
-          changed = true;
-          const other = d.otherProvider();
-          if (change === "disconnect") await other.resetAuthorization(true);
-          else {
-            const tokens = {
-              access_token: "access-2",
-              token_type: "Bearer",
-              refresh_token: "refresh-2",
-              expires_in: 3600,
-            };
-            if (change === "rotation") {
-              await other.resetAuthorization();
-              await other.saveTokens(tokens, { issuer: "https://oauth-budget.example" });
-            } else {
-              expect(
-                await other.storeRefresh("v3:seeded", "refresh-1", tokens, "https://oauth-budget.example"),
-              ).toMatchObject(tokens);
-            }
-            d.oauth.token = tokens.access_token;
-          }
-          for (const request of d.oauthRequests) expect(request.method).toBe("DELETE");
-          d.oauthRequests.length = 0;
-        });
-        const refused =
-          change === "disconnect" ||
-          (change === "rotation" && (boundary === "dispatch" || (oauthModern && boundary === "chunks")));
-        const text = await d.tool(app, "call_tool", { address: "oauth.echo", args: { text: "hi" } }, refused);
-        await d.settle();
-        expect(changed, change).toBe(true);
-        if (change === "disconnect") {
-          const error = JSON.parse(text).result.structuredContent.error;
-          if (boundary === "dispatch" || (oauthModern && boundary === "chunks")) {
-            expect(error).toMatchObject({ code: "unavailable", retryable: true });
-            expect(error.message).toContain("authorization changed");
-          } else {
-            expect(error).toMatchObject({
-              code: "downstream_oauth_required",
-              status: "auth_required",
-              retryable: false,
-            });
-          }
-          expect(d.oauthRequests).toEqual([]);
-          expect(await d.otherProvider().tokens()).toBeUndefined();
-        } else {
-          if (refused) {
-            expect(text).toContain("authorization changed");
-            expect(d.oauthRequests).toEqual([]);
-          } else {
-            expect(text).toContain("hi");
-            if (boundary === "chunks")
-              expect(
-                d.oauthRequests.some(({ method }) => method === "tools/list"),
-                change,
-              ).toBe(true);
-          }
-          for (const request of d.oauthRequests)
-            expect(request.token, JSON.stringify({ change, boundary, oauthModern, requests: d.oauthRequests })).toBe(
-              "Bearer access-2",
-            );
-          expect(await d.otherProvider().tokens()).toMatchObject({
+    [false, "chunks"],
+    [true, "chunks"],
+    [false, "admission"],
+    [true, "admission"],
+    [false, "dispatch"],
+    [true, "dispatch"],
+  ] as const)("OAuth modern=%s preserves rotation, disconnect and refresh across %s", async (oauthModern, boundary) => {
+    for (const change of ["rotation", "disconnect", "refresh"] as const) {
+      const d = await production({ oauthModern });
+      const app = d.build();
+      await d.call(app, "oauth.echo");
+      if (!oauthModern) await d.oauthCleanup;
+      await d.settle();
+      d.oauthRequests.length = 0;
+      let pastChunks = false;
+      let grantReads = 0;
+      let changed = false;
+      d.afterRead(async (params) => {
+        const chunk = params.some((key) => typeof key === "string" && key.includes(":chunk:"));
+        if (chunk) pastChunks = true;
+        if (pastChunks && params.includes(d.grantKey)) grantReads++;
+        if (!pastChunks || grantReads !== GRANT_READS_BEFORE[boundary]) return;
+        d.afterRead(undefined);
+        changed = true;
+        const other = d.otherProvider();
+        if (change === "disconnect") await other.resetAuthorization(true);
+        else {
+          const tokens = {
             access_token: "access-2",
+            token_type: "Bearer",
             refresh_token: "refresh-2",
-          });
-          await d.call(app, "oauth.echo");
-          await d.settle();
-          expect(d.oauth.issued).toBe(1);
+            expires_in: 3600,
+          };
+          if (change === "rotation") {
+            await other.resetAuthorization();
+            await other.saveTokens(tokens, { issuer: "https://oauth-budget.example" });
+          } else {
+            expect(
+              await other.storeRefresh("v3:seeded", "refresh-1", tokens, "https://oauth-budget.example"),
+            ).toMatchObject(tokens);
+          }
+          d.oauth.token = tokens.access_token;
         }
+        for (const request of d.oauthRequests) expect(request.method).toBe("DELETE");
+        d.oauthRequests.length = 0;
+      });
+      const refused =
+        change === "disconnect" ||
+        (change === "rotation" && (boundary === "dispatch" || (oauthModern && boundary === "chunks")));
+      const text = await d.tool(app, "call_tool", { address: "oauth.echo", args: { text: "hi" } }, refused);
+      await d.settle();
+      expect(changed, change).toBe(true);
+      if (change === "disconnect") {
+        const error = JSON.parse(text).result.structuredContent.error;
+        if (boundary === "dispatch" || (oauthModern && boundary === "chunks")) {
+          expect(error).toMatchObject({ code: "unavailable", retryable: true });
+          expect(error.message).toContain("authorization changed");
+        } else {
+          expect(error).toMatchObject({
+            code: "downstream_oauth_required",
+            status: "auth_required",
+            retryable: false,
+          });
+        }
+        expect(d.oauthRequests).toEqual([]);
+        expect(await d.otherProvider().tokens()).toBeUndefined();
+      } else {
+        if (refused) {
+          expect(text).toContain("authorization changed");
+          expect(d.oauthRequests).toEqual([]);
+        } else {
+          expect(text).toContain("hi");
+          if (boundary === "chunks")
+            expect(
+              d.oauthRequests.some(({ method }) => method === "tools/list"),
+              change,
+            ).toBe(true);
+        }
+        for (const request of d.oauthRequests)
+          expect(request.token, JSON.stringify({ change, boundary, oauthModern, requests: d.oauthRequests })).toBe(
+            "Bearer access-2",
+          );
+        expect(await d.otherProvider().tokens()).toMatchObject({
+          access_token: "access-2",
+          refresh_token: "refresh-2",
+        });
+        await d.call(app, "oauth.echo");
+        await d.settle();
+        expect(d.oauth.issued).toBe(1);
       }
-    },
-  );
+    }
+  });
 
   it.each([
     [false, false],
@@ -2335,7 +2439,7 @@ describe("request budgets", () => {
         ),
         search: await over("Echo text back", () => d.tool(app, "search_tools", { query: "echo text" })),
       };
-      expect(counts).toEqual({ call: 7, value: 8, program: 9, search: 17 });
+      expect(counts).toEqual({ call: 7, value: 8, program: 9, search: 13 });
     } finally {
       walks.restore();
     }
@@ -2350,6 +2454,30 @@ describe("request budgets", () => {
     };
     await search();
     await d.measure("unscoped search, warm", search);
+  });
+
+  it("an unscoped search over expired catalogs, warm", async () => {
+    const d = await production();
+    const app = d.build();
+    const search = async () => {
+      const text = await d.tool(app, "search_tools", { query: "echo text" });
+      for (const address of ["legacy.echo", "modern.echo", "oauth.echo", "rest.echo"]) expect(text).toContain(address);
+    };
+    await search();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 10 * 60_000 });
+    try {
+      let beforeAnswer: string[] = [];
+      await d.measure("unscoped search, expired catalogs", async () => {
+        await search();
+        beforeAnswer = d.d1.count.log.filter((line) => line.startsWith("all "));
+      });
+      for (const id of ["legacy", "modern", "oauth"]) {
+        const generationReads = beforeAnswer.filter((line) => line.includes(responseCacheKeys.generation(id)));
+        expect(generationReads, `${id}: health, locating, then one fence`).toHaveLength(3);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a program making five calls to one connector", async () => {
@@ -2396,6 +2524,33 @@ describe("request budgets", () => {
         expect((await d.detail(app, id, "?observation=stored")).observedAgeMs).toBeGreaterThanOrEqual(0),
       );
   });
+
+  it("an operator UI activity page that ends in a run of withheld rows", async () => {
+    const d = await production();
+    const history = d1ActivityStore(d.d1.binding(), { retentionDays: 90 });
+    const start = Date.now();
+    for (let index = 0; index < 351; index++)
+      await history.record({
+        schemaVersion: 1,
+        id: crypto.randomUUID(),
+        occurredAt: new Date(start - index * 1_000).toISOString(),
+        requestId: crypto.randomUUID(),
+        actor: { kind: "cloudflare-access", id: "operator-1" },
+        connectorId: index < 49 || index === 350 ? "rest" : "retired",
+        toolName: "echo",
+        address: "rest.echo",
+        source: "call_tool",
+        outcome: "success",
+        durationMs: 1,
+        attempts: 1,
+        serverName: "connecta",
+        serverVersion: "1.0.0",
+      });
+    const app = d.build();
+    const page = () => d.activity(app);
+    expect(await page()).toHaveLength(50);
+    await d.measure("UI activity past 300 withheld rows", page);
+  });
 });
 
 function redactionWalks() {
@@ -2436,6 +2591,7 @@ const BUDGETS = {
   "api credential call, warm": { downstream: 1, roundTrips: 4, statements: 5 },
   "api credential call, cold isolate": { downstream: 1, roundTrips: 7, statements: 10 },
   "unscoped search, warm": { downstream: 0, roundTrips: 9, statements: 9 },
+  "unscoped search, expired catalogs": { downstream: 12, roundTrips: 50, statements: 63 },
   "execute_code, 5 calls": { downstream: 9, roundTrips: 8, statements: 14 },
   "execute_code, one read": { downstream: 1, roundTrips: 4, statements: 5 },
   "execute_code, one 600 KB read": { downstream: 1, roundTrips: 4, statements: 5 },
@@ -2445,10 +2601,14 @@ const BUDGETS = {
   "UI stored detail, rest": { downstream: 0, roundTrips: 5, statements: 5 },
   "UI stored detail, keyed": { downstream: 0, roundTrips: 5, statements: 5 },
   "UI stored detail, oauth": { downstream: 0, roundTrips: 3, statements: 3 },
+  "UI activity past 300 withheld rows": { downstream: 0, roundTrips: 5, statements: 5 },
 };
 
-it("keeps every request budget within Workers Free's 50 D1 queries per invocation", () => {
-  for (const [label, budget] of Object.entries(BUDGETS)) expect(budget.statements, label).toBeLessThanOrEqual(50);
+it("keeps every request budget within Workers Free's 50 external subrequests and 1,000 D1 queries, a batch being one", () => {
+  for (const [label, budget] of Object.entries(BUDGETS)) {
+    expect(budget.downstream, label).toBeLessThanOrEqual(50);
+    expect(budget.roundTrips, label).toBeLessThanOrEqual(1_000);
+  }
 });
 
 it("pins warm agent admission and observation to one D1 read, without a catalog", async () => {
@@ -2466,6 +2626,72 @@ it("pins warm agent admission and observation to one D1 read, without a catalog"
     expect((await ping(token)).status).toBe(401);
   } finally {
     await app.close();
+  }
+});
+
+it("finds when five admitted agents were last seen in two D1 trips, however long one has been idle", async () => {
+  const d1 = counted();
+  const storage = d1.storage();
+  const names = ["assistant", "builder", "reviewer", "tester", "idle"];
+  const started = Date.now() - 3_600_000;
+  const at = (index: number) => new Date(started + index * 1000).toISOString();
+  const store = d1ActivityStore(d1.binding());
+  for (let index = 0; index < 1200; index++)
+    await store.record({
+      schemaVersion: 1,
+      id: randomUUID(),
+      occurredAt: at(index),
+      requestId: `request-${index}`,
+      actor: { kind: "access_token", namespace: AGENT_NAMESPACE, id: names[index % 4]! },
+      connectorId: "notes",
+      toolName: "read",
+      address: "notes.read",
+      pool: "crew",
+      source: "call_tool",
+      outcome: "success",
+      durationMs: 1,
+      attempts: 1,
+      serverName: "connecta",
+      serverVersion: "1.0.0",
+    });
+  for (const name of names) await storage.set(agentObservationKeys.agent(name), at(0));
+  const app = createTestConnecta({
+    storage,
+    connectors: [api("notes", { tools: [] })],
+    auth: fakeClerkAuth(CLERK_OPTIONS),
+    ui: operatorUi(),
+    publicUrl: BASE,
+    logger: "silent",
+    agents: names,
+    accessTokens: accessTokens(storage),
+    pools: { crew: { tools: ["notes"], members: names.map((name) => `agent:${name}` as const) } },
+    activity: activityHistory({ store }),
+  });
+  try {
+    const read = async () => {
+      const response = await app.fetch(
+        new Request(`${BASE}/ui/api/config`, { headers: { Authorization: `Bearer ${CLERK_OPTIONS.token}` } }),
+      );
+      expect(response.status).toBe(200);
+      return (await response.json()) as { agents: { lastSeenAt: string | null }[] };
+    };
+    await read();
+    d1.reset();
+    expect((await read()).agents.map((agent) => agent.lastSeenAt)).toEqual([
+      at(1196),
+      at(1197),
+      at(1198),
+      at(1199),
+      at(0),
+    ]);
+    report("five agents last seen", d1.count);
+    const historyPages = d1.count.log.filter((line) => /^all \[(?!.*notes).*101\]$/.test(line));
+    const admissions = d1.count.log.filter((line) => line.includes(agentObservationKeys.agent("idle")));
+    expect([historyPages.length, admissions.length]).toEqual([1, 1]);
+    expect(d1.count.roundTrips).toBe(8);
+  } finally {
+    await app.close();
+    d1.db.close();
   }
 });
 

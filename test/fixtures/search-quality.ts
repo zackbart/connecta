@@ -213,17 +213,15 @@ export const queryHalf = (entry: LabelledQuery): "tune" | "heldOut" =>
 export function rankingScore(
   entries: readonly LabelledQuery[],
   pages: ReadonlyMap<string, readonly string[]>,
-): { queries: number; mrr: number; top3: number; top8: number } {
+): { mrr: number; top3: number } {
   let reciprocal = 0;
   let top3 = 0;
-  let top8 = 0;
   for (const entry of entries) {
     const page = pages.get(entry.query) ?? [];
     const position = page.findIndex((address) => entry.expect.includes(address));
     if (position < 0) continue;
     reciprocal += 1 / (position + 1);
     if (position < 3) top3 += 1;
-    if (position < 8) top8 += 1;
   }
-  return { queries: entries.length, mrr: entries.length ? reciprocal / entries.length : 0, top3, top8 };
+  return { mrr: entries.length ? reciprocal / entries.length : 0, top3 };
 }

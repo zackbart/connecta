@@ -277,13 +277,6 @@ describe("Node listen adapter", () => {
       }
     }, 60_000);
 
-    it("keeps the per-request 413 ahead of the aggregate cap", async () => {
-      await withServer(async (port) => {
-        expect((await post(port, 1024)).status).toBe(200);
-        expect((await post(port, 1025)).status).toBe(413);
-      });
-    });
-
     it.each([null, 0, -1, 1.5, Number.NaN, 1023])(
       "refuses maxInFlightBodyBytes %s at listen",
       (maxInFlightBodyBytes) => {
@@ -1778,7 +1771,8 @@ it("INV-7: a body-held permit hands native I/O to its queued workerd request", a
     }),
   );
   try {
-    const held = await worker.dispatchFetch("https://connecta.test/mcp");
+    // Upstream: https://github.com/nodejs/undici/blob/v7.30.2/lib/web/fetch/body.js#L29-L34 cancels an unread body once its Response is collected, and Miniflare's dispatchFetch drops that Response for a copy sharing the body
+    const heldText = (await worker.dispatchFetch("https://connecta.test/mcp")).text();
     let settled = false;
     const waiting = worker
       .dispatchFetch("https://connecta.test/mcp", {
@@ -1799,7 +1793,7 @@ it("INV-7: a body-held permit hands native I/O to its queued workerd request", a
     expect(settled).toBe(false);
     expect(await state()).toEqual({ secondReads: 0, waiterArrived: true });
     await (await worker.dispatchFetch("https://connecta.test/queue-release")).text();
-    expect(await held.text()).toBe("held");
+    expect(await heldText).toBe("held");
     expect(await waiting).toEqual({ status: 401, body: "native:/waiter-owned" });
     expect(await state()).toEqual({ secondReads: 1, waiterArrived: true });
   } finally {

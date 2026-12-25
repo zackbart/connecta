@@ -245,11 +245,11 @@ describe("authenticated MCP body limits", () => {
       ["/mcp", "bob"],
       ["/agent/team-agents", "bot"],
     ] as const)(
-      `INV-7 INV-9: refuses oversized ${modern ? "modern" : "fresh legacy"} writes at %s as %s before dispatch`,
+      `INV-7 INV-9 INV-11: bounds ${modern ? "modern" : "fresh legacy"} writes at %s as %s before dispatch and releases admission`,
       WORKERS,
       async (path, who) => {
         let writes = 0;
-        const { c, bot } = await deployment(1_024, 5_000, {
+        const { c, bot } = await deployment(cap, 5_000, {
           id: "ledger",
           listTools: async () => [
             { name: "write", inputSchema: { type: "object" }, annotations: { readOnlyHint: false } },
@@ -261,54 +261,24 @@ describe("authenticated MCP body limits", () => {
         });
         const token = who === "bot" ? bot : who;
         try {
-          const large = countedJson(128 * 1024, modern, true);
+          const large = countedJson(cap * 16, modern, true);
           const refused = await c.fetch(listRequest(path, large.body, token, modern, undefined, true));
-          expect(refused.status).toBe(413);
-          await refused.text();
-          expect(large.pulled()).toBeLessThan(128 * 1024);
-          expect(large.cancelled()).toBe(true);
-          expect(writes).toBe(0);
-          expect(await admittedTotal(c)).toBe(1);
-          const exact = countedJson(1_024, modern, true);
-          const accepted = await c.fetch(listRequest(path, exact.body, token, modern, undefined, true));
-          expect(accepted.status).toBe(200);
-          const result = (await accepted.json()) as { result: { isError?: boolean } };
-          expect(result.result.isError).not.toBe(true);
-          expect(writes).toBe(1);
-          expect(await admittedTotal(c)).toBe(2);
-        } finally {
-          await c.close();
-        }
-      },
-    );
-    it.each([
-      ["/mcp", "alice"],
-      ["/mcp", "bob"],
-      ["/agent/team-agents", "bot"],
-    ] as const)(
-      `INV-7 INV-11: bounds ${modern ? "modern" : "fresh legacy"} bodies at %s as %s and releases admission`,
-      WORKERS,
-      async (path, who) => {
-        const { c, bot } = await deployment(cap);
-        const token = who === "bot" ? bot : who;
-        try {
-          const exact = countedJson(cap, modern);
-          const accepted = await c.fetch(listRequest(path, exact.body, token, modern));
-          expect(accepted.status).toBe(200);
-          expect(await accepted.json()).toMatchObject({ jsonrpc: "2.0", id: 1, result: { tools: expect.any(Array) } });
-          expect(exact.pulled()).toBe(cap);
-          expect(await admittedTotal(c)).toBe(1);
-
-          const large = countedJson(cap * 16, modern);
-          const refused = await c.fetch(listRequest(path, large.body, token, modern));
           expect(refused.status).toBe(413);
           expect(await refused.json()).toEqual({
             jsonrpc: "2.0",
             error: { code: -33006, message: "MCP request body too large." },
           });
           expect(large.pulled()).toBeLessThanOrEqual(cap + 3 * CHUNK);
-          expect(large.pulled()).toBeLessThan(cap * 16);
           expect(large.cancelled()).toBe(true);
+          expect(writes).toBe(0);
+          expect(await admittedTotal(c)).toBe(1);
+          const exact = countedJson(cap, modern, true);
+          const accepted = await c.fetch(listRequest(path, exact.body, token, modern, undefined, true));
+          expect(accepted.status).toBe(200);
+          const result = (await accepted.json()) as { result: { isError?: boolean } };
+          expect(result.result.isError).not.toBe(true);
+          expect(exact.pulled()).toBe(cap);
+          expect(writes).toBe(1);
           expect(await admittedTotal(c)).toBe(2);
         } finally {
           await c.close();

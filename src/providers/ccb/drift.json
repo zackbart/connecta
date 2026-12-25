@@ -644,7 +644,7 @@
         {
           "operation": "GET /calendar",
           "specRevision": "v2",
-          "contract": "sha256:6118a8c7ec401d5e1f0b3f9117d2b0c5b9de0ea1b5da9eb34ed6991cf02708cb"
+          "contract": "sha256:11255eb4ae5b147929e371d6532a830a4e7ffe18d6f0fb4c4530f3d5458b6fee"
         },
         {
           "operation": "GET /campuses",
@@ -654,7 +654,7 @@
         {
           "operation": "GET /campuses/{id}/leadership_roles",
           "specRevision": "v2",
-          "contract": "sha256:e98879508168b2549df58a8c16ba4e103cbbb24799d4445593f6245e589970d5"
+          "contract": "sha256:65428d789f5227e067c544df3b01fc06581bd691853d2527e74029744739610e"
         },
         {
           "operation": "GET /campuses/{id}/service_times",
@@ -759,27 +759,27 @@
         {
           "operation": "GET /events",
           "specRevision": "v2",
-          "contract": "sha256:cf35a2afa7c094a56587ff3edda49a928b86d082f93a25b736f85d9fed68f7f1"
+          "contract": "sha256:14aa6130e68885eec4ee707b08cfbed67a1f65bb1b33e45ae576ae82851938b0"
         },
         {
           "operation": "GET /events/search",
           "specRevision": "v2",
-          "contract": "sha256:c9036858b0d070448ca552bb4f7cbf7854de5cdaa29a9a174a05fb7bf19a2d34"
+          "contract": "sha256:7a071b6aa28146c97e721bbcf59a6557ba3b67a6e91f5896535c200bf11c90e7"
         },
         {
           "operation": "GET /events/shared_campuses",
           "specRevision": "v2",
-          "contract": "sha256:b49c1e8043c888e2ed06053eda95d5dcf5527653dd8da418e59d8deb33ac486b"
+          "contract": "sha256:e82a7ab9f68a7d66ea6f5f538745b56fae3abde1a4752a014e7e01032a39c387"
         },
         {
           "operation": "GET /events/{eventId}/occurrences/{occurrence}",
           "specRevision": "v2",
-          "contract": "sha256:d506b4761e5ffef2a9d767b5c0d43ebf8a98bd0b1f280d3b07e1896c263c2d2f"
+          "contract": "sha256:bfc65212a81aed0b4f3812f0f8062d45eab6fd927cdcabea5a51d7edff9133fd"
         },
         {
           "operation": "GET /events/{id}",
           "specRevision": "v2",
-          "contract": "sha256:1c00918e290145409e7bb192519fb02127f493e21a96a02ebd3e356121d4b204"
+          "contract": "sha256:9561f796f806a709f94246af7772a869bfc0f02eb1b08460a8df9f8ebdc0ad8a"
         },
         {
           "operation": "GET /events/{id}/attendance/candidates",
@@ -799,7 +799,7 @@
         {
           "operation": "GET /events/{id}/calendar",
           "specRevision": "v2",
-          "contract": "sha256:b7aea79c775cbeb9e528734ac81cf70e759c3b4657d0dc6e41117010dca00700"
+          "contract": "sha256:73503c093c18ec563d6b69652dd311d03e6872fb1b4492b651425c21cca2f99b"
         },
         {
           "operation": "GET /events/{id}/guests",
@@ -809,22 +809,22 @@
         {
           "operation": "GET /events/{id}/resources",
           "specRevision": "v2",
-          "contract": "sha256:25de532cc84c3ca690f1417001a772d444d5a0d57d8250385d677a0765059b76"
+          "contract": "sha256:799567302899fc9d692fdac6708619fe32089cfe2493a019303fd1ec0e9ab1ee"
         },
         {
           "operation": "GET /events/{id}/rooms",
           "specRevision": "v2",
-          "contract": "sha256:337e8eeb0f83eb85b51d9dbdd129c553145fe9d469767f6a2f6080dd811cb9f2"
+          "contract": "sha256:107db104c4e4837d694bca20e78f16de65957edff746b9e17a71534987b5574c"
         },
         {
           "operation": "GET /events/{id}/shared_campuses",
           "specRevision": "v2",
-          "contract": "sha256:090e1f23caa27b4eb3fc81e03857534109f00dbb0eaef26edacb3f3e6a91fe91"
+          "contract": "sha256:99b9b27dccf4c1fccd8a2c4a3bd6c6a7c7e40ac82387d38d455d1c01fc3fca83"
         },
         {
           "operation": "GET /events/{id}/shared_campuses/{campus_id}",
           "specRevision": "v2",
-          "contract": "sha256:c0b4c3b2ffb054e276513f74d43cb7aee5627d6f2d367c5c728037ae756da821"
+          "contract": "sha256:80611ec1ec4a4ef5ac1cc1fe72afee4e2304b04599ca7eab46ae8c779a3d0898"
         },
         {
           "operation": "GET /families",
@@ -844,27 +844,27 @@
         {
           "operation": "GET /families/{id}/notes",
           "specRevision": "v2",
-          "contract": "sha256:b4b32d99ba8818983e23d140d3a152adaeb34accd33e56eefedf588eff4bfaed"
+          "contract": "sha256:006b8225ab2e45fa9ef698a0aa0c8b1f092668a9123a035b9f458a0def417ebb"
         },
         {
           "operation": "GET /files/{id}",
           "specRevision": "v2",
-          "contract": "sha256:08f047f08312edeae415c49486a4023fcf6935ac3369cffa7bb61d33a278f6f0"
+          "contract": "sha256:45b6f1bc498febe707289693317b4d4e63027d868f2205d2e2faac19f1e42062"
         },
         {
           "operation": "GET /form_responses/{id}",
           "specRevision": "v2",
-          "contract": "sha256:efaa6eee463fea68631d7a193d54135511e042b8413aedbd7b3786843b487129"
+          "contract": "sha256:5c2b2b7f74b12606aeed768d64a1c523284473392e3cec0b707affb6b187dfd9"
         },
         {
           "operation": "GET /forms",
           "specRevision": "v2",
-          "contract": "sha256:2a2ce2e879b580c06f98f420f5dfc99c024422799f1f66fdd4b51b07a973095a"
+          "contract": "sha256:2173e6d46a89f6b05c2b9f0dd3197b82dc0a617b653f93c45c9d3f5113780856"
         },
         {
           "operation": "GET /forms/{id}",
           "specRevision": "v2",
-          "contract": "sha256:a739f6fb5e202da24f65acc15f338b9d7eaa365513836dae7ac6b7173c9c02e1"
+          "contract": "sha256:4a08faf580809fe094682ea58fd34dc5f6a80bf469b61c9fbe96f9f5ea317254"
         },
         {
           "operation": "GET /forms/{id}/automations",
@@ -884,7 +884,7 @@
         {
           "operation": "GET /forms/{id}/responses",
           "specRevision": "v2",
-          "contract": "sha256:3909a9d80ff1aeadea1137132cb53722f319e70d4bbfab35b6f95c2217b09b1d"
+          "contract": "sha256:416cbdfdcc7ff3de099c026e1a7be444fb2e2db41d6e5eb11695db0d8fe20fcc"
         },
         {
           "operation": "GET /group_areas",
@@ -909,12 +909,12 @@
         {
           "operation": "GET /groups",
           "specRevision": "v2",
-          "contract": "sha256:c3beb1e8abb6fbdeefc5f0bc4cf390e358b5547bc86a90e4d771f8af47f12cbc"
+          "contract": "sha256:5123891a86993f326f7237df3937dd9fd67142ff240d126ab86ef7ed60ab1eac"
         },
         {
           "operation": "GET /groups/admin",
           "specRevision": "v2",
-          "contract": "sha256:1b80daf35b749921e1e72fea3b1ba4d004b2452812e32bbb2dcb4a70cac33737"
+          "contract": "sha256:d1dd1e857888afa13d5f8f2fead473ef217e3c8157eece6490bcb4bd4b8af45d"
         },
         {
           "operation": "GET /groups/{group_id}/settings",
@@ -924,12 +924,12 @@
         {
           "operation": "GET /groups/{id}",
           "specRevision": "v2",
-          "contract": "sha256:39bc6daa3bf6cf0c3b5b245acc0d50dcbcaec4c24a2d754fa42c0299b0781dcf"
+          "contract": "sha256:08be31eda4b409115e5e29be75f3778ce40de95bdf7f626ba827f84c0d301fb0"
         },
         {
           "operation": "GET /groups/{id}/attendance",
           "specRevision": "v2",
-          "contract": "sha256:8be840b22734fe32c4adad390efc292b4f7a6d555e8f5e445056ac62a3c7d8c0"
+          "contract": "sha256:7e58887f6aef2e28b86ec8e36f45143be95150e5b0eabbd6b2d81ff74f2608b9"
         },
         {
           "operation": "GET /groups/{id}/attendance/needed",
@@ -944,7 +944,7 @@
         {
           "operation": "GET /groups/{id}/calendar",
           "specRevision": "v2",
-          "contract": "sha256:e413260dded1f979fe0f7cadfc62cf1b5cc83c86bea2b41a6ca7cc63d6720368"
+          "contract": "sha256:869bc9e0e30911912ca3354e3beddaefa28e328786a3c7345e93e9624407dd96"
         },
         {
           "operation": "GET /groups/{id}/event_owner_candidates",
@@ -954,7 +954,7 @@
         {
           "operation": "GET /groups/{id}/events",
           "specRevision": "v2",
-          "contract": "sha256:b16a25b6e11b4942aa69c9d98db558854f3d6b37ba3ba6fbd517d8138d61577c"
+          "contract": "sha256:30173020e6055d19d0ad9732093e0eb3ec03631c9fcf8151a5969657a2397093"
         },
         {
           "operation": "GET /groups/{id}/leaders",
@@ -969,12 +969,12 @@
         {
           "operation": "GET /groups/{id}/messages",
           "specRevision": "v2",
-          "contract": "sha256:dd6ecd41ab3a08c4f08a0528f609da532c52d6f08bb0a512e9f8660a5261a254"
+          "contract": "sha256:c646425d6becad886ebd10aacb889957f5a80b1d23615ed495a068daa38a14e1"
         },
         {
           "operation": "GET /groups/{id}/needs",
           "specRevision": "v2",
-          "contract": "sha256:0ef37545b13a8d4e662bf476a0d4d6d20260783e862f6b278c54cbb228b7caf6"
+          "contract": "sha256:f1cf764311fe619432cc5e306983dfd709aff28e3daec120501f2002284eb572"
         },
         {
           "operation": "GET /groups/{id}/requesting",
@@ -1029,7 +1029,7 @@
         {
           "operation": "GET /individuals/{id}/admin/events",
           "specRevision": "v2",
-          "contract": "sha256:e11ba25acbba7ce2f92c49ca38a60509bc7d85bf2593fa68f33b72f57e4be0e0"
+          "contract": "sha256:732be616824768b0931366736f3010d996fb905061e935ba84fb7909545d2f42"
         },
         {
           "operation": "GET /individuals/{id}/assignments",
@@ -1044,12 +1044,12 @@
         {
           "operation": "GET /individuals/{id}/calendar",
           "specRevision": "v2",
-          "contract": "sha256:3655289538e84b75fc5ec91ad93db871ba51742b36bba3df6d4632beb6b037a4"
+          "contract": "sha256:ca5d82e1bf0728cb04fdc8d3b5b9229b467c47e9bdd7b585e8324c3912fb71c2"
         },
         {
           "operation": "GET /individuals/{id}/categorized_timelines",
           "specRevision": "v2",
-          "contract": "sha256:ddaecdc653cca112037016c43883708c5dd46705144e68d066b13f46b30935a5"
+          "contract": "sha256:7b9225b27af7aa1e5119c321d48dd17cf11c9dc2c98f4441707a8c438d02dab2"
         },
         {
           "operation": "GET /individuals/{id}/departments",
@@ -1064,22 +1064,22 @@
         {
           "operation": "GET /individuals/{id}/events/{event_id}",
           "specRevision": "v2",
-          "contract": "sha256:22792eaa6231048e0280bf8620c82a2802b9a5104f47c3c8de14007a3bfde387"
+          "contract": "sha256:08164d5df29f76fb27e9b53386b83cc9eb661ed3672a40fbfea2f0acebdef6a6"
         },
         {
           "operation": "GET /individuals/{id}/files",
           "specRevision": "v2",
-          "contract": "sha256:05b6dbddfdae66c5fb53950cc9999ac73942de6649fb639ea4288f4c310d8e72"
+          "contract": "sha256:3aff8de163a283be9fef0b9a24c56873fd0b12322a9503e8bfcdbd5fabff50b6"
         },
         {
           "operation": "GET /individuals/{id}/form_responses",
           "specRevision": "v2",
-          "contract": "sha256:e2bea6755e392a13b2f7452549dc712314bdf82cc61a283fe0254ab5cadcdd2f"
+          "contract": "sha256:992e7679c7e117d17cc03d8f8a7c6534542e7308732e693681db30c6edad9db7"
         },
         {
           "operation": "GET /individuals/{id}/forms",
           "specRevision": "v2",
-          "contract": "sha256:2050cb53098d0ad811f374a087e5e14fc2ac49ae72d1f6a61b60b26b6022fd15"
+          "contract": "sha256:1b7178de363129b61d678b40c2f391ec6a3318f4e87bdea87f2106de0bfd40ca"
         },
         {
           "operation": "GET /individuals/{id}/gifts",
@@ -1089,12 +1089,12 @@
         {
           "operation": "GET /individuals/{id}/groups",
           "specRevision": "v2",
-          "contract": "sha256:6a4e950c885596c976220372c28e835cef9ef2e858be388d3c3fa59cf06a6b08"
+          "contract": "sha256:4b2c14d04b6b2c64e95b27bf04508d56e35f051f0832e02aef55e7d1808f509c"
         },
         {
           "operation": "GET /individuals/{id}/groups/{group_id}",
           "specRevision": "v2",
-          "contract": "sha256:95b94c542ca842fe7a3e7b5b77fc3c2a53c95eee247a9b11b852081b6f75e358"
+          "contract": "sha256:82a7fced0938bbe855fc152f59e1c7eba5e0f0bbe12cdf48d8e33695b49c4e74"
         },
         {
           "operation": "GET /individuals/{id}/history",
@@ -1169,12 +1169,12 @@
         {
           "operation": "GET /individuals/{id}/needs",
           "specRevision": "v2",
-          "contract": "sha256:603c9bb3f32b048383010da5ae8224fa605a0e78336bceeca06817c788bcb34f"
+          "contract": "sha256:24928af6321eecd3f2dc147c2a40b84645f200cd020253a9f2f7d09e41ababe5"
         },
         {
           "operation": "GET /individuals/{id}/notes",
           "specRevision": "v2",
-          "contract": "sha256:8d17cc202e98296da5efa14faa71008ccde7fb612c9b9720bc603a93646eab44"
+          "contract": "sha256:54c8890043240a298eddb82a0d8d912bf084bded372d911c98d47139c183d5c4"
         },
         {
           "operation": "GET /individuals/{id}/notes/leaders",
@@ -1214,12 +1214,12 @@
         {
           "operation": "GET /individuals/{id}/timelines",
           "specRevision": "v2",
-          "contract": "sha256:52df435e0216d08d9926dafb2cad83a4f586daadeb6f5abee7f4607bc0541dfa"
+          "contract": "sha256:04a88d9ef0c8366300132ba89620aba70bef061ea0f955a71a214399700dcf12"
         },
         {
           "operation": "GET /individuals/{id}/timelines/{context_type}/{context_id}",
           "specRevision": "v2",
-          "contract": "sha256:106702736539ee779e74c0785c77005a0e7bcedb5fcdb850a2de57b8b7f6d56f"
+          "contract": "sha256:c49fd2c6f052ebba27ccebccec81189e9475d5d1443537f1ee080154cc1bb51c"
         },
         {
           "operation": "GET /individuals/{individual_id}/admin/processes",
@@ -1229,7 +1229,7 @@
         {
           "operation": "GET /individuals/{individual_id}/admin/queues",
           "specRevision": "v2",
-          "contract": "sha256:b0f4633f29d6195b932a1b41b216eae5b22fc58f4cd2f42cf9f0ec0d265182e6"
+          "contract": "sha256:55e1928bdcdc55ebc3d750ac58eaee157c3c7d57ea571f672a9fab11832e35ee"
         },
         {
           "operation": "GET /integrations/checkr",
@@ -1249,12 +1249,12 @@
         {
           "operation": "GET /messages/{id}",
           "specRevision": "v2",
-          "contract": "sha256:9dc03fa2cfd17e499672c666a64c2551eddc4156703386ff2b7fe3a31a36a69b"
+          "contract": "sha256:9e94404374799d6fd17e97b5faa8849d226703171741294ec1987953f9f895ae"
         },
         {
           "operation": "GET /messages/{id}/comments",
           "specRevision": "v2",
-          "contract": "sha256:c26a97151a0268fa13b638ccb904e37fc78249f64d3cac396b0c258fd67b7e37"
+          "contract": "sha256:bffc7a2ab5ba4dd35e221ed3567774d4884c056a9c9ecc4844f5d7365db1ab26"
         },
         {
           "operation": "GET /needs/{id}/items",
@@ -1264,12 +1264,12 @@
         {
           "operation": "GET /notes",
           "specRevision": "v2",
-          "contract": "sha256:0d5063bf8169c3c395f9377914d6dd5166e319b28f2cfe80f07cb43b2bc467d8"
+          "contract": "sha256:09b3a3ee193e3acefad2c1e4c9a7b3349f4b8445f300ab4e43fe908f7d22b01c"
         },
         {
           "operation": "GET /notes/{id}",
           "specRevision": "v2",
-          "contract": "sha256:d4f34eea8e483429cde9eab1bc3e3ed275a04619484361ffb46238846afd8d6b"
+          "contract": "sha256:d11114e57694b376e717c93fdd6c9f8944ab667d64b50e60de70e87f81476c8d"
         },
         {
           "operation": "GET /processes",
@@ -1289,17 +1289,17 @@
         {
           "operation": "GET /queues",
           "specRevision": "v2",
-          "contract": "sha256:e14f6c7085dfae8db8ed435a46c5f33af2f86ae5b0e02a716db02f11e0c135b7"
+          "contract": "sha256:94e9e67f22e87797744e4fdb342c6c20da5caad42ba64335fdca3236c1ccbf2e"
         },
         {
           "operation": "GET /queues/{queue_id}",
           "specRevision": "v2",
-          "contract": "sha256:0997f6b8341c33128863523015ec69fc820c9b3b8759e6110589bb180a8893a8"
+          "contract": "sha256:2d63abfd1588ddef247c8d6f83ee47dc933777c5015fe208756f71b91c581e80"
         },
         {
           "operation": "GET /queues/{queue_id}/individuals/{individual_id}",
           "specRevision": "v2",
-          "contract": "sha256:c8912e5b8f57fd81cfee7d6b926fd0ef2cfc83c03d23ff3a3017cc4e53891a6b"
+          "contract": "sha256:f6758ff36457d24691f85008a3601061e7e76d5839769072d7d17524e9201a62"
         },
         {
           "operation": "GET /queues/{queue_id}/managers/queue",
@@ -1309,12 +1309,12 @@
         {
           "operation": "GET /queues_individuals",
           "specRevision": "v2",
-          "contract": "sha256:4d045a15775aa129f99a9f677733a2cf13cbfe868373895ed42e4154a4e16140"
+          "contract": "sha256:ea45c791d0054ceae449f36e8a042430bef2c8356a51d33d83cc10c1a7b1de8e"
         },
         {
           "operation": "GET /queues_individuals/{queueIndividualId}",
           "specRevision": "v2",
-          "contract": "sha256:4e51d0650c40efa00a89825ec6ed2c3c794949f29fc14fd9179ecaacf9d73a06"
+          "contract": "sha256:14744213b6673a184c666713caaf6b0e096ee6929b29c435898ef3b95eb936d3"
         },
         {
           "operation": "GET /saved_searches/search/{id}",
@@ -1384,7 +1384,7 @@
         {
           "operation": "GET /scheduling/categories/{id}/events",
           "specRevision": "v2",
-          "contract": "sha256:34e6a0c77ede66106af38d6edf5ab7211a3a3b0c4966bd1568905fc3ceb01da5"
+          "contract": "sha256:e7d48624bca760d2a3ee856180263bc9f0c4fc284626581143b25e2ee015bfe3"
         },
         {
           "operation": "GET /scheduling/categories/{id}/individuals",
@@ -1409,12 +1409,12 @@
         {
           "operation": "GET /scheduling/categories/{id}/schedules",
           "specRevision": "v2",
-          "contract": "sha256:5de2b4550be1dd7aa958989116f999f9c45d3f6ee6b57101db1ab1273222b0ff"
+          "contract": "sha256:a5d62b4ef85e85efd425341d33990663dddc5fdde931b7bf74b03d315b47d37e"
         },
         {
           "operation": "GET /scheduling/categories/{id}/service_plans",
           "specRevision": "v2",
-          "contract": "sha256:4069485a782c7f5e1642c5b29350df28ab33ae56e685327d3c41387dc977ae36"
+          "contract": "sha256:7d2a115994227a7aa4a744903b0fa5b50ea183fd76e51f2feabe563ef2f41c09"
         },
         {
           "operation": "GET /scheduling/categories/{id}/serving_rotations",
@@ -1434,7 +1434,7 @@
         {
           "operation": "GET /scheduling/events/{id}",
           "specRevision": "v2",
-          "contract": "sha256:9f56d9ed0e64ffb5df79cad90f546391512eb32e371ac54bf399c8ad4726fe5c"
+          "contract": "sha256:f6d3c11b450a572592997ca4b5c8a9de1a17ea37457ebb07f3f41783ceb12fd0"
         },
         {
           "operation": "GET /scheduling/families/{id}/assignments",
@@ -1464,7 +1464,7 @@
         {
           "operation": "GET /scheduling/individuals/{id}/open_event_positions/{event_position_id}",
           "specRevision": "v2",
-          "contract": "sha256:f5288a17f879ad71d097a882617297069732a36647e67989a859959548c9b50e"
+          "contract": "sha256:4e379b46abbd3d9bdf7135812561b44c3bf9acc4b659c6b4b39f397cca2d119d"
         },
         {
           "operation": "GET /scheduling/individuals/{id}/positions",
@@ -1489,7 +1489,7 @@
         {
           "operation": "GET /scheduling/schedules/{id}",
           "specRevision": "v2",
-          "contract": "sha256:f53f0e1fb424b8767f1fab81ff1230e602624a091d637c6eac7a8c7f692bb57f"
+          "contract": "sha256:6e1b011134335ed5d112b74d30f16ddaf837078eb6843debcbc6a777ad54f3b5"
         },
         {
           "operation": "GET /scheduling/schedules/{id}/assignment_metrics",
@@ -1524,7 +1524,7 @@
         {
           "operation": "GET /scheduling/songs/{song_id}",
           "specRevision": "v2",
-          "contract": "sha256:e18a93002fdeb8c41ca64da14cb0447121918b67c65321bd93cbc6561d374758"
+          "contract": "sha256:8019aa5d51e7043ac44e327c4ad0f769bbea382457fdb0980368b4b989e487ad"
         },
         {
           "operation": "GET /scheduling/teams",
@@ -1544,12 +1544,12 @@
         {
           "operation": "GET /templates",
           "specRevision": "v2",
-          "contract": "sha256:9db434dbf21692e772b85a67ad45c203abc12f080c4f6442f8246f2a3d109875"
+          "contract": "sha256:3ef3dfbdbc62084b76df18a34c50719c2f015fefe70d83dddbe404dc4c655ca5"
         },
         {
           "operation": "GET /templates/{id}",
           "specRevision": "v2",
-          "contract": "sha256:df672e7b9519fb08ba385526a3cc248bac514cd2939fb00da5f9ac13abc0d30d"
+          "contract": "sha256:257baae3b3178717bbe471e46f42e4833b5bcc3071e81899fa34461062b426aa"
         },
         {
           "operation": "POST /church/privacy_defaults",
@@ -1569,7 +1569,7 @@
         {
           "operation": "POST /events",
           "specRevision": "v2",
-          "contract": "sha256:5e1532f66b2387469e69d7a34c74266ebb22ab85f83c2654a862536db1c326eb"
+          "contract": "sha256:1390cd700b1936165e0001ceb556e9fcfbec4df770b98ca014948c66ea15ba30"
         },
         {
           "operation": "POST /events/{id}/attendance/{occurrence}",
@@ -1584,12 +1584,12 @@
         {
           "operation": "POST /events/{id}/photo",
           "specRevision": "v2",
-          "contract": "sha256:c2bd3cf9ee70b914020abdf19cc9b976cf77645d99934cfff2f4c291dfe6204c"
+          "contract": "sha256:1206840cce5156ebc1239924dd8589983d5d004f5b4c605e4bf0e3146f6a8b0a"
         },
         {
           "operation": "POST /events/{id}/shared_campuses",
           "specRevision": "v2",
-          "contract": "sha256:824c031f7fa0d18e43786b4be103c097fc2a65ed1ab9e204c3d096bf53a5a7f3"
+          "contract": "sha256:8e188ea82fae0fd502d694471760ee424e02f5944ac75edc3d8b20f7ac2a8fed"
         },
         {
           "operation": "POST /families",
@@ -1604,7 +1604,7 @@
         {
           "operation": "POST /files",
           "specRevision": "v2",
-          "contract": "sha256:5d12f5ce764b7a3c3ea78a1d28367da8d847f2587ce3457a58051cab0f6cbd97"
+          "contract": "sha256:4031c30da5b342de8b9d78a0144daf35243268502d05233b643ac0a3043af584"
         },
         {
           "operation": "POST /forms/{id}/automations",
@@ -1614,12 +1614,12 @@
         {
           "operation": "POST /forms/{id}/managers",
           "specRevision": "v2",
-          "contract": "sha256:c0ea478e14ea7e9d4d45fe649e9ecb5abd7b9e9f03ef8e749b2148f5353a1f2f"
+          "contract": "sha256:e95ec341dcf5c8f0da692585260b0c3890ee89f8be2811f8c0da39511d8b7c32"
         },
         {
           "operation": "POST /forms/{id}/responses",
           "specRevision": "v2",
-          "contract": "sha256:ea4aae82e74083bc8513b6fdddc3088e25b0bdc93ed89bb58aeade55559ca81d"
+          "contract": "sha256:ecf21f957fa09db8714b4e7960597006c5ad628accb12d3ecd9c0d08df55330e"
         },
         {
           "operation": "POST /groups/{group_id}/participant_candidates/search",
@@ -1639,7 +1639,7 @@
         {
           "operation": "POST /groups/{id}/photo",
           "specRevision": "v2",
-          "contract": "sha256:45f92dd08ab7230d874ec1e4f7b231d3237054ce6176669056debfa55c080ab7"
+          "contract": "sha256:cd8e20cff77a2f6d1c9bed0a826c5aefd82168606b1e090cdeb22303e2a562ac"
         },
         {
           "operation": "POST /individual_messages/{id}/replies",
@@ -1664,22 +1664,22 @@
         {
           "operation": "POST /individuals/{id}/events/{event_id}",
           "specRevision": "v2",
-          "contract": "sha256:4fbc07fb56cdabdbe3715fcaea77dd140da61cd063e848d79c2a0790505a89e1"
+          "contract": "sha256:bf280279379eb014c4668fb71a5d9f390a0f3e6d8c95c9d7d787d086d1339b4e"
         },
         {
           "operation": "POST /individuals/{id}/files",
           "specRevision": "v2",
-          "contract": "sha256:5fd09093f0ddb88e8a5c40b21fdc9c115b99a3681b34d6ea53d06c67c06b49ff"
+          "contract": "sha256:6f3a27dcf7b8888341e651728788319ae2b7766725b55d8647d2c5c56062e427"
         },
         {
           "operation": "POST /individuals/{id}/files/{file_id}",
           "specRevision": "v2",
-          "contract": "sha256:05869601459f5b7cc947ad2e282f1eae07372295be5b3eb5d1cbd4409ac3b382"
+          "contract": "sha256:2e82ce6119855dc762436e1c7f209ac49aff7a45a98e3c0f220dabc6371d0fe3"
         },
         {
           "operation": "POST /individuals/{id}/groups/{group_id}",
           "specRevision": "v2",
-          "contract": "sha256:95b94c542ca842fe7a3e7b5b77fc3c2a53c95eee247a9b11b852081b6f75e358"
+          "contract": "sha256:82a7fced0938bbe855fc152f59e1c7eba5e0f0bbe12cdf48d8e33695b49c4e74"
         },
         {
           "operation": "POST /individuals/{id}/messages",
@@ -1689,7 +1689,7 @@
         {
           "operation": "POST /individuals/{id}/notes",
           "specRevision": "v2",
-          "contract": "sha256:7345ee72f9e301270dc13cc6ad9d4ad98328efb2fb99cc23772ed46a636dfcfc"
+          "contract": "sha256:9790271d50ea5d138962ed03e2d376f811abd5dc9833ccb3f846c81f74d5b524"
         },
         {
           "operation": "POST /individuals/{id}/photo",
@@ -1719,12 +1719,12 @@
         {
           "operation": "POST /messages/{id}/comments",
           "specRevision": "v2",
-          "contract": "sha256:c94422bf85d717c5eaa3e9bf23b4bcba34949f7fcc0348a85324d78c4c64bc9f"
+          "contract": "sha256:4424a1453bbdee62f737278783dbc5fbaa147b4d53f5900490f5b00381540d5e"
         },
         {
           "operation": "POST /needs",
           "specRevision": "v2",
-          "contract": "sha256:38b20abad529d012e03fbbc8867f763a482b66f6b7654820803ee2f968421372"
+          "contract": "sha256:ccd44b7282567e95c52ac403e13c9e1c2098dc9d221efa242ff120aa9d6c2496"
         },
         {
           "operation": "POST /needs/{id}/inform",
@@ -1759,7 +1759,7 @@
         {
           "operation": "POST /queues/{queue_id}/individuals",
           "specRevision": "v2",
-          "contract": "sha256:6cbe0278d5df7a726c2a1fcd802621165c3a05f9aea20c2e9ce14673303d589c"
+          "contract": "sha256:af35a713a7b68c86d7bbe1c465f809b16daf634d8ba9904919e4bce318336564"
         },
         {
           "operation": "POST /queues/{queue_id}/manager",
@@ -1794,7 +1794,7 @@
         {
           "operation": "POST /scheduling/categories/{id}/files",
           "specRevision": "v2",
-          "contract": "sha256:76bff6a1f41bfc82f2d28c20a13eb57fd19e05b4fd7ef45cc8b94c65d33492c9"
+          "contract": "sha256:0623792c6e3e38488c4cab1a4315ba0f948ad0c651ab0542f59a233d4816234b"
         },
         {
           "operation": "POST /scheduling/categories/{id}/messages",
@@ -1819,12 +1819,12 @@
         {
           "operation": "POST /scheduling/categories/{id}/schedules",
           "specRevision": "v2",
-          "contract": "sha256:4a54d01cdbb9c4366f65dcdf9d7ca122213b0b8b2ad8c57e51a05a654e4da703"
+          "contract": "sha256:00eae1b894bacfe6c61d8bb5a3d2e92aa2495aec9a2edf8f0029e076a588e2c5"
         },
         {
           "operation": "POST /scheduling/categories/{id}/service_plans",
           "specRevision": "v2",
-          "contract": "sha256:e038c1b57b10493be7f42712a411ce729b2178fbfac05896ffc07ee6be55a142"
+          "contract": "sha256:9688794910224ee5bab1b991b1de096290f5890a402e66529648211527333b3d"
         },
         {
           "operation": "POST /scheduling/categories/{id}/serving_rotations",
@@ -1844,7 +1844,7 @@
         {
           "operation": "POST /scheduling/events/{id}/files",
           "specRevision": "v2",
-          "contract": "sha256:888b0c9571e88c9dfa98f786ab6e9acb09583e0457639f72eefd00705514e576"
+          "contract": "sha256:c6ee0407d0a627f9ec3c37b710f15c444f6367b1e2906a23fdb5c1c420d2ca4f"
         },
         {
           "operation": "POST /scheduling/families/{id}/blockout_dates",
@@ -1899,7 +1899,7 @@
         {
           "operation": "POST /scheduling/service_plans/{id}/items",
           "specRevision": "v2",
-          "contract": "sha256:b5257da9dd56376e15073d4c1a8deaab099078664fb6bcfd0ad049199752a947"
+          "contract": "sha256:af53b54bb0976b801b5dd579da683605bdc59828179ca9142330b2d754412f2a"
         },
         {
           "operation": "POST /scheduling/serving_rotation_positions/{id}/assignments",
@@ -1914,7 +1914,7 @@
         {
           "operation": "POST /search/assignments/results",
           "specRevision": "v2",
-          "contract": "sha256:c0b164a3c26f9e91bfa4ed7a8de5cc4a487eb6a02166e45232810e4f68be2c8c"
+          "contract": "sha256:db2fca68a032eb9fe93fd42c57e48fd7f6d5a89f90edbea6a9863552b350e8e1"
         },
         {
           "operation": "POST /search/categories/results",
@@ -1929,7 +1929,7 @@
         {
           "operation": "POST /search/groups/results",
           "specRevision": "v2",
-          "contract": "sha256:808ae6dfa539250b833caf350011174050faf4734dfd016cbe63914519e87813"
+          "contract": "sha256:200a226abf2f82b9a7e6f97a50ed209f54c5109789080c62919924f9a5d722bb"
         },
         {
           "operation": "POST /search/individual_event_attendance/results",
@@ -1939,7 +1939,7 @@
         {
           "operation": "POST /search/individual_groups/results",
           "specRevision": "v2",
-          "contract": "sha256:f71ea633de5ad74fc3d78230d3771669871830287b04a3569b581c548d8fa267"
+          "contract": "sha256:d3044f2dd3690cd40ccb48afb15bf7597f73de795264f3cb8d76e54c733f75b6"
         },
         {
           "operation": "POST /search/individuals/actions/mass_edit_sacraments",
@@ -1954,12 +1954,12 @@
         {
           "operation": "POST /search/organizers/results",
           "specRevision": "v2",
-          "contract": "sha256:b43fc590e758316b36e5d793f5d4678e1e5b0bdead9e2f7edfa03f1388a68510"
+          "contract": "sha256:acd056c4d77697af25288abe6c597dba6d636bf0dc2efdcdf5f428961266175f"
         },
         {
           "operation": "POST /search/positions/results",
           "specRevision": "v2",
-          "contract": "sha256:c9ae5926b740758cf1c6f0ec6acf9c30b507ae81515d5a732bdce034b022d8ac"
+          "contract": "sha256:b963b852fdc2a15a81bef916a2b88549cf298e872e1de0437d59ecacac4ff503"
         },
         {
           "operation": "POST /search/save",
@@ -1969,7 +1969,7 @@
         {
           "operation": "POST /search/schedules/results",
           "specRevision": "v2",
-          "contract": "sha256:b187e122cff1f31a24a8c5ac84e0d1fe507e0ac6ee43cb9799fa640090a7d431"
+          "contract": "sha256:8b592f783712695ce111a7a1677a21ea6c6308a06629faa70a3a3c28f43888ec"
         },
         {
           "operation": "POST /search/schedules_totals/results",
@@ -1989,7 +1989,7 @@
         {
           "operation": "POST /search/songs/results",
           "specRevision": "v2",
-          "contract": "sha256:d28792b8b68b9bcbf1ff41e2446f7d6b8b7c8bb724c34fdadb7c591faa2afd8c"
+          "contract": "sha256:f10008122ed61e02f9fed50bb2429cfa1d213162ee46e8ae00c20924dd349e21"
         },
         {
           "operation": "POST /search/volunteers/results",
@@ -1999,12 +1999,12 @@
         {
           "operation": "POST /templates",
           "specRevision": "v2",
-          "contract": "sha256:ea045c59f4e1ab06db2e70fb330b587da76648907c67d5567d5ae90803eac58d"
+          "contract": "sha256:29dfcbd3cb72340cd444cf454b47280bb9b7309c9687c2ebf12bf398028539d0"
         },
         {
           "operation": "POST /templates/{id}/entities",
           "specRevision": "v2",
-          "contract": "sha256:e93db8c0de866845d710c92d55f542ce53c963b2c59e8a88679b9f3bd7625ef6"
+          "contract": "sha256:69374ed56442134ec24c50d01dae9754ce7b8c687ae13948d8f6d0e5a028a9a5"
         },
         {
           "operation": "PUT /campuses",
@@ -2019,17 +2019,17 @@
         {
           "operation": "PUT /events/{id}",
           "specRevision": "v2",
-          "contract": "sha256:ea0c5ca132f7964b21f694fb6127cb0a1afd6eb19d9e7791fad06bfa459a4b3c"
+          "contract": "sha256:a0fb975cb086ee59e5b111f001ef82caaf7e500578c85f5a28ccb35b4b5cd869"
         },
         {
           "operation": "PUT /events/{id}/invitation_settings",
           "specRevision": "v2",
-          "contract": "sha256:fea2c202c7b7b7903ccbb5b647d6b1a4997a9cba0922edaa124a814d2f14ffee"
+          "contract": "sha256:8a7e2e18af96689d74809093698030ff3f60a4d1eb5b5e840788fa5bcc537773"
         },
         {
           "operation": "PUT /events/{id}/shared_campuses/{campus_id}",
           "specRevision": "v2",
-          "contract": "sha256:c0b4c3b2ffb054e276513f74d43cb7aee5627d6f2d367c5c728037ae756da821"
+          "contract": "sha256:80611ec1ec4a4ef5ac1cc1fe72afee4e2304b04599ca7eab46ae8c779a3d0898"
         },
         {
           "operation": "PUT /families/{id}",
@@ -2054,7 +2054,7 @@
         {
           "operation": "PUT /groups/{id}",
           "specRevision": "v2",
-          "contract": "sha256:8a12f90201c5e39a2d11d8a43652844090f988a19171c07eac3ac14d26a34f49"
+          "contract": "sha256:2c15512b281b84edf3a59530276867afbaabf0acd39c61ce4fc9d13d06015c35"
         },
         {
           "operation": "PUT /groups/{id}/members",
@@ -2099,7 +2099,7 @@
         {
           "operation": "PUT /individuals/{id}/groups/{group_id}",
           "specRevision": "v2",
-          "contract": "sha256:2c76d7b3d4bf7fdf473a1194e774245571b46eeb7fb32ddc5a3774f67a7090cb"
+          "contract": "sha256:32cf4c2ce3ea064010e4092c522031f900e91f19b24547549b388a4b1104b1fd"
         },
         {
           "operation": "PUT /individuals/{id}/privacy_settings",
@@ -2119,12 +2119,12 @@
         {
           "operation": "PUT /messages/{id}",
           "specRevision": "v2",
-          "contract": "sha256:cd6582aa90c5b5d59a9d94876cb2901bbb600843144a144cf506a4d482da227c"
+          "contract": "sha256:27525092f9543242128584ecf7c1616326760ff656ffa0ca3840b5181431798d"
         },
         {
           "operation": "PUT /messages/{id}/comments/{comment_id}",
           "specRevision": "v2",
-          "contract": "sha256:e4b652a72e1cbc47e10a4e523e21bafaa8e4ba862156321c954416f64d745725"
+          "contract": "sha256:a314c4744f435128d4d6eec9fcec435dd30d53451833c6fed4cda19a803fc2de"
         },
         {
           "operation": "PUT /need_items/{id}/assigned_to",
@@ -2134,12 +2134,12 @@
         {
           "operation": "PUT /needs/{id}",
           "specRevision": "v2",
-          "contract": "sha256:9c97020ee8da168cdec6fb82d9008619fad06ee221af7f3a02442ec5eaffe856"
+          "contract": "sha256:6af7bd0e3963dd1a7c563c12070312182671fef4dd95f446eb1e303fb59e4de4"
         },
         {
           "operation": "PUT /needs/{id}/coordinator",
           "specRevision": "v2",
-          "contract": "sha256:0f8fadc06873657cd7a81b83a44d414d7b2a7f8a240625a14700b85ba37eea35"
+          "contract": "sha256:5680e849bb5109e8a27ac08d8bf03060b2e12cfb9abc4a248ad0df252f1da63b"
         },
         {
           "operation": "PUT /needs/{id}/items/{item_id}",
@@ -2149,7 +2149,7 @@
         {
           "operation": "PUT /notes/{id}",
           "specRevision": "v2",
-          "contract": "sha256:f9cc908a3b2009eaca2575a10cbb47d57d037d842bf6c57b1d5dcd5d6e19c9c6"
+          "contract": "sha256:538aef89c038ee865f4e92d9d43e5d83ace0bb5d33f063f45e56a5a52a2da6d7"
         },
         {
           "operation": "PUT /processes/{process_id}",
@@ -2159,7 +2159,7 @@
         {
           "operation": "PUT /queues_individuals/{queueIndividualId}",
           "specRevision": "v2",
-          "contract": "sha256:83566112d352b1420309a42c05d6e26b1bf7717d031d12c259164af2fbb53501"
+          "contract": "sha256:dc1c9dcb241341eca4e93079fd026e26c8609a02946a65ace717f0b7707e86eb"
         },
         {
           "operation": "PUT /queues_individuals/{queueIndividualId}/queue",
@@ -2224,27 +2224,27 @@
         {
           "operation": "PUT /scheduling/events/{event_id}/event_position_associated_times",
           "specRevision": "v2",
-          "contract": "sha256:5c2c37894fb0cfd7df7739a6784f17e1d08853a58653fc40e6527379a309c33c"
+          "contract": "sha256:4e4c3b3b62f7b9b4d1f18b281e2b3dfd073ba6e636edeb874f5e655a50be2315"
         },
         {
           "operation": "PUT /scheduling/events/{event_id}/serving_rotations/{serving_rotation_id}",
           "specRevision": "v2",
-          "contract": "sha256:db435794db1718845a82c0ccaca7a1b556ec26e47e23ac27242f8bb66d91cfe9"
+          "contract": "sha256:f243ff48286252a7c19c8d68d11bf96edac7bed57454fdb915b1818fbd0538d2"
         },
         {
           "operation": "PUT /scheduling/events/{id}",
           "specRevision": "v2",
-          "contract": "sha256:63f30e6142330151e1be35f6bbcf128ca7732d196755f354220674cb3029a5fb"
+          "contract": "sha256:a06b581e2a14332b24d3fa77afd7f3ccfd0aaa68bd4feb8872fa1ad6146cd810"
         },
         {
           "operation": "PUT /scheduling/events/{id}/copy_assignments",
           "specRevision": "v2",
-          "contract": "sha256:57c511c720802917cd27efcd73391de1987d38b85c14da1fa08875f8fa47b93c"
+          "contract": "sha256:acd8152215a5a18abe6e6af099132d432aef1fca33d6a519245f35634fda33bd"
         },
         {
           "operation": "PUT /scheduling/events/{id}/copy_assignments/{copyFromEventId}",
           "specRevision": "v2",
-          "contract": "sha256:4885aa9e2bbc22c04bd05561c960e41d4c3fd1ce93919aa49508fe3be8d091ae"
+          "contract": "sha256:26960d9566d5112f34be2c2161cfc29f44eda897942e695cc842e6061b42e780"
         },
         {
           "operation": "PUT /scheduling/events/{id}/set_checkin_labels",
@@ -2269,7 +2269,7 @@
         {
           "operation": "PUT /scheduling/position/{id}",
           "specRevision": "v2",
-          "contract": "sha256:58f911dad9c38927ed7601301f0ae2debe3a82076011a3e86a1d6f15c37abe7d"
+          "contract": "sha256:1140628721cc7bf70be1538fc7f37410551e6a09a72344bb36b5346310be5f40"
         },
         {
           "operation": "PUT /scheduling/preference_times/{id}",
@@ -2279,7 +2279,7 @@
         {
           "operation": "PUT /scheduling/schedules/{id}",
           "specRevision": "v2",
-          "contract": "sha256:1e2a2a3fba381abd26540aec2678925cafc016ee975eabf1e46738c1739a38df"
+          "contract": "sha256:9e4df12fa0dfc055abca3fe01e1fa31b22c8f13730d6d7fe4dc5af016b222fdf"
         },
         {
           "operation": "PUT /scheduling/schedules/{id}/open_event_positions",
@@ -2289,17 +2289,17 @@
         {
           "operation": "PUT /scheduling/service_plan_items/{id}",
           "specRevision": "v2",
-          "contract": "sha256:819b78ef8e2b20fff0ca5fbf52362b893cb1e439eee5be50f45bf0296feb2c53"
+          "contract": "sha256:a5f3b5e0059eba074835b0931e7497681f1d5f40fc3e5111d14e5f224efef704"
         },
         {
           "operation": "PUT /scheduling/service_plans/{id}",
           "specRevision": "v2",
-          "contract": "sha256:1d56c2898b6d708652ca5e41ca4ca6134550a049bd1ca92eac2e2458bc93f279"
+          "contract": "sha256:adf375144f59bcfb960907927b40139380189ff5a8f70983f15d4062b06a98b5"
         },
         {
           "operation": "PUT /scheduling/service_plans/{id}/items",
           "specRevision": "v2",
-          "contract": "sha256:198c59c204fbd584dceea153c7f8cba26d7357726fe24b74f6545d1f3431fcbc"
+          "contract": "sha256:2162797587c045bbcb01ae995b32c45c036701fa5207e65dfd02353ce095af21"
         },
         {
           "operation": "PUT /scheduling/serving_reminder_times/{id}",
@@ -2329,7 +2329,7 @@
         {
           "operation": "PUT /templates/{id}",
           "specRevision": "v2",
-          "contract": "sha256:dc441355dff3d3b8a80237df204aa8e88017f797dc42d3d08987c1d89ad4232c"
+          "contract": "sha256:8a4cfd0a01d02975802f52232bc8ab61992c04f1f7de6637b00f998992172e39"
         }
       ]
     }

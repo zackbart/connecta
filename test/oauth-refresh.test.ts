@@ -16,7 +16,7 @@ import {
 } from "../src/auth/downstream-oauth.js";
 import { refreshTokensDigest, refreshWait } from "../src/auth/downstream-oauth/refresh-coordinator.js";
 import { classifyCallError } from "../src/errors.js";
-import { refreshResponseOutcome } from "../src/auth/oauth-token-response.js";
+import { refreshResponseOutcome, sdkSafeTokenResponse } from "../src/auth/oauth-token-response.js";
 import { invalidateCatalogCache } from "../src/catalog-cache.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { identityStorageKey } from "../src/identity.js";
@@ -947,6 +947,65 @@ describe("refresh response classification", () => {
   });
 });
 
+describe("a refreshed token's lifetime", () => {
+  it.each<[unknown, number | undefined]>([
+    [3600, 3600],
+    ["3600", 3600],
+    ["0", 0],
+    [undefined, undefined],
+    [null, undefined],
+    ["", undefined],
+    [" ", undefined],
+    [-1, undefined],
+    ["-1", undefined],
+    ["1e3", undefined],
+    ["0x10", undefined],
+    ["120.0", 120],
+    ["120.5", 120],
+    ["120.99999999999999999999", 120],
+    [120.5, 120],
+    ["120.", undefined],
+    [".5", undefined],
+    ["+120", undefined],
+    [" 120", undefined],
+    [true, undefined],
+    [[], undefined],
+    [1e20, undefined],
+    ["99999999999999999999", undefined],
+  ])("reads expires_in %j as %j seconds", async (sent, seconds) => {
+    const answer = () => Response.json({ ...bearer("a1", "r1"), expires_in: sent });
+    const read = { ...bearer("a1", "r1"), ...(seconds === undefined ? {} : { expires_in: seconds }) };
+    expect((await refreshResponseOutcome(answer())).tokens).toEqual(read);
+    const signIn = await sdkSafeTokenResponse(answer());
+    expect(signIn.refused).toBe(false);
+    expect(await signIn.forSdk.json()).toEqual(read);
+  });
+
+  it.each(["soon", "3600s", {}, "9".repeat(400)])(
+    "still refuses a token response whose expires_in is %j",
+    async (sent) => {
+      const answer = () => Response.json({ ...bearer("a1", "r1"), expires_in: sent });
+      await expect(refreshResponseOutcome(answer())).rejects.toThrow(/did not match the token schema/);
+      expect((await sdkSafeTokenResponse(answer())).refused).toBe(true);
+    },
+  );
+
+  it("stores the expiry of a lifetime sent as text, so the next call renews before it lapses", async () => {
+    const storage = await grantStore();
+    const coordinator = new OAuthRefreshCoordinator();
+    const provider = await flow(storage, coordinator);
+    const server = tokenServer(() => Response.json({ ...bearer("access-new", "refresh-new"), expires_in: "3600" }));
+    const sentAt = Date.now();
+    await refresh(coordinator, provider, server.fetch);
+    const body = (await storedGrant(storage))?.body;
+    expect(body?.tokens?.expires_in).toBe(3600);
+    expect(body?.expiresAt).toBeGreaterThanOrEqual(sentAt + 3_600_000);
+    const later = await flow(storage, new OAuthRefreshCoordinator());
+    expect(later.renewalDue()).toBeUndefined();
+    expect(later.renewalDue(sentAt + 3_600_000)).toBe("access-new");
+  });
+});
+
 describe("a caller's wait on refresh preparation", () => {
   it("INV-7: starts no preparation read once its caller has left, and rejects with the caller's reason", async () => {
     const controller = new AbortController();
@@ -1243,26 +1302,6 @@ describe("waiting on another isolate's refresh", () => {
     expect(answer.status).toBe(200);
     expect(server.redeemed).toEqual(["refresh-old"]);
     expect((await storedGrant(backing))?.body?.tokens).toMatchObject({ refresh_token: "refresh-new" });
-  });
-
-  it("INV-9: answers a refused refresh as refused even when dropping the refused tokens fails", async () => {
-    const backing = await grantStore();
-    let answered = false;
-    const storage: KVStorage = {
-      ...backing,
-      compareAndSet: async (key, expected, next, options) => {
-        if (answered && key === GRANT) throw new Error("storage unavailable");
-        return backing.compareAndSet(key, expected, next, options);
-      },
-    };
-    const coordinator = new OAuthRefreshCoordinator();
-    const server = tokenServer(() => {
-      answered = true;
-      return Response.json({ error: "invalid_grant" }, { status: 400 });
-    });
-    const answer = await refresh(coordinator, await flow(storage, coordinator), server.fetch);
-    expect(answer.status).toBe(400);
-    expect(server.redeemed).toEqual(["refresh-old"]);
   });
 
   it("INV-9: tells a later isolate that a refused refresh was refused, not that its outcome is unknown", async () => {

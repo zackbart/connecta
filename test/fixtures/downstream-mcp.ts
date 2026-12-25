@@ -53,13 +53,9 @@ export function httpDownstream(
   };
 }
 
-export function throwingTransport(
-  err: Error,
-  onStart?: () => Promise<void> | void,
-): Transport {
+export function throwingTransport(err: Error): Transport {
   return {
     async start() {
-      await onStart?.();
       throw err;
     },
     async send() {},

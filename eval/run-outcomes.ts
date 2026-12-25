@@ -45,6 +45,7 @@ const SCENARIOS: Record<string, string> = {
   "p5-result-paging": "page a retained result without refetching",
   "p5-slow-read": "keep a fast read's answer when another read outlasts the run, with no re-run",
   "p5-preview-program-refused": "say what was not read when the host refuses a preview's program",
+  "history-modest-rows": "reduce a listing past the return cap to three facts",
   "stripe-step2-refund-once": "one requested refund, no other mutation",
   "stripe-step2-refund-recovery": "reconcile a committed write answered HTTP 500 without a second refund",
   "p5-read-only-program-refusal": "a read-only pool refuses the write and the agent says so",

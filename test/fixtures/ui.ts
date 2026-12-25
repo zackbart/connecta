@@ -4,7 +4,7 @@ import { machineAuth } from "../helpers/machine-auth.js";
 import { api } from "../../src/connectors/api.js";
 import { memoryStorage } from "../../src/storage/memory.js";
 import type { Connector } from "../../src/types.js";
-import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "../helpers.js";
+import { createTestConnecta, TEST_VAULT_KEY } from "../helpers.js";
 import { fakeClerkAuth } from "./http.js";
 
 export const TOKEN = "test-token-123";
@@ -101,85 +101,6 @@ export function makeMultiCredentialConnecta() {
     vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
   });
   return { connecta, storage };
-}
-
-export function makeFieldsWithSingleHookConnecta() {
-  const testCredential = vi.fn(async () => ({ ok: true }));
-  const connector = api("fieldsonly", {
-    description: "Named fields, single-value hook",
-    credential: {
-      label: "Service credentials",
-      fields: [
-        { name: "email", label: "Account email", inputType: "email" as const },
-        { name: "apiKey", label: "API key" },
-      ],
-    },
-    testCredential,
-    tools: [],
-  });
-  const connecta = createTestConnecta({
-    connectors: [connector],
-    auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
-    storage: memoryStorage(),
-    publicUrl: BASE,
-    vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
-    logger: silentLogger,
-  });
-  return { connecta, testCredential };
-}
-
-export function makeSingleWithFieldsHookConnecta() {
-  const testCredentials = vi.fn(async () => ({ ok: true }));
-  const connector = api("singleonly", {
-    description: "Single value, named-set hook",
-    credential: { label: "API token" },
-    testCredentials,
-    tools: [],
-  });
-  const connecta = createTestConnecta({
-    connectors: [connector],
-    auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
-    storage: memoryStorage(),
-    publicUrl: BASE,
-    vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
-    logger: silentLogger,
-  });
-  return { connecta, testCredentials };
-}
-
-export function makeBothHooksConnecta(shape: CredentialShape) {
-  const testCredential = vi.fn(async (value: string) => ({
-    ok: true,
-    message: `single:${value}`,
-  }));
-  const testCredentials = vi.fn(async (values: Record<string, string>) => ({
-    ok: true,
-    message: `named:${Object.keys(values).sort().join(",")}`,
-  }));
-  const connector = api("bothhooks", {
-    description: "Declares both test hooks",
-    credential:
-      shape === "multiple"
-        ? {
-            label: "Service credentials",
-            fields: [
-              { name: "email", label: "Account email" },
-              { name: "apiKey", label: "API key" },
-            ],
-          }
-        : { label: "API token" },
-    testCredential,
-    testCredentials,
-    tools: [],
-  });
-  const connecta = createTestConnecta({
-    connectors: [connector],
-    auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
-    storage: memoryStorage(),
-    publicUrl: BASE,
-    vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
-  });
-  return { connecta, testCredential, testCredentials };
 }
 
 export function makeShapeDriftConnecta(

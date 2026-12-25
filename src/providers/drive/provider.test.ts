@@ -564,11 +564,14 @@ describe("a cursor resumes only the listing, and the page, it was issued for", (
   it("carries no sent secret Google echoes in a page token inside the cursor", async () => {
     harness.route = () => ({ body: { files: [{ id: "r00", name: "r00" }], nextPageToken: `next-${ACCESS_TOKEN}` } });
     const listed = await call(connection(), "search_files", { limit: 1 });
-    const cursor = String(listed.page.nextCursor);
-    const decoded = new TextDecoder().decode(
-      Uint8Array.from(atob(cursor.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)),
-    );
-    expect(decoded).not.toContain(ACCESS_TOKEN.slice(0, 8));
+    const decode = (text: string) =>
+      new TextDecoder().decode(
+        Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)),
+      );
+    const envelope = decode(String(listed.page.nextCursor));
+    const [pageToken] = JSON.parse(decode(JSON.parse(envelope).c));
+    expect(pageToken).toContain("[redacted]");
+    for (const text of [envelope, pageToken]) expect(text).not.toContain(ACCESS_TOKEN.slice(0, 8));
   });
 
   it("refuses a row that fits no result rather than return an empty page that never advances", async () => {

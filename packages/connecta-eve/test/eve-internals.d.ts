@@ -5,12 +5,7 @@ import type { ContextReader } from "../node_modules/eve/dist/src/context/key.js"
 import type { Draft } from "../node_modules/eve/dist/src/definitions/definition.js";
 import type { CompiledBundle } from "../node_modules/eve/dist/src/runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "../node_modules/eve/dist/src/runtime/sessions/session-agent.js";
-import type { ResolvedConnectionDefinition } from "../node_modules/eve/dist/src/runtime/types.js";
-import type {
-  ConnectionClient,
-  ConnectionProtocol,
-  ConnectionToolMetadata,
-} from "../node_modules/eve/dist/src/shared/connection-types.js";
+import type { ConnectionProtocol } from "../node_modules/eve/dist/src/shared/connection-types.js";
 
 type Reader = Pick<ContextReader, "get">;
 
@@ -45,11 +40,6 @@ export declare function evaluateValues(
   ctx: ContextContainer,
   run: { readonly abortSignal?: AbortSignal; readonly conversation: readonly unknown[] },
 ): Promise<void>;
-
-export declare function listToolMetadata(
-  connection: Pick<ResolvedConnectionDefinition, "connectionName" | "tools">,
-  client: ConnectionClient,
-): Promise<readonly ConnectionToolMetadata[]>;
 
 export interface RankCandidate {
   readonly name: string;
