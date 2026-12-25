@@ -438,6 +438,41 @@ describe("request-local catalogs", () => {
     expect(second).not.toHaveProperty("description");
     expect(Object.isFrozen(schema)).toBe(false);
   });
+  it("copies static tools once, and again after the connector's own array changes", async () => {
+    const tools: ToolDef[] = [
+      {
+        name: "save_note",
+        inputSchema: { type: "object", properties: { id: { type: "string" } } },
+        annotations: { readOnlyHint: true },
+      },
+    ];
+    const registry = makeRegistry([connectorWith({ id: "crm", staticTools: tools })]);
+    const served = async () => {
+      const listed = await registry.getTools("crm", BASE, {});
+      const published = registry.describeStaticTools("crm")!;
+      expect(listed.map(({ name, classification }) => [name, classification])).toEqual(
+        published.map(({ name, classification }) => [name, classification]),
+      );
+      return listed;
+    };
+    const [read] = await served();
+    expect(read!.classification).toBe("read");
+    expect((await served())[0]!.inputSchema).toBe(read!.inputSchema);
+
+    tools[0]!.annotations!.readOnlyHint = false;
+    expect(await served()).toMatchObject([{ name: "save_note", classification: "write" }]);
+    tools[0]!.annotations = { readOnlyHint: true };
+    expect(await served()).toMatchObject([{ name: "save_note", classification: "read" }]);
+    delete tools[0]!.annotations;
+    expect(await served()).toMatchObject([{ name: "save_note", classification: "write" }]);
+    (tools[0]!.inputSchema as { properties: Record<string, object> }).properties["id"] = { type: "number" };
+    expect((await served())[0]!.inputSchema).toEqual(tools[0]!.inputSchema);
+    tools.push({ name: "delete_note", annotations: { destructiveHint: true } });
+    expect(await served()).toHaveLength(2);
+    tools.shift();
+    expect(await served()).toMatchObject([{ name: "delete_note", classification: "write" }]);
+    expect(Object.isFrozen(tools[0])).toBe(false);
+  });
   it("reads a catalog its connector can still change again for every request", async () => {
     const schema = { type: "object", properties: { id: { type: "string" } } };
     const tools: ToolDef[] = Object.freeze([
