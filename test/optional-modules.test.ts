@@ -226,38 +226,6 @@ describe("optional deployment modules", () => {
     expect(await callback.text()).not.toContain('href="/"');
   });
 
-  it("INV-4: never starts shared OAuth for a pool member who is not a maintainer", async () => {
-    const oauth: Connector = {
-      ...connector("oauth"),
-      startAuth: vi.fn(async () => ({ state: "ok" as const })),
-      verifyState: async () => true,
-      finishAuth: vi.fn(async () => {}),
-    };
-    const app = createConnecta({
-      readOnly: false,
-      connectors: [oauth],
-      executor,
-      auth,
-      maintainers: ["user_maintainer"],
-      pools: { team: { tools: ["oauth"], members: ["user_operator"] } },
-      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
-      logger: "silent",
-      publicUrl: BASE,
-    });
-    const response = await mcpRpc(
-      app,
-      "tools/call",
-      { name: "authorize_connector", arguments: { connector: "oauth" } },
-      { baseUrl: BASE, token: "human" },
-    );
-    expect(await response.text()).toContain("not permitted");
-    expect(oauth.startAuth).not.toHaveBeenCalled();
-    expect(
-      (await app.fetch(new Request(BASE + "/oauth/callback/oauth?code=code&state=state", { headers }))).status,
-    ).toBe(400);
-    expect(oauth.finishAuth).not.toHaveBeenCalled();
-  });
-
   it("INV-10: refuses passive consent writes while preserving pending state", async () => {
     const storage = memoryStorage();
     const active = new KvOAuthProvider("oauth", storage, BASE, undefined, true);
@@ -287,6 +255,19 @@ describe("optional deployment modules", () => {
       logger: "silent",
     });
     expect((await app.fetch(new Request(BASE + "/ui/activity", { headers }))).status).toBe(200);
+    const unreadable = createConnecta({
+      readOnly: false,
+      connectors: [],
+      executor,
+      auth,
+      maintainers,
+      ui: operatorUi(),
+      activity: activityHistory({ store: { record() {} } }),
+      logger: "silent",
+    });
+    const missing = await unreadable.fetch(new Request(BASE + "/ui/activity", { headers }));
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "activity history is not configured" });
     const denied = createConnecta({
       readOnly: false,
       connectors: [connector()],

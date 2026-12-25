@@ -563,8 +563,7 @@ describe("personal registry eviction", () => {
     active.release();
   });
 
-  it("keeps a personal registry with catalog work in flight, so its refresh cannot outlive an invalidation", async () => {
-    const storage = memoryStorage();
+  it("keeps a catalog listed before an invalidation out of the cache, even when its personal registry was evicted mid-listing", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -574,6 +573,7 @@ describe("personal registry eviction", () => {
       id: "mine",
       kind: "mcp",
       authScope: "personal",
+      callAdmission: { rules: [{ maxConcurrency: 4 }] },
       tools: async () => {
         calls++;
         if (calls === 1) {
@@ -584,22 +584,28 @@ describe("personal registry eviction", () => {
       },
       call: async () => null,
     });
-    const root = new Registry([connector], { storage, logger: silentLogger });
-    const refreshing = root.scoped({ connectorIds: "all", principalKey: "0" }).getTools("mine", BASE);
+    const root = new Registry([connector], { storage: memoryStorage(), logger: silentLogger });
+    const caller = {
+      authenticated: true,
+      identity: { actor: { kind: "human", id: "0", namespace: "test" }, interactive: true },
+      pool: "one",
+    };
+    const view = () => root.scoped({ connectorIds: "all", principalKey: "0", caller });
+    const retained = view();
+    const refreshing = retained.getTools("mine", BASE, {});
     await vi.waitFor(() => expect(calls).toBe(1));
 
-    for (let i = 1; i <= 1_024; i++) {
-      root.scoped({ connectorIds: "all", principalKey: String(i) });
-    }
-    await root.scoped({ connectorIds: "all", principalKey: "0" }).invalidateStored("mine");
+    for (let i = 1; i <= 1_024; i++) root.scoped({ connectorIds: "all", principalKey: String(i) });
+    await expect(retained.admitCall("mine", { toolName: "read", args: {} })).rejects.toMatchObject({
+      admissionKind: "closed",
+    });
+    await view().invalidateStored("mine");
     release();
 
     await expect(refreshing).resolves.toMatchObject([{ name: "before_reauthorization" }]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(await storage.get("principal:0:catalog:mine")).toBeNull();
-    await expect(root.scoped({ connectorIds: "all", principalKey: "0" }).getTools("mine", BASE)).resolves.toMatchObject(
-      [{ name: "after_reauthorization" }],
-    );
+    expect(await view().peekCatalog("mine", BASE, {})).toBeUndefined();
+    await expect(view().getTools("mine", BASE, {})).resolves.toMatchObject([{ name: "after_reauthorization" }]);
+    expect((await view().peekCatalog("mine", BASE, {}))?.tools()).toMatchObject([{ name: "after_reauthorization" }]);
   });
 });
 
@@ -678,23 +684,6 @@ describe("operator log lines quote deployment names", () => {
   const service = (tools: ToolDef[]): Connector =>
     connectorWith({ id: "svc", kind: "mcp", description: "Service", tools, call: async () => null });
 
-  it("quotes an unreachable grant as JSON with line and paragraph separators escaped, at warn only", async () => {
-    const { logger, lines } = recordingLogger();
-    const name = 'say "hi"\u2028forged line\u2029end';
-    const registry = makeRegistry([service([{ name: "real" }])], { logger });
-    expect(
-      await registry
-        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([name])]]) })
-        .getTools("svc", BASE),
-    ).toEqual([]);
-    expect(lines).toEqual([
-      {
-        level: "warn",
-        text: 'a pool grants "svc.say \\"hi\\"\\u2028forged line\\u2029end" but connector "svc" lists no such tool; the grant is unreachable',
-      },
-    ]);
-  });
-
   it("quotes classification overrides by their configured names and never repeats a downstream description", async () => {
     const { logger, lines } = recordingLogger();
     const registry = makeRegistry(
@@ -714,23 +703,12 @@ describe("operator log lines quote deployment names", () => {
     ]);
   });
 
-  it("escapes C0 control characters in a classification override name, so the warning stays one line", async () => {
-    const { logger, lines } = recordingLogger();
-    const registry = makeRegistry([service([{ name: "real" }])], {
-      classification: { svc: { "gone\nwarn forged\r\t\u0000\u001b[2K": "read" } },
-      logger,
-    });
-    await registry.getTools("svc", BASE);
-    expect(lines).toEqual([
-      {
-        level: "warn",
-        text: 'classification override "svc.gone\\nwarn forged\\r\\t\\u0000\\u001b[2K" is dormant because the runtime catalog lists no such tool',
-      },
-    ]);
-  });
-
-  const quoting = [
+  const quotedCharacters = [
+    { code: 0x00, escape: "\\u0000", control: true },
+    { code: 0x09, escape: "\\t", control: true },
     { code: 0x0a, escape: "\\n", control: true },
+    { code: 0x0d, escape: "\\r", control: true },
+    { code: 0x1b, escape: "\\u001b", control: true },
     { code: 0x1f, escape: "\\u001f", control: true },
     { code: 0x20 },
     { code: 0x22, escape: '\\"' },
@@ -769,6 +747,10 @@ describe("operator log lines quote deployment names", () => {
     const character = String.fromCodePoint(code);
     return { character, quoted: escape ?? character, control };
   });
+  const quoting = [
+    ...quotedCharacters,
+    { character: "\u2028forged line\u2029", quoted: "\\u2028forged line\\u2029", control: false },
+  ];
   const nameWith = (character: string) => `a${character}b`;
 
   it("escapes every control, format and separator character in a dormant classification override name", async () => {
@@ -810,9 +792,12 @@ describe("operator log lines quote deployment names", () => {
     for (const { character, quoted, control } of quoting) {
       const { logger, lines } = recordingLogger();
       const registry = makeRegistry([service([{ name: "real" }])], { logger });
-      await registry
-        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([nameWith(character)])]]) })
-        .getTools("svc", BASE);
+      expect(
+        await registry
+          .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([nameWith(character)])]]) })
+          .getTools("svc", BASE),
+        quoted,
+      ).toEqual([]);
       expect(lines, quoted).toEqual([
         {
           level: "warn",

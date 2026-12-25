@@ -4,7 +4,7 @@ import { AccessTokenManager } from "../src/access-tokens.js";
 import { agentAdmissionFixture } from "./helpers/agent-tokens.js";
 import { d1ActivityStore, d1Storage, type D1DatabaseBinding } from "../src/d1.js";
 import { claimOAuthConnectStart, finishOAuthConnectStart } from "../src/oauth-handoff.js";
-import { getNativeStorage } from "../src/runtime/native-storage.js";
+import { getNativeStorage, type NativeStorage } from "../src/runtime/native-storage.js";
 import { runEdge } from "../src/runtime/run.js";
 import { sqlEffectContract } from "./sql-effect-contract.js";
 import {
@@ -179,42 +179,33 @@ function structural(
 }
 
 describe.skipIf(!bindings)("an abort around D1 dispatch keeps its reason and never replays the write", () => {
-  it("INV-7 INV-9: abort right after db.batch dispatch: original reason, write committed (unknown state), never replayed", async () => {
-    const db = await fresh();
-    const controller = new AbortController();
-    const reason = new Error("caller gone after batch dispatch");
-    const hooks: { calls: string[]; onBatch?: () => void } = { calls: [] };
-    const storage = d1Storage(structural(db, hooks));
-    await storage.get("warm");
-    hooks.calls.length = 0;
-    hooks.onBatch = () => controller.abort(reason);
-    const native = getNativeStorage(storage)!;
-    await expect(runEdge(native.set("dispatched", "v"), { signal: controller.signal })).rejects.toBe(reason);
-    delete hooks.onBatch;
-    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 10));
-    expect(hooks.calls).toEqual(["batch:2"]);
-    expect(await storage.get("dispatched")).toBe("v");
-  });
-
-  it("INV-7 INV-9: abort right after CAS dispatch: original reason, claim committed, a second claim is refused", async () => {
-    const db = await fresh();
-    const controller = new AbortController();
-    const reason = new Error("caller gone after CAS dispatch");
-    const hooks: { calls: string[]; onBatch?: () => void } = { calls: [] };
-    const storage = d1Storage(structural(db, hooks));
-    await storage.get("warm");
-    hooks.calls.length = 0;
-    hooks.onBatch = () => controller.abort(reason);
-    const native = getNativeStorage(storage)!;
-    await expect(
-      runEdge(native.compareAndSet("cas", null, "holder", { ttlSeconds: 60 }), { signal: controller.signal }),
-    ).rejects.toBe(reason);
-    delete hooks.onBatch;
-    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 10));
-    expect(hooks.calls).toEqual(["batch:2"]);
-    expect(await storage.get("cas")).toBe("holder");
-    expect(await storage.compareAndSet("cas", null, "replay")).toBe(false);
-  });
+  it.each([
+    ["db.batch", "v", (native: NativeStorage) => native.set("dispatched", "v")],
+    [
+      "CAS",
+      "holder",
+      (native: NativeStorage) => native.compareAndSet("dispatched", null, "holder", { ttlSeconds: 60 }),
+    ],
+  ])(
+    "INV-7 INV-9: abort right after %s dispatch: original reason, write committed (unknown state), never replayed, a second claim refused",
+    async (label, value, write) => {
+      const db = await fresh();
+      const controller = new AbortController();
+      const reason = new Error(`caller gone after ${label} dispatch`);
+      const hooks: { calls: string[]; onBatch?: () => void } = { calls: [] };
+      const storage = d1Storage(structural(db, hooks));
+      await storage.get("warm");
+      hooks.calls.length = 0;
+      hooks.onBatch = () => controller.abort(reason);
+      const work: Effect.Effect<unknown, unknown> = write(getNativeStorage(storage)!);
+      await expect(runEdge(work, { signal: controller.signal })).rejects.toBe(reason);
+      delete hooks.onBatch;
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(hooks.calls).toEqual(["batch:2"]);
+      expect(await storage.get("dispatched")).toBe(value);
+      expect(await storage.compareAndSet("dispatched", null, "replay")).toBe(false);
+    },
+  );
 
   it("INV-7 INV-9: abort before dispatch (synchronously after runEdge) sends nothing to D1", async () => {
     const db = await fresh();

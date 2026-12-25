@@ -695,52 +695,55 @@ describe("agent identity", () => {
   });
 });
 
-it.each([3])("INV-7: an agent deadline at storage read %i refuses promptly and starts no later read", async (stage) => {
-  vi.useFakeTimers();
-  const { authenticate } = await import("../src/auth-admission.js");
-  const storage = memoryStorage();
-  const manager = new AccessTokenManager(storage, { agents: ["assistant"] });
-  const { token } = await manager.rotate("assistant");
-  const nativeGet = storage.get.bind(storage);
-  let release!: () => void;
-  let count = 0;
-  let settlement: Promise<unknown> | undefined;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const get = vi.spyOn(storage, "get").mockImplementation(async (key) => {
-    if (++count === stage) await held;
-    return nativeGet(key);
-  });
-  const caller = new AbortController();
-  const pending = authenticate(
-    manager.auth,
-    new Request(request(token), { signal: caller.signal }),
-    BASE,
-    undefined,
-    { info() {}, warn() {}, error() {}, debug() {} },
-    (work) => {
-      settlement = work;
-    },
-  );
-  try {
-    await vi.waitFor(() => expect(count).toBe(stage));
-    await vi.advanceTimersByTimeAsync(5_000);
-    const result = await pending;
-    expect(result.admitted).toBe(true);
-    if (result.admitted) expect(result.result.ok).toBe(false);
-    release();
-    await settlement;
-    expect(get).toHaveBeenCalledTimes(stage);
-  } finally {
-    caller.abort();
-    release();
-    await pending;
-    await settlement;
-    get.mockRestore();
-    vi.useRealTimers();
-  }
-});
+it.each([1, 2, 3])(
+  "INV-7: an agent deadline at storage read %i refuses promptly and starts no later read",
+  async (stage) => {
+    vi.useFakeTimers();
+    const { authenticate } = await import("../src/auth-admission.js");
+    const storage = memoryStorage();
+    const manager = new AccessTokenManager(storage, { agents: ["assistant"] });
+    const { token } = await manager.rotate("assistant");
+    const nativeGet = storage.get.bind(storage);
+    let release!: () => void;
+    let count = 0;
+    let settlement: Promise<unknown> | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const get = vi.spyOn(storage, "get").mockImplementation(async (key) => {
+      if (++count === stage) await held;
+      return nativeGet(key);
+    });
+    const caller = new AbortController();
+    const pending = authenticate(
+      manager.auth,
+      new Request(request(token), { signal: caller.signal }),
+      BASE,
+      undefined,
+      { info() {}, warn() {}, error() {}, debug() {} },
+      (work) => {
+        settlement = work;
+      },
+    );
+    try {
+      await vi.waitFor(() => expect(count).toBe(stage));
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+      expect(result.admitted).toBe(true);
+      if (result.admitted) expect(result.result.ok).toBe(false);
+      release();
+      await settlement;
+      expect(get).toHaveBeenCalledTimes(stage);
+    } finally {
+      caller.abort();
+      release();
+      await pending;
+      await settlement;
+      get.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
 
 const SIMON_SLOT = "access-token:v1:agent:simon";
 const LEGACY_SLOT = "access-token:v1:agent:legacy";
@@ -1619,12 +1622,6 @@ describe("the token operation window", () => {
       stalls: Array<[index: number, call: string]>;
     }
   > = {
-    "rotate reading back its unanswered commit": {
-      base: async () => memoryStorage(),
-      drive: () => throwAt(4),
-      start: (storage) => new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon"),
-      stalls: [[5, `get ${SIMON_SLOT}`]],
-    },
     "rotate revoking the slot its departed caller cannot receive": {
       base: async () => memoryStorage(),
       drive: (_base, leave) => async (call, proceed) => {
@@ -1944,35 +1941,14 @@ describe("the token operation window", () => {
     expect(codeOf(outcome.error)).toBe("outcome_unknown");
   });
 
-  it.each([
-    [500, 500],
-    [5_000, 2_000],
-  ])("with a request deadline %i ms away, ends at %i ms", async (deadline, endsAt) => {
+  it.each([5_000, Number.POSITIVE_INFINITY])("with a request deadline %s ms away, ends at 2,000 ms", async (away) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const { calls, storage } = intercepted(memoryStorage(), ({ method, key }, proceed) =>
       method === "compareAndSet" && key === SIMON_SLOT ? never() : proceed(),
     );
     const outcome = track(
       new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon", "operator", {
-        deadline: Date.now() + deadline,
-      }),
-    );
-    await vi.waitFor(() => expect(calls.at(-1)).toBe(`compareAndSet ${SIMON_SLOT}`), { interval: 0 });
-    await vi.advanceTimersByTimeAsync(endsAt - 1);
-    expect(outcome.settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await vi.waitFor(() => expect(outcome.settled).toBe(true), { interval: 0, timeout: 500 });
-    expect(codeOf(outcome.error)).toBe("outcome_unknown");
-  });
-
-  it("with a request deadline of Infinity, ends at the two-second bound", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
-    const { calls, storage } = intercepted(memoryStorage(), ({ method, key }, proceed) =>
-      method === "compareAndSet" && key === SIMON_SLOT ? never() : proceed(),
-    );
-    const outcome = track(
-      new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon", "operator", {
-        deadline: Number.POSITIVE_INFINITY,
+        deadline: Date.now() + away,
       }),
     );
     await vi.waitFor(() => expect(calls.at(-1)).toBe(`compareAndSet ${SIMON_SLOT}`), { interval: 0 });

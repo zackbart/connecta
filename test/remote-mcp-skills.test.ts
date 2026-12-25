@@ -665,8 +665,10 @@ describe("remote MCP Skills transport", () => {
     const ctx = f.context({ signal: controller.signal });
     await expect(f.downstream.list(ctx)).rejects.toThrow();
     expect(f.requests.filter(({ rpc }) => rpc.method === "skills/list")).toHaveLength(1);
-    await f.connector.closeScope?.(ctx);
     await expect(f.downstream.read(skill().uri, ctx)).rejects.toThrow();
+    const ended = f.context();
+    await f.connector.closeScope?.(ended);
+    await expect(f.downstream.read(skill().uri, ended)).rejects.toThrow("scope ended");
     expect(f.requests.filter(({ rpc }) => rpc.method === "resources/read")).toHaveLength(0);
   });
 

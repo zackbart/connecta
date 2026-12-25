@@ -57,7 +57,7 @@ export function sqlEffectContract(open: () => Promise<SqlFixture>): void {
     await db.exec("UPDATE connecta_kv SET value = CAST(x'610080' AS TEXT) WHERE key = ?", "utf8");
     const decoded = await runEdge(native.get("utf8").pipe(Effect.catch((error) => Effect.succeed(error))));
     expect(decoded).toBeInstanceOf(TypeError);
-    expect((decoded as Error).message).toContain("not valid UTF-8");
+    expect((decoded as Error).message).toBe('the stored value of "utf8" is not valid UTF-8');
     const activity = getNativeActivity(db.activity())!;
     expect(await failed(activity.list({ limit: 1, cursor: "!!" }))).toBeInstanceOf(InvalidActivityCursorError);
     for (const sentinel of [new TypeError("sentinel"), { private: "sentinel" }, "sentinel", undefined]) {
@@ -192,7 +192,10 @@ export function sqlEffectContract(open: () => Promise<SqlFixture>): void {
       for (const suffix of ["é", "😀", "\ue000", "%", "_"]) {
         await runEdge(native.set(`prefix:${suffix}`, "\ufefffirst\0last😀", { ttlSeconds: 120 }));
       }
+      await runEdge(native.set("holder", "active", { ttlSeconds: 120 }));
       clock.mockReturnValue(now + 300_000);
+      expect(await runEdge(native.compareAndSet("holder", "active", "still-active", { ttlSeconds: 120 }))).toBe(true);
+      expect(await runEdge(native.get("holder"))).toBe("still-active");
       expect(await runEdge(native.list("prefix:"))).toEqual(
         ["%", "_", "é", "😀", "\ue000"].map((suffix) => `prefix:${suffix}`),
       );

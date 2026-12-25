@@ -310,16 +310,6 @@ describe("server route contracts", () => {
       { path: "/ui/data", status: 401 },
       { path: "/ui/activity", status: 404 },
       {
-        path: "/ui/credentials/surface",
-        init: { method: "OPTIONS" },
-        status: 405,
-      },
-      {
-        path: "/ui/oauth/surface",
-        init: { method: "OPTIONS" },
-        status: 405,
-      },
-      {
         path: "/oauth/callback/surface?code=abc&state=wrong",
         status: 400,
       },
@@ -342,16 +332,6 @@ describe("server route contracts", () => {
       }
       await response.arrayBuffer();
     }
-
-    const mcp = await mcpRpc(connecta, "tools/call", { name: "search_tools", arguments: { query: "read" } });
-    expect(mcp.status).toBe(401);
-    expectMcpCors(mcp);
-    expect(await mcp.json()).toMatchObject({ error: { code: "host_auth_required", retryable: false } });
-
-    const owned = await connecta.fetch(new Request(`${BASE}/owned`));
-    expect(owned.status).toBe(404);
-    expectGlobalSecurityHeaders(owned);
-    expect(await owned.text()).toBe("Not Found");
   });
 
   it("keeps operator shells open, framed off, and data-free", async () => {

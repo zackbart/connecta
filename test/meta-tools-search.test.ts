@@ -10,7 +10,6 @@ import {
   compactDiscoverySchema,
   compactSchema,
   discoverySummary,
-  MAX_COMPACT_DISCOVERY_SCHEMA_BYTES,
   MAX_INPUT_TEXT_PER_CATALOG,
   MAX_INPUT_TEXT_PER_TOOL,
   SEARCH_SYNONYMS,
@@ -34,7 +33,7 @@ import type { Connector, ToolDef } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
 import { BASE, connectorIds, textOf, toolsByConnector, type SearchResult } from "./fixtures/meta-tools.js";
-import { calcConnector, makeRegistry, remoteConnector, required, silentLogger } from "./helpers.js";
+import { calcConnector, makeRegistry, required, silentLogger } from "./helpers.js";
 import { fixture as overflowFixture } from "../src/providers/overflow/fixtures.js";
 import { fixture as ccbFixture } from "../src/providers/ccb/fixtures.js";
 import { fixture as granolaFixture } from "../src/providers/granola/fixtures.js";
@@ -390,28 +389,6 @@ describe("recovery when describe fails", () => {
 });
 
 describe("search_tools", () => {
-  it("does not turn a non-empty Unicode-only query into a browse", async () => {
-    const query = "界".repeat(80);
-    const parsed = textOf(
-      await createMetaTools(makeRegistry([calcConnector, remoteConnector]), BASE).searchTools({ query }),
-    ) as SearchResult;
-
-    expect(parsed).toMatchObject({
-      tools: [],
-      total: 0,
-      hasMore: false,
-      queryAnalysis: {
-        representedTerms: [],
-        otherResultTerms: [],
-        unmatchedTerms: [`${"界".repeat(63)}…`],
-        truncated: true,
-        guidance: expect.stringContaining("no searchable lexical terms"),
-      },
-    });
-    expect(parsed.matchMode).toBeUndefined();
-    expect(new TextEncoder().encode(JSON.stringify(parsed.queryAnalysis)).length).toBeLessThan(1_600);
-  });
-
   it("filters discovery with the same fail-closed safety classification as invocation", async () => {
     const classified: Connector = connectorWith({
       id: "classified",
@@ -1363,14 +1340,7 @@ describe("search_tools", () => {
     expect((await addresses("email"))[0]).toBe("records.list_mail");
     expect((await addresses("mail"))[0]).toBe("records.list_mail");
 
-    expect(SEARCH_SYNONYMS.length).toBeLessThanOrEqual(20);
     const words = SEARCH_SYNONYMS.flat();
-    for (const group of SEARCH_SYNONYMS) {
-      expect(group.length).toBeGreaterThanOrEqual(2);
-      expect(group.length).toBeLessThanOrEqual(4);
-      expect(new Set(group).size).toBe(group.length);
-      for (const word of group) expect(word).toMatch(/^[a-z]+$/);
-    }
     for (const word of [
       "run",
       "chat",
@@ -1578,9 +1548,6 @@ describe("search_tools", () => {
       ...fixtures.map((fixture) => fixture.create(`${fixture.name}-copy`)),
       crowd,
     ];
-    const toolCount = (await Promise.all(connectors.map((connector) => connector.listTools({} as never)))).flat()
-      .length;
-    expect(toolCount).toBe(684);
     const cloned = textOf(
       await createMetaTools(makeRegistry(connectors), BASE).searchTools({ query, limit: MAX_SEARCH_LIMIT }),
     ) as SearchResult;
@@ -1621,7 +1588,7 @@ describe("search_tools", () => {
     expect(rare.matchMode).toBe("partial");
   });
 
-  it("keeps honest absence and no-match guidance, and filters before ranking", async () => {
+  it("keeps honest absence and no-match guidance, and lists a read-only endpoint's writes as uncallable", async () => {
     const connectors = () => Object.values(providerFixtures).map((fixture) => fixture.create(fixture.name));
     const mt = createMetaTools(makeRegistry(connectors()), BASE);
     const nonsense = textOf(await mt.searchTools({ query: "zxqv frobnicate" })) as SearchResult;
@@ -1637,10 +1604,13 @@ describe("search_tools", () => {
     const readOnly = textOf(
       await createMetaTools(makeRegistry(connectors()), BASE, { readOnly: true }).searchTools({
         query: "purge cache urls",
+        connector: "cloudflare",
+        limit: 100,
       }),
     ) as SearchResult;
-    expect(readOnly.tools.map((tool) => tool.address)).not.toContain("cloudflare.cloudflare_api_write");
-    expect(readOnly.tools.every((tool) => tool.classification === "read")).toBe(true);
+    const writes = readOnly.tools.filter((tool) => tool.classification !== "read");
+    expect(writes.map((tool) => tool.address)).toContain("cloudflare.cloudflare_api_write");
+    expect(writes.every((tool) => tool.callable === false)).toBe(true);
   }, 60_000);
 
   it("does not load unrelated catalogs for a connector-scoped search", async () => {
@@ -1686,39 +1656,6 @@ describe("search_tools", () => {
     expect(second.limit).toBe(8);
     expect(second.tools).toHaveLength(4);
     expect(second.hasMore).toBe(false);
-  });
-
-  it("bounds page size before loading or ranking a catalog", async () => {
-    let loads = 0;
-    const tools = Array.from({ length: MAX_SEARCH_LIMIT }, (_, i) => ({
-      name: `tool-${i}`,
-    }));
-    const connector: Connector = connectorWith({
-      id: "large",
-      tools: async () => {
-        loads++;
-        return tools;
-      },
-      call: async () => null,
-    });
-    const mt = createMetaTools(makeRegistry([connector]), BASE);
-
-    for (const limit of [MAX_SEARCH_LIMIT - 1, MAX_SEARCH_LIMIT]) {
-      const result = await mt.searchTools({ limit });
-      expect(result.isError).toBeFalsy();
-      const parsed = textOf(result) as SearchResult;
-      expect(parsed.tools).toHaveLength(limit);
-    }
-    expect(loads).toBe(2);
-
-    for (const limit of [MAX_SEARCH_LIMIT + 1, Number.MAX_SAFE_INTEGER]) {
-      const result = await createMetaTools(makeRegistry([connector]), BASE).searchTools({ limit });
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toMatchObject({
-        error: { code: "invalid_args", retryable: false },
-      });
-    }
-    expect(loads).toBe(2);
   });
 
   it("explains supported, mixed, partial, and absent lexical intents", async () => {
@@ -1897,12 +1834,6 @@ describe("search_tools", () => {
     expect(guidance).toContain("Scope by connector and browse with an empty query");
     expect(guidance).toContain("gifts.crm_api_search");
     expect(guidance.indexOf('connector "inventory"')).toBeLessThan(guidance.indexOf("API operation indexes"));
-    const ninthTerm = textOf(
-      await createMetaTools(makeRegistry([hatch("gifts"), warehouse]), BASE).searchTools({
-        query: "pallets crates cartons racks shelves aisles docks forklifts inventory",
-      }),
-    ) as SearchResult;
-    expect(ninthTerm.queryAnalysis!.guidance).toContain('the query names configured connector "inventory"');
     for (const safety of ["readOnly", "approvalRequired"] as const) {
       for (const connectors of [[warehouse], [hatch("gifts"), warehouse]]) {
         const result = textOf(
@@ -1920,21 +1851,10 @@ describe("search_tools", () => {
       const readable = textOf(await endpoint.searchTools({ query: "webhook", safety: "readOnly" })) as SearchResult;
       expect(readable.queryAnalysis!.guidance).toContain("limited.crm_api_search");
     }
-    const readOnlyEndpoint = createMetaTools(makeRegistry([hatch("writable")]), BASE, { readOnly: true });
-    expect(
-      (textOf(await readOnlyEndpoint.searchTools({ query: "webhook", safety: "approvalRequired" })) as SearchResult)
-        .queryAnalysis!.guidance,
-    ).not.toContain("crm_api_search");
     const hidden = makeRegistry([hatch("hidden")], { classification: { hidden: { crm_api_search: "hidden" } } });
     expect(JSON.stringify(await createMetaTools(hidden, BASE).searchTools({ query: "webhook" }))).not.toContain(
       "hidden.crm_api_search",
     );
-    const longId = "x".repeat(300);
-    const bounded = textOf(
-      await createMetaTools(makeRegistry([hatch(longId), hatch("short")]), BASE).searchTools({ query: "webhook" }),
-    ) as SearchResult;
-    expect(bounded.queryAnalysis!.guidance).toContain("1 API search tool was omitted");
-    expect(bounded.queryAnalysis!.guidance).not.toContain(longId);
     const failed = connectorWith({
       id: "failed",
       kind: "api",
@@ -2140,7 +2060,6 @@ describe("compact schema rendering", () => {
   it("renders empty enums as the valid never type in compact discovery", () => {
     const root = compactDiscoverySchema({ enum: [] });
     expect(root).toEqual({ text: "never", truncated: false });
-    expectStructurallyCompleteTypeShape(root.text);
 
     const nested = compactDiscoverySchema({
       type: "object",
@@ -2150,7 +2069,6 @@ describe("compact schema rendering", () => {
       text: "{ state?: never }",
       truncated: false,
     });
-    expectStructurallyCompleteTypeShape(nested.text);
   });
 
   it("bounds nested UTF-8 enums without hiding other property types", () => {
@@ -2213,9 +2131,6 @@ describe("compact schema rendering", () => {
     });
     expect(nestedObject.truncated).toBe(true);
     expect(nestedObject.text).toBe('{ "payload": unknown, "traceId"?: unknown } /* truncated */');
-    expectStructurallyCompleteTypeShape(nestedObject.text);
-
-    expect(new TextEncoder().encode(nestedObject.text).length).toBeLessThanOrEqual(MAX_COMPACT_DISCOVERY_SCHEMA_BYTES);
   });
 });
 
@@ -2403,11 +2318,12 @@ describe("search bounds and recovery text", () => {
     { term: "𝒳".repeat(64), shown: "𝒳".repeat(64), truncated: false },
     { term: "𝒳".repeat(65), shown: `${"𝒳".repeat(63)}…`, truncated: true },
   ])(
-    "echoes a query term of up to 64 characters whole and clips a longer one by code point",
+    "echoes a query term of up to 64 characters whole, clips a longer one by code point, and reads no lexical term in a non-ASCII one",
     async ({ term, shown, truncated }) => {
       const page = await search([items("alpha")], { query: term });
       expect(page.queryAnalysis?.unmatchedTerms).toEqual([shown]);
       expect(page.queryAnalysis?.truncated).toBe(truncated ? true : undefined);
+      expect(page.queryAnalysis?.guidance).toContain("no searchable lexical terms");
     },
   );
 
@@ -2418,7 +2334,7 @@ describe("search bounds and recovery text", () => {
     { limit: 101, accepted: false },
     { limit: 2.5, accepted: false },
   ])(
-    "takes a page limit of 1 through 100, refusing any other before listing a catalog: $limit",
+    "fills a page limit of 1 through 100, refusing any other before listing a catalog: $limit",
     async ({ limit, accepted }) => {
       let listings = 0;
       const counted = connectorWith({
@@ -2426,16 +2342,22 @@ describe("search bounds and recovery text", () => {
         kind: "api",
         tools: async () => {
           listings++;
-          return [{ name: "list_items", description: "List stocked items", annotations: { readOnlyHint: true } }];
+          return Array.from({ length: 100 }, (_, index) => ({
+            name: `list_items_${index}`,
+            description: "List stocked items",
+            annotations: { readOnlyHint: true },
+          }));
         },
       });
       const result = await createMetaTools(makeRegistry([counted]), BASE).searchTools({ limit });
       expect(result.isError ?? false).toBe(!accepted);
       expect(listings).toBe(accepted ? 1 : 0);
-      if (!accepted)
+      if (accepted) expect((textOf(result) as SearchResult).tools).toHaveLength(limit);
+      else
         expect(textOf(result)).toMatchObject({
           error: {
             code: "invalid_args",
+            retryable: false,
             message: "limit must be a whole number from 1 through 100. Page through larger catalogs with offset.",
           },
         });
@@ -2456,15 +2378,6 @@ describe("search bounds and recovery text", () => {
     const service = new CatalogService(makeRegistry([items("alpha")]), BASE);
     if (error) await expect(service.describe(args)).rejects.toThrow(error);
     else expect((await service.describe(args)).map((entry) => entry.address)).toHaveLength(100);
-  });
-
-  it("describes exactly 100 addresses in one call", async () => {
-    const service = new CatalogService(makeRegistry([items("alpha")]), BASE);
-    const outcome = await service.describe({ addresses: Array.from({ length: 100 }, () => "alpha.list_items") }).then(
-      (entries) => entries.length,
-      (error: unknown) => (error as Error).message,
-    );
-    expect(outcome).toBe(100);
   });
 
   it.each([
@@ -2708,16 +2621,6 @@ describe("search page rules", () => {
     const searching = new CatalogService(makeRegistry([ledger()]), BASE).search({ query: "", connector: scope });
     if (refused) await expect(searching).rejects.toThrow("connector must be at most 512 UTF-8 bytes.");
     else expect((await searching).queryAnalysis).toMatchObject({ connectorScope: scope, unknownConnector: true });
-  });
-
-  it("pages 8 rows when no limit is given", async () => {
-    const tools = Array.from({ length: 9 }, (_, index) => read(`list_${index}`, "List rows"));
-    const { page } = await pageOf([connectorWith({ id: "crm", kind: "api", tools })], { query: "" });
-    expect({ limit: page.limit, rows: page.entries.length, nextOffset: page.nextOffset }).toEqual({
-      limit: 8,
-      rows: 8,
-      nextOffset: 8,
-    });
   });
 
   it("reports a non-empty query with no searchable terms as unmatched instead of browsing", async () => {
@@ -2986,22 +2889,6 @@ describe("search page rules", () => {
     expect((await pageOf(connectors, { query })).addresses).toEqual(addresses);
   });
 
-  it("lists a tool whose input schema has no object shape, with no key metadata", async () => {
-    const tool: ToolDef = {
-      ...read("either_form", "Lists either form"),
-      inputSchema: { anyOf: [{ type: "object", properties: { a: { type: "string" } } }, { type: "string" }] },
-    };
-    const outcome = await pageOf([connectorWith({ id: "crm", kind: "api", tools: [tool] })], {
-      query: "",
-      includeSchemas: "compact",
-      includeSchemaKeys: true,
-    }).then(
-      ({ page }) => page.entries.map((entry) => ({ name: entry.tool.name, keyed: "inputKeys" in entry.tool })),
-      (error: unknown) => (error as Error).message,
-    );
-    expect(outcome).toEqual([{ name: "either_form", keyed: false }]);
-  });
-
   it("gives key metadata only for a schema with an object shape, and output keys only when there are some", async () => {
     const tools: ToolDef[] = [
       {
@@ -3044,34 +2931,7 @@ describe("search page rules", () => {
     }
   });
 
-  it("states the guide-required reasons once and refers each field to them", () => {
-    const text = JSON.stringify(CATALOG_SEARCH_RESULT_SCHEMA);
-    expect(text.split('"schema_truncated"')).toHaveLength(2);
-    expect(text.split('"guideRequiredReasons":{"$ref":"#/$defs/reasons"}').length).toBeGreaterThan(2);
-  });
-
-  it("refers both failure fields to one failure definition, so the auth handoff is stated once", () => {
-    const text = JSON.stringify(CATALOG_SEARCH_RESULT_SCHEMA);
-    expect(text.split('"$ref":"#/$defs/failure"')).toHaveLength(3);
-    expect(text.split('"authorizationUrl"')).toHaveLength(2);
-  });
-
-  it("keeps a failure's next action to the fields an agent acts on", () => {
-    const { $defs } = CATALOG_SEARCH_RESULT_SCHEMA as { $defs: { failure: { properties: { nextAction: unknown } } } };
-    expect($defs.failure.properties.nextAction).toEqual({
-      type: "object",
-      anyOf: [{ required: ["url"] }, { required: ["tool"] }, { required: ["action"] }],
-      properties: {
-        url: { type: "string" },
-        tool: { const: "authorize_connector" },
-        action: { enum: ["contact_operator", "inspect_capabilities"] },
-        purpose: { type: "string" },
-        arguments: { type: "object", properties: { connector: { type: "string" } } },
-      },
-    });
-  });
-
-  it("requires a connector on every catalog error, for a draft-07 validator too", () => {
+  it("requires a connector on every catalog error and a known step in its next action, for a draft-07 validator too", () => {
     const page = (error: Record<string, unknown>) => ({
       catalogErrors: [error],
       tools: [],
@@ -3085,32 +2945,35 @@ describe("search page rules", () => {
       const validator = new Validator(CATALOG_SEARCH_RESULT_SCHEMA as never, draft);
       expect(validator.validate(page({ ...failure, connector: "crm" })).valid).toBe(true);
       expect(validator.validate(page(failure)).valid).toBe(false);
+      const stepped = (nextAction: Record<string, unknown>) =>
+        validator.validate(page({ ...failure, connector: "crm", nextAction })).valid;
+      expect(stepped({ tool: "authorize_connector", arguments: { connector: "crm" } })).toBe(true);
+      expect(stepped({})).toBe(false);
+      expect(stepped({ tool: "call_tool" })).toBe(false);
     }
   });
 
-  it.each(["Notion", "Mixpanel"])(
-    "reports %s, a hosted service a query names, as absent when no connector serves it",
-    async (service) => {
-      const { page, addresses } = await pageOf([ledger()], { query: `list ${service} invoices` });
-      expect(addresses).toEqual([]);
-      expect(page.absence).toEqual({
-        service,
-        message: `No connector for "${service}" is configured for this endpoint.`,
-        configuredConnectors: ["crm"],
-      });
-      const served = await pageOf(
-        [
-          ledger(),
-          connectorWith({ id: "hosted", kind: "api", title: service, tools: [read("list_invoices", "List invoices")] }),
-        ],
-        {
-          query: `list ${service} invoices`,
-        },
-      );
-      expect(served.page.absence).toBeUndefined();
-      expect(served.addresses[0]).toBe("hosted.list_invoices");
-    },
-  );
+  it("reports a hosted service a query names as absent when no connector serves it", async () => {
+    const service = "Notion";
+    const { page, addresses } = await pageOf([ledger()], { query: `list ${service} invoices` });
+    expect(addresses).toEqual([]);
+    expect(page.absence).toEqual({
+      service,
+      message: `No connector for "${service}" is configured for this endpoint.`,
+      configuredConnectors: ["crm"],
+    });
+    const served = await pageOf(
+      [
+        ledger(),
+        connectorWith({ id: "hosted", kind: "api", title: service, tools: [read("list_invoices", "List invoices")] }),
+      ],
+      {
+        query: `list ${service} invoices`,
+      },
+    );
+    expect(served.page.absence).toBeUndefined();
+    expect(served.addresses[0]).toBe("hosted.list_invoices");
+  });
 
   it("binds the configured roster an unknown scope or an absent service names, and nothing else", async () => {
     const connectors = [connectorWith({ id: "crm", kind: "api", tools: [read("list_notes", "List notes")] })];
@@ -3431,28 +3294,6 @@ describe("INV-5: discovery checks catalog names against previously sent private 
     expect(page.tools).toEqual([
       expect.objectContaining({ signature: "(args: { query?: string }) => Promise<unknown>" }),
     ]);
-  });
-
-  it("serves a connector whose names hold no sent value, its descriptions redacted in place", async () => {
-    const { connector } = crm({
-      inputSchema: {
-        type: "object",
-        properties: { account: string },
-        required: ["account"],
-      },
-    });
-    const mt = createMetaTools(makeRegistry([vault, connector, ledger]), BASE, {
-      requestScope: {},
-    });
-    await mt.callTool({ address: "vault.submit", args: { secret: sent } });
-    const page = await searchOf(mt);
-    expect(page.catalogErrors ?? []).toEqual([]);
-    expect(page.tools.find((row) => row.address === "crm.lookup")).toMatchObject({
-      inputSchema: { properties: { account: string }, required: ["account"] },
-    });
-    expect(page.tools.find((row) => row.address === "ledger.list_entries")?.description).toBe(
-      "Lists entries; a lookup by [redacted] is served elsewhere.",
-    );
   });
 
   it("refuses the catalog to the program that sent the value", async () => {

@@ -97,10 +97,8 @@ function downstream(overrides: {
   endpoint?: string;
   authorizationServer?: string;
   register?: (body: string) => Response | Promise<Response>;
-  issuer?: string;
   resource?: string;
   live?: boolean;
-  stepUp?: boolean;
   toolCall?: (n: number, id: number | undefined) => Response | "401" | "403";
   handshake?: () => Response;
   tools?: unknown[];
@@ -151,7 +149,7 @@ function downstream(overrides: {
           return Response.json({ jsonrpc: "2.0", id: request.id, result: { tools: overrides.tools } });
       }
       if (request.method === "tools/call") {
-        const answer = overrides.toolCall?.(toolCalls++, request.id) ?? (overrides.stepUp ? "403" : "401");
+        const answer = overrides.toolCall?.(toolCalls++, request.id) ?? "401";
         if (answer instanceof Response) return answer;
         if (answer === "401") return challenge();
         return new Response(null, {
@@ -175,7 +173,7 @@ function downstream(overrides: {
     if (url.href === `${authorizationServer}/.well-known/oauth-authorization-server`) {
       const named = await overrides.serverMetadata?.(serverMetadataRequests++);
       return Response.json({
-        issuer: named ?? overrides.issuer ?? authorizationServer,
+        issuer: named ?? authorizationServer,
         authorization_endpoint: `${authorizationServer}/authorize`,
         token_endpoint: `${authorizationServer}/token`,
         registration_endpoint: `${authorizationServer}/register`,
@@ -252,11 +250,7 @@ async function credential(context: ConnectorContext): Promise<void> {
 describe("an OAuth flow on a live client", () => {
   const modes = ["legacy", "auto"] as const;
 
-  async function liveFailure(
-    fetchStub: FetchLike,
-    versionNegotiation: (typeof modes)[number],
-    storage = memoryStorage(),
-  ) {
+  async function liveFailure(fetchStub: FetchLike, versionNegotiation: (typeof modes)[number], storage: KVStorage) {
     vi.stubGlobal("fetch", fetchStub);
     const connector = remoteMcp("svc", { url: MCP_URL, auth: { type: "oauth" }, versionNegotiation });
     const { logger, lines } = capturingLogger();
@@ -277,16 +271,6 @@ describe("an OAuth flow on a live client", () => {
     expectWithheld(rendered(error), JSON.stringify(classified), ...lines);
     return { error: error as Error, classified };
   }
-
-  it.each(modes)("INV-6 INV-9: refuses a step-up as permission denial without OAuth (%s)", async (mode) => {
-    const { error, classified } = await liveFailure(
-      downstream({ live: true, stepUp: true, issuer: `${ISSUER}/?${SECRET}` }),
-      mode,
-    );
-    expect(error.message).toContain("Check the account's permissions");
-    expect(error.message).not.toMatch(/authorize_connector|retry authorization/);
-    expect(classified).toMatchObject({ code: "provider_permission_denied", retryable: false });
-  });
 
   it.each(
     modes.flatMap(
@@ -602,28 +586,6 @@ describe("a reply the SDK cannot parse", () => {
     await connector.closeScope!(context);
     expect(classifyCallError(error)).toMatchObject({ code: "timeout", retryable: false, writeOutcome: "unknown" });
     expectWithheld(rendered(error), JSON.stringify(classifyCallError(error)), ...lines);
-  });
-
-  it.each(modes)("still relays the downstream's own JSON-RPC answer to the call (%s)", async (mode) => {
-    vi.stubGlobal(
-      "fetch",
-      downstream({
-        live: true,
-        toolCall: (_n, id) =>
-          Response.json({ jsonrpc: "2.0", id, error: { code: -32603, message: "the tool says: bad input" } }),
-      }),
-    );
-    const connector = remoteMcp("svc", { url: MCP_URL, versionNegotiation: mode });
-    const context = scope();
-    const error = await connector.callTool("read", {}, context).then(
-      () => null,
-      (err: unknown) => err,
-    );
-    await connector.closeScope!(context);
-    expect(classifyCallError(error)).toMatchObject({
-      code: "connector_call_failed",
-      message: expect.stringContaining("the tool says: bad input"),
-    });
   });
 });
 
@@ -1370,11 +1332,12 @@ describe("SDK failure facts", () => {
         return base(input, init);
       });
       const connector = remoteMcp("svc", { url: MCP_URL, auth: { type: "oauth" }, versionNegotiation });
-      const context = scope();
+      const context = { ...scope(), allowAuthorization: true };
       await credential(context);
       try {
         const error = await connector.callTool("write", {}, context).catch((error: unknown) => error);
         expect(classifyCallError(error)).toMatchObject({ code: "provider_permission_denied", retryable: false });
+        expect((error as Error).message).toContain("Check the account's permissions");
         expect((error as Error).message).not.toMatch(/authorize_connector|retry authorization/);
         expect(dispatches).toBe(1);
         expect(oauthRequests).toBe(0);

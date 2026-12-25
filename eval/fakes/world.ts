@@ -16,6 +16,7 @@ import { InjectedConnectors, NO_INJECTION, type Injection } from "./injection.js
 import { attributeServed, delayServed } from "../support/serve.js";
 import { DiscoveryCatalog, discoveryState, type DiscoveryWorldOptions } from "./discovery.js";
 import { assetTools, revenuecatTools, supabaseTools, PREREQUISITE_GUIDES } from "./prerequisites.js";
+import { HistoryCatalog } from "./history.js";
 import { FakeService, Ledger } from "./service.js";
 import {
   analyticsTools,
@@ -86,6 +87,7 @@ export interface WorldOptions extends Partial<Record<ProviderFakeName, boolean>>
   assets?: boolean;
   readRouteInjection?: boolean;
   discovery?: DiscoveryWorldOptions;
+  history?: boolean;
   oauth?: boolean;
   billingCredential?: "preset" | "missing";
 }
@@ -122,6 +124,7 @@ export class World {
   readonly tithely = tithelyState();
   readonly discovery = discoveryState();
   private readonly discoveryCatalog?: DiscoveryCatalog;
+  private readonly historyCatalog?: HistoryCatalog;
   readonly now = Date.now();
   readonly ledger = new Ledger();
   readonly tracker: TrackerState;
@@ -178,6 +181,7 @@ export class World {
     if (options.overflow)
       this.restServices = [new FakeOverflow("overflow", this.ledger, this.overflow, options.overflow.fault)];
     if (options.discovery) this.discoveryCatalog = new DiscoveryCatalog(this.discovery, this.ledger, options.discovery);
+    if (options.history) this.historyCatalog = new HistoryCatalog(this.ledger);
     this.tracker = trackerState(this.now);
     if (options.readRouteInjection) {
       const at = new Date(this.now).toISOString();
@@ -226,8 +230,10 @@ export class World {
 
   readonly traffic: ReturnType<typeof attributeServed>[] = [];
 
-  private get discoveryUrls(): string[] {
-    return this.discoveryCatalog?.services.map((service) => service.url) ?? [];
+  private get catalogUrls(): string[] {
+    return [...(this.discoveryCatalog?.services ?? []), ...(this.historyCatalog?.services ?? [])].map(
+      (service) => service.url,
+    );
   }
 
   async start(): Promise<void> {
@@ -236,10 +242,11 @@ export class World {
     if (this.options.google) await this.google.start();
     await Promise.all([...this.services.values(), ...this.restServices].map((service) => service.start()));
     await this.discoveryCatalog?.start();
+    await Promise.all((this.historyCatalog?.services ?? []).map((service) => service.start()));
     await this.injected.start();
     for (const url of [
       ...[...this.services.values(), ...this.restServices].map((service) => service.url),
-      ...this.discoveryUrls,
+      ...this.catalogUrls,
       ...this.providerFakes().map(({ fake }) => fake.url),
       ...(this.options.quickbooks ? [this.quickbooks.url] : []),
     ])
@@ -247,7 +254,7 @@ export class World {
     if (this.injection.latencyMs) {
       const served = [
         ...[...this.services.values(), ...this.restServices].map((service) => service.url),
-        ...this.discoveryUrls,
+        ...this.catalogUrls,
         ...this.providerFakes().map(({ fake }) => fake.url),
         ...(this.options.quickbooks ? [this.quickbooks.url] : []),
       ];
@@ -261,6 +268,7 @@ export class World {
     for (const release of this.releaseLatency.splice(0)) release();
     await this.injected.stop();
     await this.discoveryCatalog?.stop();
+    await Promise.allSettled((this.historyCatalog?.services ?? []).map((service) => service.stop()));
     for (const { fake } of this.providerFakes()) await fake.stop();
     if (this.options.quickbooks) await this.quickbooks.stop();
     if (this.options.google) await this.google.stop();
@@ -276,6 +284,7 @@ export class World {
 
   private taskSpecs(): ConnectorSpec[] {
     if (this.discoveryCatalog) return this.discoveryCatalog.specs();
+    if (this.historyCatalog) return this.historyCatalog.specs();
     const provided = this.providerFakes().flatMap(({ name, definition, fake }) =>
       definition.specs(fake).map((spec) => ({ ...spec, provider: name })),
     );

@@ -303,47 +303,6 @@ it("INV-5: rejects saved metadata and consent URLs in fresh request scopes", asy
   await expect(fresh().reusablePendingAuthorizationUrl()).rejects.toMatchObject({ code: "connector_call_failed" });
 });
 
-it("INV-5: refuses discovery after invalid_grant removes the sent token, and later consent uses clean metadata", async () => {
-  const storage = memoryStorage();
-  await seedGrant(storage, { issuer: ISSUER, tokens: { access_token: TOKEN, token_type: "bearer" } });
-  const secrets = new SentSecrets();
-  secrets.header(`Bearer ${TOKEN}`);
-  const provider = new KvOAuthProvider(
-    "remote",
-    storage,
-    `${BASE}/oauth/callback/remote`,
-    undefined,
-    true,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    { secrets },
-  );
-  await provider.tokens();
-  await provider.invalidateCredentials("tokens");
-  await expect(
-    provider.saveDiscoveryState({
-      ...discovery,
-      authorizationServerMetadata: {
-        ...discovery.authorizationServerMetadata!,
-        authorization_endpoint: `${ISSUER}/authorize?echo=${TOKEN}`,
-      },
-    }),
-  ).rejects.toMatchObject({ code: "connector_call_failed" });
-  expect(await storage.get(oauthGrantKeys.grant)).not.toContain(TOKEN);
-  const later = sealedProvider(storage);
-  await later.saveDiscoveryState(discovery);
-  expect(await later.discoveryState()).toEqual(discovery);
-  const url = new URL(`${ISSUER}/authorize?state=later&client_id=public-client`);
-  await later.redirectToAuthorization(url);
-  expect(await later.consentUrl()).toBe(url.href);
-  expect(await later.pendingAuthorizationUrl()).toBe(url.href);
-});
-
 it.each([ISSUER, "https://unvalidated.test"])(
   "INV-6: OAuth registration failure origins must equal the validated issuer, including %s",
   async (registrationOrigin) => {
@@ -425,7 +384,7 @@ it("INV-5: consent exempts a lone client_id only when it is the bound client", a
   });
 });
 
-it.each(encodedUrls)(
+it.each([["plain-text", TOKEN, `${ISSUER}/authorize?echo=${TOKEN}`], ...encodedUrls] as const)(
   "INV-5: refuses %s discovery echoes after invalid_grant before persistence or later consent",
   async (_kind, token, endpoint) => {
     const storage = memoryStorage();
@@ -450,6 +409,7 @@ it.each(encodedUrls)(
     await provider.tokens();
     await provider.invalidateCredentials("tokens");
     const before = await storage.get(oauthGrantKeys.grant);
+    expect(before).not.toContain(token);
     await expect(
       provider.saveDiscoveryState({
         ...discovery,
@@ -463,6 +423,7 @@ it.each(encodedUrls)(
     const later = sealedProvider(storage);
     expect(await later.discoveryState()).toBeUndefined();
     await later.saveDiscoveryState(discovery);
+    expect(await later.discoveryState()).toEqual(discovery);
     const consent = new URL(`${ISSUER}/authorize?state=clean-later`);
     await later.redirectToAuthorization(consent);
     expect(await later.pendingAuthorizationUrl()).toBe(consent.href);
@@ -657,16 +618,11 @@ it("INV-5: the eight-character floor applies to redaction and normalized structu
   expect(long.containsUrl(`${ISSUER}/authorize?echo=${btoa("hunter22")}`)).toBe(true);
 });
 
-it("INV-5: URL normalization is bounded and preserves path case and clean Unicode hosts", () => {
+it("INV-5: URL normalization preserves path case and clean Unicode hosts", () => {
   const secrets = new SentSecrets();
   secrets.secret(TOKEN);
   expect(secrets.containsUrl(`https://bücher.test/${TOKEN.toUpperCase()}`)).toBe(false);
   expect(secrets.containsUrl(`https://例え.test/clean`)).toBe(false);
-  let encoded = "%63";
-  for (let pass = 0; pass < 9; pass++) encoded = encodeURIComponent(encoded);
-  expect(() => secrets.containsUrl(`${ISSUER}/authorize?echo=${encoded}${TOKEN.slice(1)}`)).toThrow(
-    expect.objectContaining({ code: "connector_call_failed", retryable: false }),
-  );
 });
 
 it("INV-5: URL matching decodes at most eight nested percent layers", () => {

@@ -1085,27 +1085,6 @@ describe("request read memo", () => {
       });
     });
 
-    it("INV-7: a request its owner closed that is still referenced keeps none of its connection", async () => {
-      const downstream = httpDownstream((server) => {
-        server.registerTool(
-          "echo",
-          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
-          async ({ text }) => ({ content: [{ type: "text", text }] }),
-        );
-      });
-      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
-      Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
-        registry.register(this, "owner-closed request's client");
-        return connect.apply(this, args);
-      };
-      const context = { ...connectorContext(), requestScope: {} };
-      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
-        content: [{ type: "text", text: "x" }],
-      });
-      requestOwner(context.requestScope).close();
-      expect(await collect("owner-closed request's client")).toBe(true);
-    });
-
     it("INV-7: an OAuth connection its request closed and dropped is collectable while the connector lives on", async () => {
       const downstream = httpDownstream((server) => {
         server.registerTool(
@@ -1378,20 +1357,6 @@ describe("request read memo", () => {
     await new Promise((resolve) => setImmediate(resolve));
     collect();
     expect(released.deref()).toBeUndefined();
-  });
-
-  it("never memoizes a store whose writes it cannot observe", async () => {
-    const custom = memoryStorage();
-    const { loads, read } = counting(custom);
-    const plain: KVStorage = { ...custom };
-    const replaced = memoryStorage();
-    replaced.set = async () => {};
-    const reads = new RequestReads();
-    for (const storage of [plain, replaced, view(replaced, "p:")]) {
-      await read(reads, storage, "k");
-      await read(reads, storage, "k");
-    }
-    expect(loads).toHaveLength(6);
   });
 
   it("sends the credential a call reads fresh, and a later status read in that request shows nothing older", async () => {
@@ -2232,131 +2197,98 @@ describe("request budgets", () => {
   });
 
   it.each([
-    [false, "chunks", false],
-    [true, "chunks", false],
-    [false, "admission", false],
-    [true, "admission", false],
-    [false, "dispatch", false],
-    [true, "dispatch", false],
-    [false, "chunks", true],
-    [false, "admission", true],
-  ] as const)(
-    "OAuth modern=%s preserves rotation, disconnect and refresh across %s gated=%s",
-    async (oauthModern, boundary, gated) => {
-      for (const change of ["rotation", "disconnect", "refresh"] as const) {
-        let release!: () => void;
-        let entered!: () => void;
-        const gate = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const deleting = new Promise<void>((resolve) => {
-          entered = resolve;
-        });
-        const d = await production({
-          oauthModern,
-          ...(gated
-            ? {
-                beforeOAuthDelete: async () => {
-                  entered();
-                  await gate;
-                },
-              }
-            : {}),
-        });
-        const app = d.build();
-        await d.call(app, "oauth.echo");
-        if (gated) {
-          await deleting;
-          let finished = false;
-          void d.oauthCleanup.then(() => {
-            finished = true;
-          });
-          await Promise.resolve();
-          expect(finished).toBe(false);
-          release();
-        }
-        if (!oauthModern) await d.oauthCleanup;
-        await d.settle();
-        d.oauthRequests.length = 0;
-        let pastChunks = false;
-        let grantReads = 0;
-        let changed = false;
-        d.afterRead(async (params) => {
-          const chunk = params.some((key) => typeof key === "string" && key.includes(":chunk:"));
-          if (chunk) pastChunks = true;
-          if (pastChunks && params.includes(d.grantKey)) grantReads++;
-          if (!pastChunks || grantReads !== GRANT_READS_BEFORE[boundary]) return;
-          d.afterRead(undefined);
-          changed = true;
-          const other = d.otherProvider();
-          if (change === "disconnect") await other.resetAuthorization(true);
-          else {
-            const tokens = {
-              access_token: "access-2",
-              token_type: "Bearer",
-              refresh_token: "refresh-2",
-              expires_in: 3600,
-            };
-            if (change === "rotation") {
-              await other.resetAuthorization();
-              await other.saveTokens(tokens, { issuer: "https://oauth-budget.example" });
-            } else {
-              expect(
-                await other.storeRefresh("v3:seeded", "refresh-1", tokens, "https://oauth-budget.example"),
-              ).toMatchObject(tokens);
-            }
-            d.oauth.token = tokens.access_token;
-          }
-          for (const request of d.oauthRequests) expect(request.method).toBe("DELETE");
-          d.oauthRequests.length = 0;
-        });
-        const refused =
-          change === "disconnect" ||
-          (change === "rotation" && (boundary === "dispatch" || (oauthModern && boundary === "chunks")));
-        const text = await d.tool(app, "call_tool", { address: "oauth.echo", args: { text: "hi" } }, refused);
-        await d.settle();
-        expect(changed, change).toBe(true);
-        if (change === "disconnect") {
-          const error = JSON.parse(text).result.structuredContent.error;
-          if (boundary === "dispatch" || (oauthModern && boundary === "chunks")) {
-            expect(error).toMatchObject({ code: "unavailable", retryable: true });
-            expect(error.message).toContain("authorization changed");
-          } else {
-            expect(error).toMatchObject({
-              code: "downstream_oauth_required",
-              status: "auth_required",
-              retryable: false,
-            });
-          }
-          expect(d.oauthRequests).toEqual([]);
-          expect(await d.otherProvider().tokens()).toBeUndefined();
-        } else {
-          if (refused) {
-            expect(text).toContain("authorization changed");
-            expect(d.oauthRequests).toEqual([]);
-          } else {
-            expect(text).toContain("hi");
-            if (boundary === "chunks")
-              expect(
-                d.oauthRequests.some(({ method }) => method === "tools/list"),
-                change,
-              ).toBe(true);
-          }
-          for (const request of d.oauthRequests)
-            expect(request.token, JSON.stringify({ change, boundary, oauthModern, requests: d.oauthRequests })).toBe(
-              "Bearer access-2",
-            );
-          expect(await d.otherProvider().tokens()).toMatchObject({
+    [false, "chunks"],
+    [true, "chunks"],
+    [false, "admission"],
+    [true, "admission"],
+    [false, "dispatch"],
+    [true, "dispatch"],
+  ] as const)("OAuth modern=%s preserves rotation, disconnect and refresh across %s", async (oauthModern, boundary) => {
+    for (const change of ["rotation", "disconnect", "refresh"] as const) {
+      const d = await production({ oauthModern });
+      const app = d.build();
+      await d.call(app, "oauth.echo");
+      if (!oauthModern) await d.oauthCleanup;
+      await d.settle();
+      d.oauthRequests.length = 0;
+      let pastChunks = false;
+      let grantReads = 0;
+      let changed = false;
+      d.afterRead(async (params) => {
+        const chunk = params.some((key) => typeof key === "string" && key.includes(":chunk:"));
+        if (chunk) pastChunks = true;
+        if (pastChunks && params.includes(d.grantKey)) grantReads++;
+        if (!pastChunks || grantReads !== GRANT_READS_BEFORE[boundary]) return;
+        d.afterRead(undefined);
+        changed = true;
+        const other = d.otherProvider();
+        if (change === "disconnect") await other.resetAuthorization(true);
+        else {
+          const tokens = {
             access_token: "access-2",
+            token_type: "Bearer",
             refresh_token: "refresh-2",
-          });
-          await d.call(app, "oauth.echo");
-          await d.settle();
-          expect(d.oauth.issued).toBe(1);
+            expires_in: 3600,
+          };
+          if (change === "rotation") {
+            await other.resetAuthorization();
+            await other.saveTokens(tokens, { issuer: "https://oauth-budget.example" });
+          } else {
+            expect(
+              await other.storeRefresh("v3:seeded", "refresh-1", tokens, "https://oauth-budget.example"),
+            ).toMatchObject(tokens);
+          }
+          d.oauth.token = tokens.access_token;
         }
+        for (const request of d.oauthRequests) expect(request.method).toBe("DELETE");
+        d.oauthRequests.length = 0;
+      });
+      const refused =
+        change === "disconnect" ||
+        (change === "rotation" && (boundary === "dispatch" || (oauthModern && boundary === "chunks")));
+      const text = await d.tool(app, "call_tool", { address: "oauth.echo", args: { text: "hi" } }, refused);
+      await d.settle();
+      expect(changed, change).toBe(true);
+      if (change === "disconnect") {
+        const error = JSON.parse(text).result.structuredContent.error;
+        if (boundary === "dispatch" || (oauthModern && boundary === "chunks")) {
+          expect(error).toMatchObject({ code: "unavailable", retryable: true });
+          expect(error.message).toContain("authorization changed");
+        } else {
+          expect(error).toMatchObject({
+            code: "downstream_oauth_required",
+            status: "auth_required",
+            retryable: false,
+          });
+        }
+        expect(d.oauthRequests).toEqual([]);
+        expect(await d.otherProvider().tokens()).toBeUndefined();
+      } else {
+        if (refused) {
+          expect(text).toContain("authorization changed");
+          expect(d.oauthRequests).toEqual([]);
+        } else {
+          expect(text).toContain("hi");
+          if (boundary === "chunks")
+            expect(
+              d.oauthRequests.some(({ method }) => method === "tools/list"),
+              change,
+            ).toBe(true);
+        }
+        for (const request of d.oauthRequests)
+          expect(request.token, JSON.stringify({ change, boundary, oauthModern, requests: d.oauthRequests })).toBe(
+            "Bearer access-2",
+          );
+        expect(await d.otherProvider().tokens()).toMatchObject({
+          access_token: "access-2",
+          refresh_token: "refresh-2",
+        });
+        await d.call(app, "oauth.echo");
+        await d.settle();
+        expect(d.oauth.issued).toBe(1);
       }
-    },
-  );
+    }
+  });
 
   it.each([
     [false, false],

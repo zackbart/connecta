@@ -14,18 +14,6 @@ import type { JsonSchema } from "../src/types.js";
 import { PRIVATE_MARKER } from "./fixtures/private-arguments.js";
 
 describe("sensitive argument echoes", () => {
-  it("fails closed on schema traversal limits (INV-5)", () => {
-    let schema: JsonSchema = { writeOnly: true };
-    let args: unknown = PRIVATE_MARKER;
-    for (let i = 0; i < 40; i++) {
-      schema = { properties: { child: schema } };
-      args = { child: args };
-    }
-    expect(echoedCallArgs(args, schema)).toEqual({ argsRedacted: true });
-    const wide = { properties: Object.fromEntries(Array.from({ length: 2100 }, (_, i) => [String(i), {}])) };
-    expect(echoedCallArgs({ secret: PRIVATE_MARKER }, wide)).toEqual({ argsRedacted: true });
-  });
-
   it("compiles a schema up to 32 levels deep and 2,048 subschemas, and withholds the whole echo one past either (INV-5)", () => {
     const nested = (levels: number): JsonSchema => {
       let schema: JsonSchema = { writeOnly: true };
@@ -242,21 +230,6 @@ describe("classifyCallError", () => {
     expect(details.validation?.issues[0]).not.toHaveProperty("code");
     expect(details).not.toHaveProperty("repair");
   });
-
-  it("INV-6: untyped prose never decides code or retryability", () => {
-    expect(classifyCallError(new Error("request timed out"))).toMatchObject({
-      code: "connector_call_failed",
-      retryable: false,
-    });
-    expect(classifyCallError(new Error("HTTP 503"))).toMatchObject({
-      code: "connector_call_failed",
-      retryable: false,
-    });
-    expect(classifyCallError(new Error("no such record"))).toMatchObject({
-      code: "connector_call_failed",
-      retryable: false,
-    });
-  });
 });
 
 describe("framingError", () => {
@@ -319,7 +292,13 @@ it("reads runtime codes without consulting messages or unstructured causes", () 
 });
 
 it("INV-6: runtime facts classify transport errors independently of prose", () => {
-  for (const message of ["safe", "timeout temporarily rate limit 429 503"]) {
+  for (const message of [
+    "safe",
+    "timeout temporarily rate limit 429 503",
+    "request timed out",
+    "HTTP 503",
+    "no such record",
+  ]) {
     expect(classifyCallError(Object.assign(new Error(message), { code: "ECONNRESET" }))).toMatchObject({
       code: "unavailable",
       retryable: true,

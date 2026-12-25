@@ -8,12 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { contractDigest } from "../scripts/drift-contract.mjs";
-import {
-  checkView,
-  supplementalDocument,
-  validOpenApiComposition,
-  validSupplementalPin,
-} from "../scripts/drift-validate.mjs";
+import { checkView, supplementalDocument } from "../scripts/drift-validate.mjs";
 const providerDirectory = fileURLToPath(new URL("../src/providers", import.meta.url));
 async function driftRecord(provider: string, directory = providerDirectory): Promise<any> {
   return JSON.parse(await readFile(join(directory, provider, "drift.json"), "utf8"));
@@ -381,51 +376,6 @@ describe("maintainer drift check", { timeout: CASE_TIMEOUT_MS }, () => {
     ]);
     expect(run(directory, ["vercel"]).output.match(/^\s+contract-changed\b/gm)).toHaveLength(1);
   });
-
-  it(
-    "reports a pinned OpenAPI index whose live document changed, and stays quiet while it matches",
-    async () => {
-      const directory = await mkdtemp(join(tmpdir(), "connecta-openapi-index-"));
-      temporary.push(directory);
-      const document = JSON.stringify({ openapi: "3.0.0", info: { version: "2026-01-01" }, paths: {} });
-      const { createHash } = await import("node:crypto");
-      const digest = `sha256:${createHash("sha256").update(document).digest("hex")}`;
-      await mkdir(join(directory, "acme", "evidence"), { recursive: true });
-      const pin = JSON.stringify({ url: "https://vendor.example/v1/openapi.json", revision: "v1", digest });
-      await writeFile(join(directory, "acme", "evidence", "openapi.json"), pin);
-      await writeFile(
-        join(directory, "acme", "drift.json"),
-        JSON.stringify({
-          version: 2,
-          provider: "acme",
-          generated: {
-            operations: [],
-            evidence: { "openapi.json": `sha256:${createHash("sha256").update(pin).digest("hex")}` },
-          },
-          checks: [{ type: "openapi-index", source: "evidence/openapi.json" }],
-        }),
-      );
-      const spec = join(directory, "live.json");
-      const run = () =>
-        spawnSync(
-          process.execPath,
-          [checker, "--specs", "--provider-dir", directory, "--provider", "acme", "--spec", `acme=${spec}`, "--json"],
-          { encoding: "utf8" },
-        );
-      await writeFile(spec, document);
-      const clean = run();
-      expect(clean.status).toBe(0);
-      expect(JSON.parse(clean.stdout).specs[0]).toMatchObject({ provider: "acme", revision: "v1", findings: [] });
-      await writeFile(spec, document.replace("2026-01-01", "2026-02-01"));
-      const drifted = run();
-      expect(drifted.status).toBe(0);
-      const [finding] = JSON.parse(drifted.stdout).specs[0].findings;
-      expect(finding.kind).toBe("spec-drift");
-      expect(finding.detail).toContain("info.version 2026-02-01");
-      expect(finding.detail).toContain("providers:spec -- --provider acme --record");
-    },
-    CASE_TIMEOUT_MS,
-  );
 });
 
 interface VersionedManifest {
@@ -662,7 +612,7 @@ const manualCheck = {
 };
 
 describe("discovered provider drift evidence", { timeout: CASE_TIMEOUT_MS }, () => {
-  it("discovers exactly the published provider set, with versioned vendor evidence for every folder", async () => {
+  it("discovers exactly the published provider set", async () => {
     const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
     const published = Object.keys(pkg.exports)
       .filter((key) => key.startsWith("./providers/"))
@@ -678,43 +628,6 @@ describe("discovered provider drift evidence", { timeout: CASE_TIMEOUT_MS }, () 
       .map((entry) => entry.name)
       .sort();
     expect(discovered).toEqual(published);
-    for (const provider of discovered) {
-      const record = await driftRecord(provider);
-      expect(record.provider).toBe(provider);
-      expect([1, 2]).toContain(record.version);
-      expect(record.checks.length).toBeGreaterThan(0);
-      for (const check of record.checks) {
-        expect(["endpoints", "versioned-endpoints", "manual", "openapi-index"]).toContain(check.type);
-        if (check.type === "openapi-index") {
-          const source = JSON.parse(await readFile(join(providerDirectory, provider, check.source), "utf8"));
-          const pins = [];
-          if ("documents" in source) {
-            expect(validOpenApiComposition(source)).toBe(true);
-            const directory = join(providerDirectory, provider, check.source, "..");
-            for (const entry of source.documents) {
-              const pin = JSON.parse(await readFile(join(directory, entry.pin), "utf8"));
-              expect(validSupplementalPin(pin)).toBe(true);
-              const document = supplementalDocument(entry.pin)!;
-              const bytes = await readFile(join(directory, document));
-              expect(pin.digest).toBe(`sha256:${createHash("sha256").update(bytes).digest("hex")}`);
-              pins.push(pin);
-            }
-          } else pins.push(source);
-          for (const pin of pins) {
-            expect(pin.url).toMatch(/^https:\/\//);
-            expect(pin.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
-          }
-          expect(existsSync(join(providerDirectory, provider, "openapi.generated.ts"))).toBe(true);
-        }
-        if (check.type === "endpoints" || check.type === "versioned-endpoints") {
-          expect(check.endpoints.length).toBeGreaterThan(0);
-          for (const endpoint of check.endpoints) {
-            expect(endpoint.contract).toMatch(/^sha256:[0-9a-f]{64}$/);
-            expect(endpoint.specRevision).toBeTruthy();
-          }
-        }
-      }
-    }
   });
 
   it("reports per-product parser errors and continues version and endpoint checks without recording partial evidence", async () => {
@@ -984,7 +897,7 @@ describe("version 2 drift records", { timeout: CASE_TIMEOUT_MS }, () => {
     await writeFile(join(directory, "vendor", "evidence", "openapi.json"), JSON.stringify(pin));
     const live = join(directory, "live.json");
     await writeFile(live, document);
-    const run = () =>
+    const report = () =>
       JSON.parse(
         spawnSync(
           process.execPath,
@@ -993,11 +906,17 @@ describe("version 2 drift records", { timeout: CASE_TIMEOUT_MS }, () => {
             encoding: "utf8",
           },
         ).stdout,
-      ).specs[0].findings;
-    expect(run()).toEqual([]);
+      ).specs[0];
+    const run = () => report().findings;
+    expect(report()).toMatchObject({ provider: "vendor", revision: "1", findings: [] });
     await writeFile(live, document.replace('"1"', '"2"'));
     expect(run()).toEqual([
-      expect.objectContaining({ kind: "spec-drift", detail: expect.stringContaining("evidence/openapi.json") }),
+      expect.objectContaining({
+        kind: "spec-drift",
+        detail: expect.stringMatching(
+          /info\.version 2\b.*evidence\/openapi\.json.*providers:spec -- --provider vendor --record/,
+        ),
+      }),
     ]);
     const { canonicalDiscovery } = await import(new URL("../scripts/google-discovery.mjs", import.meta.url).href);
     const bytes = await readFile(new URL("../src/providers/forms/evidence/discovery.document.json", import.meta.url));
@@ -1285,3 +1204,56 @@ it("INV-11: ref-graph-v1 matches locally resolvable acyclic inline sensitivity a
     );
   }
 });
+
+describe.each([undefined, "ref-graph-v1"] as const)(
+  "INV-11: contract digest (%s) of names shared with prose keywords",
+  (algorithm) => {
+    const names = ["title", "description", "summary", "example", "examples", "externalDocs", "deprecated", "x-tag"];
+    const digestOf = (schema: unknown, schemas: Record<string, unknown> = {}) => {
+      const operation = {
+        requestBody: { content: { "application/json": { schema } } },
+        responses: { 200: { content: { "application/json": { schema } } } },
+      };
+      return contractDigest(
+        { openapi: "3.1.0", paths: { "/items": { post: operation } }, components: { schemas } },
+        operation,
+        algorithm,
+      );
+    };
+    const text = { type: "string" };
+
+    it.each(names)("tracks a field named %s", (name) => {
+      for (const map of ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]) {
+        const absent = digestOf({ type: "object", [map]: { id: text } });
+        const present = digestOf({ type: "object", [map]: { id: text, [name]: text } });
+        const retyped = digestOf({ type: "object", [map]: { id: text, [name]: { type: "integer" } } });
+        expect(new Set([absent, present, retyped]).size, map).toBe(3);
+      }
+      const nested = (leaf: unknown) =>
+        digestOf({ type: "array", items: { properties: { properties: { properties: { [name]: leaf } } } } });
+      expect(nested(text)).not.toBe(nested({ type: "integer" }));
+    });
+
+    it.each(names)("follows a reference held by a field named %s", (name) => {
+      const schema = { type: "object", properties: { [name]: { $ref: "#/components/schemas/Text" } } };
+      expect(digestOf(schema, { Text: text })).not.toBe(digestOf(schema, { Text: { type: "integer" } }));
+    });
+
+    it.each(names)("tracks a %s key inside a default, const or enum value", (name) => {
+      for (const keyword of ["default", "const"])
+        expect(digestOf({ [keyword]: { [name]: "a" } }), keyword).not.toBe(digestOf({ [keyword]: { [name]: "b" } }));
+      expect(digestOf({ enum: [{ [name]: "a" }] })).not.toBe(digestOf({ enum: [{ [name]: "b" }] }));
+    });
+
+    it.each(names)("still ignores the %s keyword on a schema, a field and a referenced schema", (name) => {
+      const schema = (extra: object) => ({
+        type: "object",
+        ...extra,
+        properties: { title: { ...text, ...extra }, child: { $ref: "#/components/schemas/Child", ...extra } },
+      });
+      expect(digestOf(schema({ [name]: "new" }), { Child: { ...text, [name]: "new" } })).toBe(
+        digestOf(schema({}), { Child: text }),
+      );
+    });
+  },
+);

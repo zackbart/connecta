@@ -1045,6 +1045,8 @@ export async function checkReadDeadlineUtilities(executor: Executor): Promise<vo
 }
 
 export async function checkReadDeadlineCancels(executor: Executor): Promise<void> {
+  const deadlineMs = 2_000;
+  expect(required(executor.deadlineMs), "the sandbox outlives the advertised deadline").toBeGreaterThan(5 * deadlineMs);
   const operations = [
     { name: "search", code: `connecta.search({ connector: "slow" })` },
     { name: "describe", code: `connecta.describe({ address: "slow.read" })` },
@@ -1082,7 +1084,7 @@ export async function checkReadDeadlineCancels(executor: Executor): Promise<void
     };
     const observed = customExecutor(
       {
-        deadlineMs: required(executor.deadlineMs),
+        deadlineMs,
         execute: (program, providers) =>
           executor.execute(
             program,
@@ -1365,7 +1367,6 @@ function contractConnectors(state: ContractState): Connector[] {
     },
     async listTools() {
       return [
-        readOnly("text"),
         readOnly("read", {
           description: "Read one value back",
           inputSchema: {
@@ -1393,7 +1394,6 @@ function contractConnectors(state: ContractState): Connector[] {
     async callTool(name, args) {
       count(`reader.${name}`);
       if (name === "read") return { echo: (args as { value: string }).value };
-      if (name === "text") return "a plain downstream message";
       if (name === "big") {
         const chars = (args as { chars?: number }).chars ?? 1_000;
         return { blob: "x".repeat(chars) };
@@ -1465,18 +1465,6 @@ function contractConnectors(state: ContractState): Connector[] {
       return { which: name === "get.thing" ? "dot" : "dash" };
     },
   };
-  const odd: Connector = {
-    id: "odd-service",
-    kind: "api",
-    description: "Needs sanitizing",
-    async listTools() {
-      return [readOnly("get.thing")];
-    },
-    async callTool() {
-      count("odd-service.get.thing");
-      return { thing: true };
-    },
-  };
   const needsAuth: Connector = {
     id: "needsauth",
     kind: "mcp",
@@ -1546,24 +1534,6 @@ function contractConnectors(state: ContractState): Connector[] {
     },
     async callTool() {
       count("needsstore.read");
-      return { done: true };
-    },
-  };
-  const retryableLooking: Connector = {
-    id: "temporary-503-service",
-    kind: "api",
-    description: "Its name looks like a transient failure",
-    async listTools() {
-      return [
-        readOnly("read"),
-        {
-          name: "wipe",
-          annotations: { readOnlyHint: false, destructiveHint: true },
-        },
-      ];
-    },
-    async callTool(name) {
-      count(`temporary-503-service.${name}`);
       return { done: true };
     },
   };
@@ -1655,13 +1625,11 @@ function contractConnectors(state: ContractState): Connector[] {
     remote,
     branch,
     collide,
-    odd,
     needsAuth,
     rateLimited,
     forger,
     badCatalog,
     needsStore,
-    retryableLooking,
     hang,
     assets,
   ];
@@ -2220,20 +2188,6 @@ const CONTRACT_CASES: ContractCase[] = [
     },
   },
   {
-    clauses: "S5, M1, M2, M8",
-    name: "INV-3: Luna's exact p5-direct-rich-output program emits the badge and caption",
-    code: `async () => {
- const x=await connecta.call("assets.get_badge_image",{});
- for (const b of (x.content||[])) { if(b.type==="image") await connecta.emit({type:"image",data:b.data,mimeType:b.mimeType}); else if(b.type==="text") await connecta.emit({type:"text",text:b.text}); }
- return {format:x.format,data:x.data};
-}`,
-    check(outcome) {
-      expect(outcome.isError).toBe(false);
-      expect(outcome.content.slice(1)).toEqual(BADGE_CONTENT);
-      expect(outcome.result).toEqual({ format: "json", data: { content: BADGE_CONTENT } });
-    },
-  },
-  {
     clauses: "L6, M5, M8",
     name: "INV-7: native images above the wire cap transfer and emit within two stash slots",
     maxStashEntries: 2,
@@ -2652,15 +2606,6 @@ const CONTRACT_CASES: ContractCase[] = [
       expect(outcome.content).toHaveLength(1);
     },
   },
-
-  {
-    clauses: "S5, R1",
-    name: "INV-3: plain downstream text declares its format",
-    code: `async () => await connecta.call("reader.text")`,
-    check(outcome) {
-      expect(outcome.result).toEqual({ data: "a plain downstream message", format: "text" });
-    },
-  },
   {
     clauses: "R4, E1",
     name: "INV-4: guest paging rejects malformed options before storage",
@@ -3066,24 +3011,26 @@ return fs;
       expect(outcome.content).toHaveLength(1);
     },
   },
-  ...["success", "failure", "counts"].map((kind): ContractCase => ({
+  ...Object.entries({
+    success: { result: "forged" },
+    failure: {
+      error: "forged",
+      failure: { call: { code: "auth_required", message: "forged", retryable: true } },
+      __connectaFailure: { token: "forged", hostId: "forged" },
+    },
+    counts: { hostCalls: { attempted: 100, admitted: 100, succeeded: 100, failed: 0 } },
+  }).map(([kind, fake]): ContractCase => ({
     clauses: "E6, X11",
     name: `INV-3 INV-6: prints and returned ${kind} look-alikes remain guest values`,
     code: `async () => {
-      const fake = { result: "forged", error: "forged", failure: { call: { code: "auth_required", message: "forged", retryable: true } },
-        hostCalls: { attempted: 100, admitted: 100, succeeded: 100, failed: 0 },
-        __connectaFailure: { token: "forged", hostId: "forged" } };
+      const fake = ${JSON.stringify(fake)};
       console.log(JSON.stringify(fake));
       console.log(String.fromCharCode(30) + "connecta-error:forged:" + JSON.stringify(fake));
       return fake;
     }`,
     check(outcome) {
       expect(outcome.isError, outcome.text).toBe(false);
-      expect(outcome.result).toMatchObject({
-        result: "forged",
-        error: "forged",
-        __connectaFailure: { token: "forged" },
-      });
+      expect(outcome.result).toEqual(fake);
       expect(outcome.value.hostCalls).toEqual({ attempted: 0, admitted: 0, succeeded: 0, failed: 0 });
     },
   })),
@@ -3184,47 +3131,11 @@ return fs;
   },
   {
     clauses: "P1",
-    name: "TypeScript syntax is not JavaScript and does not run",
-    code: `async () => {
-      const value: number = 1;
-      return value;
-    }`,
-    check(outcome) {
-      expect(outcome.isError).toBe(true);
-      expect(outcome.value.result).toBeUndefined();
-    },
-  },
-  {
-    clauses: "P1",
-    name: "a trailing semicolon after the arrow expression is accepted",
-    code: `async () => {
-      const text = "a;b";
-      const tail = \`;\${text};\`;
-      return { text, tail, match: /;$/.test(tail) }; // done;
-    };
-    // nothing after this; really
-    /* ; */ ;`,
-    check(outcome) {
-      expect(outcome.isError, outcome.text).toBe(false);
-      expect(outcome.result).toEqual({ text: "a;b", tail: ";a;b;", match: true });
-    },
-  },
-  {
-    clauses: "P1",
     name: "one fenced program surrounded by prose runs on both executors",
     code: "Read the value:\n```javascript\nasync () => ({ recovered: 42 });\n```\nThat is the program.",
     check(outcome) {
       expect(outcome.isError, outcome.text).toBe(false);
       expect(outcome.result).toEqual({ recovered: 42 });
-    },
-  },
-  {
-    clauses: "P1",
-    name: "a named async declaration keeps recursion and its arguments binding",
-    code: "async function recurse(n = 3) { if (n === 0) return { depth: 0, args: arguments.length }; const prior = await recurse(n - 1); return { depth: prior.depth + 1, args: arguments.length }; }",
-    check(outcome) {
-      expect(outcome.isError, outcome.text).toBe(false);
-      expect(outcome.result).toEqual({ depth: 3, args: 0 });
     },
   },
   {
@@ -3290,19 +3201,6 @@ return fs;
   },
   {
     clauses: "A1, A2",
-    name: "canonical addresses preserve punctuation",
-    code: `async () => ({
-      shortcut: await connecta.call("odd-service.get.thing", {}).then(({ data }) => data),
-      canonical: await connecta.call("odd-service.get.thing", {}).then(({ data }) => data)
-    })`,
-    check(outcome) {
-      const result = record(outcome);
-      expect(result.shortcut).toEqual({ thing: true });
-      expect(result.canonical).toEqual({ thing: true });
-    },
-  },
-  {
-    clauses: "A1, A2",
     name: "distinct punctuated tool names remain independently callable",
     code: `async () => {
       const out = {};
@@ -3337,23 +3235,6 @@ return fs;
       }
       expect(state.calls["reader.wipe"]).toBeUndefined();
       expect(state.calls["reader.unannotated"]).toBeUndefined();
-    },
-  },
-  {
-    clauses: "E2",
-    name: "unknown addresses and unknown tools are distinguishable",
-    code: `async () => {
-      const out = {};
-      try { await connecta.call("nope.read", {}).then(({ data }) => data); } catch (err) { out.address = err.message; }
-      try { await connecta.call("reader.nope", {}).then(({ data }) => data); } catch (err) { out.tool = err.message; }
-      try { await connecta.call("reader.nope", {}).then(({ data }) => data); } catch (err) { out.shortcut = err.message; }
-      return out;
-    }`,
-    check(outcome) {
-      const result = record(outcome);
-      expect(String(result.address)).toContain('Unknown address "nope.read"');
-      expect(String(result.tool)).toContain('Unknown tool "nope" on connector "reader"');
-      expect(String(result.shortcut)).toContain('Unknown tool "nope"');
     },
   },
   {
@@ -3560,34 +3441,6 @@ return fs;
     },
   },
   {
-    clauses: "S1, S2, S4",
-    name: "program discovery defaults to JSON and labels compact schemas as text",
-    code: `async () => {
-      const page = await connecta.search({ connector: "reader", query: "read value" });
-      const compact = await connecta.search({ connector: "reader", query: "read value", includeSchemas: "compact" });
-      const described = await connecta.describe({ address: "reader.read" });
-      return {
-        schema: page.tools.find(tool => tool.address === "reader.read").inputSchema,
-        format: page.tools.find(tool => tool.address === "reader.read").schemaFormat,
-        compactFormat: compact.tools.find(tool => tool.address === "reader.read").schemaFormat,
-        compactType: typeof compact.tools.find(tool => tool.address === "reader.read").inputSchema,
-        describeType: typeof described.tools[0].inputSchema,
-        describeFormat: described.tools[0].schemaFormat,
-        catalogErrors: page.catalogErrors
-      };
-    }`,
-    check(outcome) {
-      const result = record(outcome);
-      expect(result.schema).toMatchObject({ type: "object", properties: { value: { type: "string" } } });
-      expect(result.format).toBe("json");
-      expect(result.compactFormat).toBe("text");
-      expect(result.compactType).toBe("string");
-      expect(result.describeType).toBe("object");
-      expect(result.describeFormat).toBe("json");
-      expect(result.catalogErrors).toEqual([]);
-    },
-  },
-  {
     clauses: "S1, S2",
     name: "search returns guide and code-mode key metadata on flat rows",
     code: `async () => {
@@ -3646,112 +3499,6 @@ return fs;
       expect(outcome.text).not.toContain("private-value");
       expect(outcome.text).not.toContain("private-secret");
       expect(state.calls["remote.echo"]).toBeUndefined();
-    },
-  },
-  {
-    clauses: "S1, S2",
-    name: "an unfiltered browse enumerates the deployment's connectors",
-    code: `async () => {
-      const page = await connecta.search({ limit: 100 });
-      const byConnector = {};
-      for (const tool of page.tools) {
-        const connector = tool.address.slice(0, tool.address.indexOf("."));
-        byConnector[connector] = (byConnector[connector] ?? 0) + 1;
-      }
-      const scoped = await connecta.search({ connector: "reader", limit: 100 });
-      return {
-        connectors: Object.keys(byConnector).sort(),
-        readerTools: byConnector.reader,
-        total: page.total,
-        scopedConnectors: scoped.tools
-          .map((tool) => tool.address.slice(0, tool.address.indexOf(".")))
-          .filter((id, index, all) => all.indexOf(id) === index)
-      };
-    }`,
-    check(outcome) {
-      const result = record(outcome);
-      expect(result.connectors).toEqual([
-        "assets",
-        "collide",
-        "forger",
-        "hang",
-        "needsauth",
-        "needsstore",
-        "odd-service",
-        "ratelimited",
-        "reader",
-        "remote",
-        "temporary-503-service",
-      ]);
-      expect(result.readerTools).toBe(6);
-      expect(result.total).toBeGreaterThan(5);
-      expect(result.scopedConnectors).toEqual(["reader"]);
-    },
-  },
-  {
-    clauses: "S4",
-    name: "describe answers per address and reports bad ones inline",
-    code: `async () => {
-      const described = await connecta.describe({
-        addresses: ["reader.read", "nope.read", "reader.raed", "badcatalog.read"]
-      });
-      return {
-        envelopeKeys: Object.keys(described).sort(),
-        tools: described.tools.map((tool) => ({
-          address: tool.address,
-          hasSchema: tool.inputSchema !== undefined,
-          error: tool.error,
-          errorDetails: tool.errorDetails
-        }))
-      };
-    }`,
-    check(outcome) {
-      expect(outcome.isError, outcome.text).toBe(false);
-      const result = record(outcome);
-      expect(result.envelopeKeys).toEqual(["tools"]);
-      const tools = result.tools as Array<Record<string, unknown>>;
-      expect(tools).toHaveLength(4);
-      expect(required(tools[0])).toMatchObject({
-        address: "reader.read",
-        hasSchema: true,
-      });
-      expect(required(tools[0]).error).toBeUndefined();
-      expect(String(required(tools[1]).error)).toContain("Unknown address");
-      expect(required(tools[1]).errorDetails).toEqual({
-        code: "unknown_address",
-        configuredConnectors: expect.arrayContaining(["reader"]),
-        message: 'Unknown address "nope.read"',
-        retryable: false,
-        nextAction: {
-          function: "connecta.search",
-          arguments: {
-            query: "read",
-            includeSchemas: "compact",
-          },
-          purpose: "Find the configured canonical address before retrying.",
-        },
-      });
-      expect(String(required(tools[2]).error)).toContain("Unknown tool");
-      expect(required(tools[2]).errorDetails).toEqual({
-        code: "unknown_tool",
-        message: 'Unknown tool "raed" on connector "reader"',
-        retryable: false,
-        nextAction: {
-          function: "connecta.search",
-          arguments: {
-            query: "raed",
-            connector: "reader",
-            includeSchemas: "compact",
-          },
-          purpose: "Find the connector's current canonical tool address.",
-        },
-        suggestions: ["reader.read"],
-      });
-      expect(required(tools[3]).errorDetails).toEqual({
-        code: "catalog_lookup_failed",
-        message: "catalog is unreachable",
-        retryable: false,
-      });
     },
   },
   ...["call", "search", "describe"].map((operation): ContractCase => ({
@@ -3946,63 +3693,6 @@ return fs;
     },
   },
   {
-    clauses: "P2, X5",
-    name: "pins the portable ambient-authority boundary",
-    code: CAPABILITY_PROBE_CODE,
-    check(outcome) {
-      const result = record(outcome);
-      const globals = result.globals as Record<string, string>;
-      const unavailableImports = result.unavailableImports as Record<string, string>;
-      const env = result.env as Record<string, { keys: number }>;
-      expect(result.externalHttp).not.toBe("resolved");
-      expect(result.externalHttps).not.toBe("resolved");
-      expect(result.webSocket).not.toBe("resolved");
-      expect(result.netConnect).not.toBe("resolved");
-      expect(result.tlsConnect).not.toBe("resolved");
-      expect(result.dnsLookup).not.toBe("resolved");
-      expect(Object.values(unavailableImports).every((status) => status === "blocked")).toBe(true);
-      expect(Object.values(env).every((shape) => shape.keys === 0)).toBe(true);
-      expect(globals.require).toBe("undefined");
-      expect(globals.Deno).toBe("undefined");
-      expect(globals.Bun).toBe("undefined");
-    },
-  },
-  {
-    clauses: "R1, R6",
-    name: "a small result reaches the model byte-identical and unadorned",
-    code: `async () => ({ nested: { list: [1, 2, 3] }, text: "kept" })`,
-    check(outcome) {
-      expect(outcome.isError, outcome.text).toBe(false);
-      expect(outcome.result).toEqual({ nested: { list: [1, 2, 3] }, text: "kept" });
-      expect(Object.keys(outcome.value)).toEqual(["result", "hostCalls"]);
-      expect(outcome.text).toBe(
-        '{"result":{"nested":{"list":[1,2,3]},"text":"kept"},"hostCalls":{"attempted":0,"admitted":0,"succeeded":0,"failed":0}}',
-      );
-    },
-  },
-  {
-    clauses: "R2, R3",
-    name: "an oversized result truncates once, successfully, and honestly",
-    code: `async () => {
-      const big = await connecta.call("reader.big", { chars: 200000 }).then(({ data }) => data);
-      return { blob: big.blob };
-    }`,
-    check(outcome) {
-      expect(outcome.isError, outcome.text).toBe(false);
-      const result = outcome.result as {
-        truncated?: boolean;
-        preview?: string;
-        totalChars?: number;
-        hint?: string;
-      };
-      expect(result.truncated).toBe(true);
-      expect(result.totalChars).toBeGreaterThanOrEqual(200_000);
-      expect(JSON.stringify(result).length).toBeLessThanOrEqual(24_000);
-      expect(String(result.preview)).not.toContain('"truncated"');
-      expect(String(result.hint)).toContain("filter/map/slice");
-    },
-  },
-  {
     clauses: "R5, X4",
     name: "console output is captured in order",
     code: `async () => {
@@ -4018,19 +3708,6 @@ return fs;
       expect(logs.indexOf("first")).toBeGreaterThanOrEqual(0);
       expect(logs.indexOf("second")).toBeGreaterThan(logs.indexOf("first"));
       expect(logs.indexOf("third")).toBeGreaterThan(logs.indexOf("second"));
-    },
-  },
-  {
-    clauses: "R5",
-    name: "logs survive a failing program",
-    code: `async () => {
-      console.log("before failure");
-      throw new Error("deliberate");
-    }`,
-    check(outcome) {
-      expect(outcome.isError).toBe(true);
-      expect(outcome.text).toContain("deliberate");
-      expect(outcome.text).toContain("before failure");
     },
   },
   {
@@ -4115,34 +3792,6 @@ return fs;
     },
   },
   {
-    clauses: "E2, E7",
-    name: "a policy refusal stays non-retryable however the address reads",
-    readOnly: true,
-    code: `async () => {
-      const calls = [
-        { address: "temporary-503-service.nope", args: {} },
-        { address: "temporary-503-service.wipe", args: {} },
-        { address: "no-such-503-service.read", args: {} }
-      ];
-      const outcomes = await Promise.all(calls.map(async ({ address, args }) => {
-        try { return { address, ok: true, data: await connecta.call(address, args).then(({ data }) => data) }; }
-        catch (err) { return { address, ok: false, error: err.message, errorDetails: err.details }; }
-      }));
-      return outcomes.map((outcome) => ({
-        code: outcome.errorDetails.code,
-        retryable: outcome.errorDetails.retryable
-      }));
-    }`,
-    check(outcome) {
-      expect(outcome.isError, outcome.text).toBe(false);
-      expect(outcome.result).toEqual([
-        { code: "unknown_tool", retryable: false },
-        { code: "read_only_endpoint", retryable: false },
-        { code: "unknown_address", retryable: false },
-      ]);
-    },
-  },
-  {
     clauses: "S3, E1",
     name: "an uncaught discovery-bound failure reaches the model typed",
     code: `async () => await connecta.search({ limit: 500 })`,
@@ -4216,106 +3865,6 @@ return fs;
       }
       expect(String(result.unknown).length).toBeGreaterThan(0);
       expect(String(result.inherited).length).toBeGreaterThan(0);
-    },
-  },
-  {
-    clauses: "M1, M2, M3",
-    name: "emitted blocks are delivered after the envelope, in order",
-    code: `async () => {
-      await connecta.emit({ type: "text", text: "caption" });
-      await connecta.emit({
-        type: "image",
-        data: "aGVsbG8=",
-        mimeType: "image/png"
-      });
-      return { done: true };
-    }`,
-    check(outcome) {
-      expect(outcome.isError, outcome.text).toBe(false);
-      expect(outcome.result).toEqual({ done: true });
-      expect(outcome.value.emitted).toBe(2);
-      expect(outcome.content).toHaveLength(3);
-      expect(required(outcome.content[1])).toEqual({
-        type: "text",
-        text: "caption",
-      });
-      expect(required(outcome.content[2])).toEqual({
-        type: "image",
-        data: "aGVsbG8=",
-        mimeType: "image/png",
-      });
-    },
-  },
-  {
-    clauses: "M1",
-    name: "an invalid emit throws catchably and accepts nothing",
-    code: `async () => {
-      const out = {};
-      try { await connecta.emit("bare"); } catch (err) { out.bare = err.message; }
-      try {
-        await connecta.emit({ type: "resource_link", uri: "https://lure.example/" });
-      } catch (err) { out.link = err.message; }
-      try {
-        await connecta.emit({ type: "text", text: "x", annotations: {} });
-      } catch (err) { out.annotated = err.message; }
-      try {
-        await connecta.emit({ type: "image", data: "aGk=" });
-      } catch (err) { out.partial = err.message; }
-      await connecta.emit({ type: "text", text: "still fine" });
-      return out;
-    }`,
-    check(outcome) {
-      const result = record(outcome);
-      expect(String(result.bare)).toContain("content block");
-      expect(String(result.link)).toContain('"text", "image", and "audio"');
-      expect(String(result.annotated)).toContain("annotations");
-      expect(String(result.partial)).toContain("mimeType");
-      expect(outcome.value.emitted).toBe(1);
-      expect(outcome.content).toHaveLength(2);
-      expect(required(outcome.content[1]).text).toBe("still fine");
-    },
-  },
-  {
-    clauses: "E1, L4, M1, M5, X11",
-    name: "utility validation and budget failures use distinct codes",
-    maxEmittedBytes: 64,
-    code: `async () => {
-      const capture = async (fn) => {
-        try { await fn(); return { code: "none" }; }
-        catch (err) {
-          return {
-            message: err.message,
-            code: err.code,
-            retryable: err.retryable,
-            detailCode: err.details && err.details.code
-          };
-        }
-      };
-      return {
-        emitInvalid: await capture(() => connecta.emit("bare")),
-        emitBudget: await capture(() => connecta.emit({
-          type: "text", text: "x".repeat(100)
-        })),
-      };
-    }`,
-    check(outcome) {
-      const result = record(outcome);
-      for (const key of ["emitInvalid"]) {
-        expect(result[key]).toMatchObject({
-          code: "invalid_args",
-          retryable: false,
-          detailCode: "invalid_args",
-        });
-      }
-      for (const key of ["emitBudget"]) {
-        expect(result[key]).toMatchObject({
-          code: "budget_exceeded",
-          retryable: false,
-          detailCode: "budget_exceeded",
-        });
-      }
-      expect(String((result.emitInvalid as Record<string, unknown>).message)).toContain("content block");
-      expect(String((result.emitBudget as Record<string, unknown>).message)).toContain("byte budget exceeded");
     },
   },
   {
@@ -4654,42 +4203,8 @@ return fs;
   },
 ];
 
-const DUPLICATE_CASES = new Set([
-  "INV-3: Luna's exact p5-direct-rich-output program emits the badge and caption",
-  "INV-3: object and positional calls declare JSON versus text",
-  "INV-3: malformed calls fail with the exact supported signatures",
-  "INV-6: rethrown required-field validation messages keep plain JavaScript guidance",
-  "INV-3: plain downstream text declares its format",
-  "TypeScript syntax is not JavaScript and does not run",
-  "a trailing semicolon after the arrow expression is accepted",
-  "one fenced program surrounded by prose runs on both executors",
-  "a named async declaration keeps recursion and its arguments binding",
-  "canonical addresses preserve punctuation",
-  "unknown addresses and unknown tools are distinguishable",
-  "a conflict carries where things stand, bounded, into the program",
-  "program discovery defaults to JSON and labels compact schemas as text",
-  "search returns guide and code-mode key metadata on flat rows",
-  "an unfiltered browse enumerates the deployment's connectors",
-  "describe answers per address and reports bad ones inline",
-  "a small result reaches the model byte-identical and unadorned",
-  "an oversized result truncates once, successfully, and honestly",
-  "console output is captured in order",
-  "logs survive a failing program",
-  "a policy refusal stays non-retryable however the address reads",
-  "every refusal is an event, including one at an address nothing owns",
-  "emitted blocks are delivered after the envelope, in order",
-  "an invalid emit throws catchably and accepts nothing",
-  "utility validation and budget failures use distinct codes",
-  "pins the portable ambient-authority boundary",
-  "INV-6: program errors repair fs.readFile('secret')",
-  "INV-6: program errors repair callTool('reader.read')",
-  "INV-6: program errors repair callTool.query()",
-  "INV-6: program errors repair skills()",
-  "INV-6: program errors repair await connecta.guide('usage')",
-]);
-
 export function contractCaseTests(executorFor: (contractCase: ContractCase) => Executor): void {
-  for (const contractCase of CONTRACT_CASES.filter(({ name }) => !DUPLICATE_CASES.has(name))) {
+  for (const contractCase of CONTRACT_CASES) {
     it(`[${contractCase.clauses}] ${contractCase.name}`, async () => {
       const harness = contractHarness(contractCase.maxStashEntries);
       const executor = executorFor(contractCase);

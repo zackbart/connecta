@@ -11,7 +11,8 @@ if (!home) {
 const store = JSON.parse(readFileSync(join(home, "store.json"), "utf8"));
 let argv = process.argv.slice(2);
 const stdinBytes = readFileSync(0).byteLength;
-appendFileSync(join(home, "calls.jsonl"), `${JSON.stringify({ argv, env: process.env, stdinBytes })}\n`);
+const { __CF_USER_TEXT_ENCODING: _addedByMacOsAtLaunch, ...env } = process.env;
+appendFileSync(join(home, "calls.jsonl"), `${JSON.stringify({ argv, env, stdinBytes })}\n`);
 
 const passphraseStdin = argv[0] === "--passphrase-stdin";
 if (passphraseStdin) argv = argv.slice(1);

@@ -596,6 +596,30 @@ it("marks an operation personal for a principal or when a catalog check throws, 
   expect(await runEdge(operationActivity(throwing, open, "search", Effect.succeed(1)))).toBe(1);
 });
 
+it("reads each static connector's description once per operation and never its tools", async () => {
+  const tools = vi.fn(() => []);
+  const describe = vi.fn(() => ({
+    auth: { mode: "none" },
+    get tools() {
+      return tools();
+    },
+  }));
+  const context: ActivityRequestContext = {
+    sink: { record: () => {} },
+    recordOperation: () => {},
+    actor: { kind: "access_token", id: "assistant" },
+    requestId: "request",
+    serverInfo: { name: "connecta", version: "0.1.0" },
+    logger: silentLogger,
+  };
+  const registry = {
+    listConnectors: () => ["notes", "crm"].map((id) => ({ id, staticTools: [], describe })),
+  } as unknown as Parameters<typeof operationActivity>[1];
+  await runEdge(operationActivity(context, registry, "search", Effect.succeed(1)));
+  expect(describe).toHaveBeenCalledTimes(2);
+  expect(tools).not.toHaveBeenCalled();
+});
+
 it("records an interrupted meta operation as cancelled without its abort payload", async () => {
   const rows: ToolCallActivityEvent[] = [];
   const module = activityHistory({

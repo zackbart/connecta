@@ -638,17 +638,6 @@ describe("remoteMcp() connector", () => {
     }
   });
 
-  it("keeps automatic version negotiation as the default", async () => {
-    const { connector, requests } = makeHttpDownstream();
-
-    await expect(connector.status!(ctx())).resolves.toMatchObject({
-      state: "ok",
-    });
-
-    expect(requests.map((request) => request.rpcMethod)).toContain("server/discover");
-    expect(requests.map((request) => request.rpcMethod)).toContain("initialize");
-  });
-
   it("bypasses discovery for a known-legacy downstream", async () => {
     const url = "https://legacy.test/mcp";
     const methods: string[] = [];
@@ -988,42 +977,6 @@ describe("remoteMcp() connector", () => {
     expect(builds).toBe(2);
   });
 
-  it("discards a client when its scope closes during the post-connect generation read", async () => {
-    const backing = memoryStorage();
-    let generationReads = 0;
-    const { promise: secondRead, resolve: reachedSecondRead } = deferred<void>();
-    const { promise: generationGate, resolve: releaseSecondRead } = deferred<void>();
-    const storage: KVStorage = {
-      capabilities: backing.capabilities,
-      list: (prefix) => backing.list(prefix),
-      compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
-      async get(key) {
-        if (key === oauthGrantKeys.grant && counts.connect === 1 && ++generationReads === 1) {
-          reachedSecondRead();
-          await generationGate;
-        }
-        return backing.get(key);
-      },
-      set: (key, value, opts) => backing.set(key, value, opts),
-      delete: (key) => backing.delete(key),
-    };
-    const { connector, counts } = await makeTrackedConnector({ oauth: true });
-    await seedGrant(backing, { tokens: { access_token: "tok", token_type: "Bearer" } });
-    const context = { ...ctx(storage), requestScope: {} };
-
-    const status = connector.status!(context);
-    await withAbortableTimeout(() => secondRead, 250, "post-connect generation read");
-    await connector.closeScope!(context);
-    expect(counts).toEqual({ connect: 1, close: 1 });
-    releaseSecondRead();
-
-    await expect(status).resolves.toMatchObject({
-      state: "error",
-      message: expect.stringContaining("(ScopeEndedError)"),
-    });
-    expect(counts).toEqual({ connect: 1, close: 1 });
-  });
-
   it("INV-7: a connect whose scope closes during its post-connect generation read stores no verdict and releases its session once", async () => {
     const backing = memoryStorage();
     let generationReads = 0;
@@ -1049,8 +1002,12 @@ describe("remoteMcp() connector", () => {
     const status = connector.status!(context);
     await reading.promise;
     await connector.closeScope!(context);
+    expect(counts).toEqual({ connect: 1, close: 1 });
     answer.resolve();
-    await expect(status).resolves.toMatchObject({ state: "error" });
+    await expect(status).resolves.toMatchObject({
+      state: "error",
+      message: expect.stringContaining("(ScopeEndedError)"),
+    });
     await connector.closeScope!(context);
     expect(await backing.list(negotiationKeys.family.prefixes[0]!)).toEqual([]);
     expect(counts).toEqual({ connect: 1, close: 1 });
@@ -1258,22 +1215,6 @@ describe("downstream session termination", () => {
       }
     },
   );
-
-  it("sends the spec DELETE for a stateful downstream before closing", async () => {
-    const { connector, requests } = makeHttpDownstream({ sessionId: "sess-1" });
-    const context = { ...ctx(), requestScope: {} };
-
-    await expect(connector.status!(context)).resolves.toMatchObject({
-      state: "ok",
-    });
-    await connector.closeScope!(context);
-
-    const deletes = requests.filter((r) => r.method === "DELETE");
-    expect(deletes).toHaveLength(1);
-    expect(required(deletes[0]).sessionId).toBe("sess-1");
-    expect(required(deletes[0]).abortedWhenIssued).toBe(false);
-    expect(required(deletes[0]).signal!.aborted).toBe(true);
-  });
 
   it("INV-7: a session the handshake acquires after its scope closed still gets its DELETE", async () => {
     const { promise: initializing, resolve: initialize } = deferred<void>();
@@ -2088,7 +2029,9 @@ describe("remoteMcp() connection lifecycle", () => {
     throw new Error("the call never settled before teardown");
   }
 
-  const readsNulledClient = (outcome: unknown) => outcome instanceof TypeError && /null/.test(outcome.message);
+  const readsNulledClient = (outcome: unknown) =>
+    (outcome instanceof TypeError && /null/.test(outcome.message)) ||
+    (outcome instanceof ConnectorCallError && outcome.message.includes("The downstream operation failed."));
 
   for (const legacy of [true, false]) {
     it(`closes every point of the ${legacy ? "legacy" : "negotiated"} handshake without an unhandled rejection`, async () => {

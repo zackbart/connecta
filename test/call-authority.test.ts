@@ -130,7 +130,12 @@ describe("call authority at nested api boundaries", () => {
     },
   );
 
-  it("INV-4 INV-10: deriving an unregistered spread cannot restore an admitted call's authority", async () => {
+  it("INV-4 INV-10: a spread of a served call used after closure cannot enter the standalone api path", async () => {
+    const entered = vi.fn(async () => ({}));
+    const inner = api("tickets", {
+      tools: [{ name: "read", description: "Read.", annotations: { readOnlyHint: true }, handler: entered }],
+    });
+    let retained!: ConnectorContext;
     const outer = api("crm", {
       tools: [
         {
@@ -138,49 +143,17 @@ describe("call authority at nested api boundaries", () => {
           description: "Read.",
           annotations: { readOnlyHint: true },
           handler: async (_, ctx) => {
-            expect(() => deriveContext({ ...ctx }, {})).toThrow(/call has ended/);
+            retained = ctx;
             return {};
           },
         },
       ],
     });
-    expect((await createMetaTools(makeRegistry([outer]), BASE).callTool({ address: "crm.read" })).isError).not.toBe(
-      true,
-    );
+    const tools = createMetaTools(makeRegistry([outer]), BASE, { requestScope: {} });
+    expect((await tools.callTool({ address: "crm.read" })).isError).not.toBe(true);
+    await expect(inner.callTool("read", {}, { ...retained })).rejects.toMatchObject({ code: "connector_call_failed" });
+    expect(entered).not.toHaveBeenCalled();
   });
-
-  it.each(["during", "after"] as const)(
-    "INV-4 INV-10: a spread of a served call used %s closure cannot enter the standalone api path",
-    async (phase) => {
-      const entered = vi.fn(async () => ({}));
-      const inner = api("tickets", {
-        tools: [{ name: "read", description: "Read.", annotations: { readOnlyHint: true }, handler: entered }],
-      });
-      let retained!: ConnectorContext;
-      const refuse = async (copy: ConnectorContext) => {
-        await expect(inner.callTool("read", {}, copy)).rejects.toMatchObject({ code: "connector_call_failed" });
-      };
-      const outer = api("crm", {
-        tools: [
-          {
-            name: "read",
-            description: "Read.",
-            annotations: { readOnlyHint: true },
-            handler: async (_, ctx) => {
-              retained = ctx;
-              if (phase === "during") await refuse({ ...ctx });
-              return {};
-            },
-          },
-        ],
-      });
-      const scope = {};
-      const tools = createMetaTools(makeRegistry([outer]), BASE, { requestScope: scope });
-      expect((await tools.callTool({ address: "crm.read" })).isError).not.toBe(true);
-      if (phase === "after") await refuse({ ...retained });
-      expect(entered).not.toHaveBeenCalled();
-    },
-  );
 
   it("INV-4 INV-10: a spread's secret entry registered before admission cannot mint call authority afterward", async () => {
     const entered = vi.fn(async () => ({}));

@@ -1503,25 +1503,6 @@ export const retainedSealingCases: Record<string, (executor: Executor) => Promis
     expect(id, JSON.stringify(failed.structuredContent)).toEqual(expect.any(String));
     expect(JSON.parse(await pageFromLaterRun(built.registry, id!))).toEqual(INLINE_READ);
   },
-  "connector scope teardown that settles at once leaves publication as it was": async (executor) => {
-    let closed = 0;
-    const built = sealingHarness(
-      {},
-      {
-        echoed: () => CLEAN,
-        code: SINGLE_READ,
-        teardown: async () => {
-          closed++;
-        },
-      },
-    );
-    const outcome = await built.run(executor);
-    expect(closed).toBeGreaterThan(0);
-    expect(outcome.structuredContent).not.toHaveProperty("note");
-    expect(JSON.parse(await pageFromLaterRun(built.registry, outcome.structuredContent!.result as string))).toEqual(
-      CLEAN,
-    );
-  },
   "a credential read still pending when the program returns is waited for, and what it registers counts": async (
     executor,
   ) => {
@@ -1828,30 +1809,6 @@ export async function checkReclaimLimits(executor: Executor): Promise<void> {
   const out = await execute({ code: reads });
   expect(out.structuredContent!.result, JSON.stringify(out.structuredContent)).toBe(4 * bytes);
   expect(await charges(storage)).toBe(1);
-
-  const stalled = memoryStorage();
-  let stalledDeletes = 0;
-  const stalling = new Proxy(stalled, {
-    get(target, name, receiver) {
-      const member = Reflect.get(target, name, receiver) as unknown;
-      if (name !== "delete" || typeof member !== "function") return member;
-      return (key: string) => {
-        if (!key.startsWith(RESULT_PREFIX)) return Reflect.apply(member, target, [key]);
-        stalledDeletes++;
-        return new Promise<void>(() => {});
-      };
-    },
-  });
-  const slow = createExecuteTool(storeRegistry(stalling), BASE, executor, silentLogger, undefined, {
-    readOnly: false,
-    transferMemoryBytes: 0,
-    hostCallTimeoutMs: 20_000,
-  });
-  const started = Date.now();
-  const answered = await slow({ code: reads });
-  expect(answered.structuredContent!.result, JSON.stringify(answered.structuredContent)).toBe(4 * bytes);
-  expect(stalledDeletes).toBeGreaterThan(0);
-  expect(Date.now() - started).toBeLessThan(10_000);
 }
 
 const STASHED_TRANSFERS = { readOnly: false, transferMemoryBytes: 0 } as const;

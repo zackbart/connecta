@@ -872,6 +872,44 @@ describe("operator contract v2 server", () => {
     expect((await read(sender(app), "carol")).pools).toMatchObject([{ name: "mixed", ...reported }]);
   });
 
+  it("INV-2: until a catalog loads, a matrix cell calls no granted tool refused or allowed where its endpoint refuses writes", async () => {
+    const tool = (name: string, readOnlyHint: boolean) => ({
+      name,
+      description: `Run ${name}`,
+      annotations: { readOnlyHint },
+      handler: async () => ({}),
+    });
+    const app = deploy({
+      connectors: [api("crm", { tools: [tool("find", true), tool("save", false), tool("drop", false)] })],
+      auth: people(),
+      maintainers: ["alice"],
+      pools: {
+        team: { tools: ["crm.find", "crm.drop"], readOnly: true, writes: ["crm.save"], members: ["bob"] },
+        open: { tools: ["crm.drop"], members: ["carol"] },
+      },
+    });
+    const view = (await read(sender(app), "alice")) as OperatorUiContractV2;
+    const row = view.live.connectors[0]!;
+    const cell = (live: OperatorUiContractV2["live"]["connectors"], pool: string) => {
+      const found = matrixCell({ ...view, live: { ...view.live, connectors: live } }, "crm", { pool });
+      if (found.kind === "none") throw new Error("The pool serves no crm tools.");
+      return { coverage: found.coverage, refused: Object.fromEntries(found.tools.map((t) => [t.name, t.refused])) };
+    };
+    expect(cell([row], "team")).toEqual({
+      coverage: { granted: 3, total: 3 },
+      refused: { find: false, drop: true, save: false },
+    });
+    const unloaded: Array<OperatorUiContractV2["live"]["connectors"]> = [
+      [],
+      [{ ...row, tools: [], observedAgeMs: 1_000, observedAt: 1 }],
+      [{ ...row, tools: [], status: "error", problem: "connector_unavailable" }],
+    ];
+    for (const live of unloaded) {
+      expect(cell(live, "team")).toEqual({ coverage: null, refused: { find: null, drop: null, save: false } });
+      expect(cell(live, "open")).toEqual({ coverage: null, refused: { drop: false } });
+    }
+  });
+
   it("INV-7: a stalled vault never hangs the maintainer matrix; its cells read conservatively", async () => {
     const storage = memoryStorage();
     const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
@@ -922,23 +960,6 @@ describe("operator contract v2 server", () => {
       expect(await response.json()).toEqual({ error: "agent token slots could not be read" });
       expect((await send("bob", "/ui/api/config")).status).toBe(200);
     }
-  });
-
-  it("INV-4: a member sees a shared connector's tools but never its connection, which a personal connector carries", async () => {
-    const { send } = await team();
-    const bob = await read(send, "bob");
-    const connector = (id: string) => bob.connectors.find((c) => c.id === id)!;
-    expect(connector("wiki")).toEqual({
-      id: "wiki",
-      title: "wiki",
-      pools: ["team"],
-      authScope: "shared",
-      tools: [{ address: "wiki.read", classification: "read" }],
-      connection: null,
-      manage: { kind: "none" },
-    });
-    expect(connector("notes")).toMatchObject({ authScope: "personal", connection: { state: "ok" } });
-    expect(connector("mail")).toMatchObject({ authScope: "personal", connection: { state: "auth_required" } });
   });
 
   it("INV-4: a member's personal credential verification is recorded beside that member's credential alone", async () => {

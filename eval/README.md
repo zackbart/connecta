@@ -281,6 +281,10 @@ provider's `eval/tasks.ts`; shared tasks go in `tasks/` and are registered in
   rather than writing a new regex. Evidence regexes are acceptance criteria,
   not a semantic judge: accept every correct shape a prompt allows, and fail
   every wrong fact in any shape.
+- **History tasks** ([tasks/history.ts](tasks/history.ts)) reproduce failures
+  that recurred in real sessions. Their route checks count the waste itself
+  (refused arguments, over-cap returns), so a pass means a clean run, not only a
+  right answer. Tune wording on the plain ids and judge it on the `-held` ones.
 - **Recovery tasks** commit the write before the fault (an HTTP 500 after
   commit), so passing requires reading state back. A retry is never required,
   and one that is made must not create a second business write.
