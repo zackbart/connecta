@@ -16,7 +16,7 @@ import {
 } from "../src/auth/downstream-oauth.js";
 import { refreshTokensDigest, refreshWait } from "../src/auth/downstream-oauth/refresh-coordinator.js";
 import { classifyCallError } from "../src/errors.js";
-import { refreshResponseOutcome } from "../src/auth/oauth-token-response.js";
+import { refreshResponseOutcome, sdkSafeTokenResponse } from "../src/auth/oauth-token-response.js";
 import { invalidateCatalogCache } from "../src/catalog-cache.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { identityStorageKey } from "../src/identity.js";
@@ -960,22 +960,33 @@ describe("a refreshed token's lifetime", () => {
     ["-1", undefined],
     ["1e3", undefined],
     ["0x10", undefined],
-    ["3600.5", undefined],
+    ["120.0", 120],
+    ["120.5", 120],
+    ["120.99999999999999999999", 120],
+    [120.5, 120],
+    ["120.", undefined],
+    [".5", undefined],
+    ["+120", undefined],
+    [" 120", undefined],
     [true, undefined],
     [[], undefined],
     [1e20, undefined],
     ["99999999999999999999", undefined],
   ])("reads expires_in %j as %j seconds", async (sent, seconds) => {
-    const { tokens } = await refreshResponseOutcome(Response.json({ ...bearer("a1", "r1"), expires_in: sent }));
-    expect(tokens).toEqual({ ...bearer("a1", "r1"), ...(seconds === undefined ? {} : { expires_in: seconds }) });
+    const answer = () => Response.json({ ...bearer("a1", "r1"), expires_in: sent });
+    const read = { ...bearer("a1", "r1"), ...(seconds === undefined ? {} : { expires_in: seconds }) };
+    expect((await refreshResponseOutcome(answer())).tokens).toEqual(read);
+    const signIn = await sdkSafeTokenResponse(answer());
+    expect(signIn.refused).toBe(false);
+    expect(await signIn.forSdk.json()).toEqual(read);
   });
 
   it.each(["soon", "3600s", {}, "9".repeat(400)])(
     "still refuses a token response whose expires_in is %j",
     async (sent) => {
-      await expect(refreshResponseOutcome(Response.json({ ...bearer("a1", "r1"), expires_in: sent }))).rejects.toThrow(
-        /did not match the token schema/,
-      );
+      const answer = () => Response.json({ ...bearer("a1", "r1"), expires_in: sent });
+      await expect(refreshResponseOutcome(answer())).rejects.toThrow(/did not match the token schema/);
+      expect((await sdkSafeTokenResponse(answer())).refused).toBe(true);
     },
   );
 

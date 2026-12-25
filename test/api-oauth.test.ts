@@ -234,7 +234,7 @@ function fakeProvider() {
     refreshGate: undefined as Promise<void> | undefined,
     apiRejects: false,
     rejectClient: false,
-    lifetime: 3600,
+    lifetime: 3600 as unknown,
     onExchange: undefined as (() => void) | undefined,
   };
   const issue = (owner: string) => {
@@ -2265,6 +2265,37 @@ describe("api() oauth early renewal", () => {
       expect(refreshes(provider)).toBe(before + 1);
       expect(provider.apiAuthorizations.at(-1)).toBe(`Bearer access-alice-${before + 2}`);
       expect(provider.apiAuthorizations).toHaveLength(issuedBy === "refresh" ? 2 : 1);
+    },
+  );
+
+  it.each(
+    (["exchange", "refresh"] as const).flatMap((issuedBy) =>
+      ["120", "120.0", "120.5", 120.5].map((lifetime) => [issuedBy, lifetime] as const),
+    ),
+  )(
+    "INV-9: a token from a %s that lives %j seconds is renewed before a write 130 s later",
+    async (issuedBy, lifetime) => {
+      const clock = shiftedClock();
+      const storage = memoryStorage();
+      const provider = fakeProvider();
+      install(provider);
+      const connector = ccb({ tools });
+      const registry = makeRegistry([connector], { storage });
+      if (issuedBy === "exchange") provider.control.lifetime = lifetime;
+      await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+      if (issuedBy === "refresh") {
+        await expiring(storage, Date.now() + 30_000);
+        provider.control.lifetime = lifetime;
+        expect(await writeError(registry)).toBeUndefined();
+      }
+      const grant = (await storedGrant(storage, scopes.connector("ccb")))?.body;
+      expect(grant?.tokens?.expires_in).toBe(120);
+      const before = refreshes(provider);
+      provider.control.lifetime = 3600;
+      clock.offset += 130_000;
+      provider.expireAccess();
+      expect(await writeError(registry)).toBeUndefined();
+      expect(refreshes(provider)).toBe(before + 1);
     },
   );
 

@@ -49,8 +49,17 @@ function sdkAcceptsOAuthTokens(value: unknown): boolean {
 }
 
 function tokenLifetimeSeconds(value: unknown): number | undefined {
-  const seconds = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
-  return typeof seconds === "number" && seconds >= 0 && seconds * 1000 <= Number.MAX_SAFE_INTEGER ? seconds : undefined;
+  const wholeSeconds = typeof value === "string" ? /^(\d+)(?:\.\d+)?$/.exec(value)?.[1] : undefined;
+  const seconds = wholeSeconds === undefined ? value : Number(wholeSeconds);
+  return typeof seconds === "number" && seconds >= 0 && seconds * 1000 <= Number.MAX_SAFE_INTEGER
+    ? Math.floor(seconds)
+    : undefined;
+}
+
+function withWholeSecondLifetime(sent: OAuthTokens): OAuthTokens {
+  const { expires_in, ...tokens } = sent;
+  const lifetime = tokenLifetimeSeconds(expires_in);
+  return lifetime === undefined ? tokens : { ...tokens, expires_in: lifetime };
 }
 
 /**
@@ -170,6 +179,12 @@ function sdkTokenFailure(original: Response, code: string, status = original.sta
   );
 }
 
+export interface SdkSafeTokenResponse {
+  forSdk: Response;
+  refused: boolean;
+}
+const refused = (forSdk: Response): SdkSafeTokenResponse => ({ forSdk, refused: true });
+
 /**
  * Rebuild a code exchange's answer (or any token request's but a refresh,
  * which `refreshResponseOutcome` classifies) before the SDK parses it, unless
@@ -182,28 +197,32 @@ function sdkTokenFailure(original: Response, code: string, status = original.sta
 export function sdkSafeTokenResponse(
   response: Response,
   accept?: (tokens: OAuthTokens) => Promise<void>,
-): Promise<Response> {
-  return runEdge(authProgram<Response>(sdkSafeTokenResponseNative, [response, accept]));
+): Promise<SdkSafeTokenResponse> {
+  return runEdge(authProgram<SdkSafeTokenResponse>(sdkSafeTokenResponseNative, [response, accept]));
 }
 const sdkSafeTokenResponseNative = /* @__PURE__ */ registerAuth(
   sdkSafeTokenResponse,
   function (response: Response, accept?: (tokens: OAuthTokens) => Promise<void>) {
-    return authFlow<Response>(function* () {
+    return authFlow<SdkSafeTokenResponse>(function* () {
       if (response.status >= 300 && response.status < 400) {
-        return sdkTokenFailure(response, "invalid_request", 400);
+        return refused(sdkTokenFailure(response, "invalid_request", 400));
       }
       let parsed: unknown;
       try {
         parsed = (yield authCall(readRefreshResponse, [response])) as unknown;
       } catch (error) {
         if (error instanceof OversizedTokenResponse) throw error;
-        return sdkTokenFailure(response, "server_error");
+        return refused(sdkTokenFailure(response, "server_error"));
       }
       if (response.ok && sdkAcceptsOAuthTokens(parsed)) {
-        (yield authCall(accept, [parsed as OAuthTokens])) as void | undefined;
-        return response;
+        const sent = parsed as OAuthTokens;
+        const tokens = withWholeSecondLifetime(sent);
+        (yield authCall(accept, [tokens])) as void | undefined;
+        if (tokens.expires_in === sent.expires_in) return { forSdk: response, refused: false };
+        void response.body?.cancel().catch(() => {});
+        return { forSdk: Response.json(tokens, { status: response.status }), refused: false };
       }
-      return sdkTokenFailure(response, oauthErrorCode(parsed) ?? "server_error");
+      return refused(sdkTokenFailure(response, oauthErrorCode(parsed) ?? "server_error"));
     });
   },
 );
@@ -270,9 +289,8 @@ const refreshResponseOutcomeNative = /* @__PURE__ */ registerAuth(
       }
       const parsed = (yield authCall(readRefreshResponse, [response, signal, false])) as unknown;
       if (sdkAcceptsOAuthTokens(parsed)) {
-        const { issuer: _ignored, expires_in, ...tokens } = parsed as OAuthTokens;
-        const lifetime = tokenLifetimeSeconds(expires_in);
-        return { tokens: lifetime === undefined ? tokens : { ...tokens, expires_in: lifetime } };
+        const { issuer: _ignored, ...tokens } = withWholeSecondLifetime(parsed as OAuthTokens);
+        return { tokens };
       }
       if (oauthErrorCode(parsed) !== undefined) {
         return {
