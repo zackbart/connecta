@@ -134,7 +134,8 @@ first. Each cell shows how much of the live catalog that endpoint grants (only
 granted names still in the live catalog count)
 ("all", a count, a dash for none, "?" for an unknown catalog; read-only columns
 and a pool's read-only connectors hatched) and opens a list of the cell's tools with read or write pills, a write
-struck through where the endpoint refuses it, and its runs-as.
+struck through where the endpoint refuses it, "not known yet" for a tool whose
+catalog has not loaded, and its runs-as.
 
 ### Connector detail
 
