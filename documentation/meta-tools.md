@@ -151,7 +151,7 @@ and skill sources only, never from catalogs, calls or auth state.
 
 `execute_read_code` runs a program with `execute_code`'s guest API, sandbox and
 budgets, annotated `readOnlyHint: true, destructiveHint: false`, so a host
-gating on hints won't prompt. Its description states return shapes and the cap.
+gating on hints won't prompt. Its text states shapes and cap.
 On a writable endpoint `execute_code` stays annotated as a write.
 
 | Endpoint                                 | Lists `execute_read_code`              |

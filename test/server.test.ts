@@ -975,13 +975,14 @@ describe("execute_read_code registration", () => {
       ).find((tool) => tool.name === "execute_read_code")!.description;
     const standard = await described();
     for (const shape of [
-      "connecta.describe({ address }) return { tools }",
+      "connecta.search({ query, connector? }) returns { tools, catalogErrors }",
+      "connecta.describe({ address }) { tools }",
       "connecta.result(id, { all: true }) { data }",
       "connecta.skill(name) { text }",
     ])
       expect(standard).toContain(shape);
-    expect(standard).toContain("24,000 characters");
-    expect(await described({ maxResultChars: 60_000 })).toContain("60,000 characters");
+    expect(standard).toContain("24,000 chars");
+    expect(await described({ maxResultChars: 60_000 })).toContain("60,000 chars");
   });
 
   it("names it on a writable endpoint whose connectors are all read-only, with no write route to mention", async () => {
