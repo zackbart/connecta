@@ -1057,30 +1057,30 @@ omitted, never `null`. Rows carry the address, served `classification` and no
 a connector's rows once per page. `schemaFormat` is `"json"` for JSON Schema and
 `"text"` for compact strings and signatures.
 
-**Catalog errors.** `catalogErrors` is always present, serialized before
-`tools`, and must be read on every page: it holds typed failures from visible
-catalogs, even beside healthy matches. Each entry has `connector`, `code`,
-`message` and `retryable`, may carry `retryAfterMs`, `retry`, `nextAction`,
-`stale`, `ageMs` and the [authorization handoff](#authorization-recovery) fields
-(`recovery`, `status`, `authorizationUrl`, `operatorUrl`, `instructions`,
-`credential`), and has no others; `queryAnalysis.catalogError` has the same
-fields with `connector` optional. Named accounts lead,
-then credential and permission failures. Messages are fixed text, never
-connector-supplied error text. `provider_permission_denied` asks the resource
-owner to grant access and offers no reconnect. Discovery never starts recovery.
-A scoped search also puts its failure in `queryAnalysis.catalogError`.
+**Catalog errors.** `catalogErrors` comes before `tools` and must be read on
+every page: it holds typed failures from visible catalogs, even beside healthy
+matches. Each entry has `connector`, `code`, `message` and `retryable`, may
+carry `retryAfterMs`, `retry`, `nextAction`, `stale`, `ageMs` and the
+[authorization handoff](#authorization-recovery) fields (`recovery`, `status`,
+`authorizationUrl`, `operatorUrl`, `instructions`, `credential`), and has no
+others; a scoped search repeats its failure in `queryAnalysis.catalogError`,
+where `connector` is optional. Named accounts lead, then credential and
+permission failures. Messages are fixed text, never connector-supplied error
+text. `provider_permission_denied` asks the resource owner to grant access and
+offers no reconnect. Discovery never starts recovery.
 
 **Unscoped search timing.** Each connector gets at most 5 seconds (or
-`discovery.probeTimeoutMs` when shorter) within a nine-second search budget,
-and `discovery.concurrency` bounds the connectors asked at once; the budget
-bounds probes, and health storage and a cache read can extend the response. A
-connector that recently timed out or failed slowly may be skipped for up to 60
-seconds. A connector the budget never reached is `not_asked` and records no
-health, so the next search asks it; one another search is refreshing is
-`not_asked` with `retryAfterMs`. All are `retryable: true` and say to search
-with `connector` set to try it now, which bypasses the skip, except a skip
-whose recorded failure carried the downstream's wait (`Retry-After`): that one
-says to wait the rest of it, at most 60 seconds.
+`discovery.probeTimeoutMs` when shorter) within a nine-second search budget, and
+`discovery.concurrency` bounds the connectors asked at once; health storage and
+a cache read can extend the response. A connector that recently timed out or
+failed slowly may be skipped for up to 60 seconds, as may one that took 250 ms
+or more to refuse a sign-in Connecta stores: for that caller only, until that
+sign-in changes in Connecta. One the budget never reached is `not_asked` and
+records no health, so the next search asks it; one another search is refreshing
+is `not_asked` with `retryAfterMs`. All say to search with `connector` set,
+which bypasses the skip, and all but a sign-in entry are `retryable: true`. A
+skip whose failure carried the downstream's wait (`Retry-After`) says instead to
+wait the rest of it, at most 60 seconds.
 A healthy connector whose catalog always takes more than 5 seconds can stay out
 of unscoped search until a scoped search or call warms it. A cached catalog
 does not check the credential: a revoked one can still list cached tools, while

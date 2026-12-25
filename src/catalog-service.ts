@@ -68,6 +68,7 @@ import {
 import {
   claimDiscoveryProbe,
   type HealthSlot,
+  needsSignIn,
   readDiscoveryHealth,
   settleDiscoveryHealth,
   type HealthVerdict,
@@ -1516,7 +1517,10 @@ export class CatalogService {
         );
       const unread = ids.filter((id) => {
         const known = this.health.get(id);
-        return !known || (!scoped && known.skip !== undefined && known.skip.retryAt <= Date.now());
+        return (
+          !known ||
+          (!scoped && known.skip !== undefined && (known.skip.retryAt <= Date.now() || needsSignIn(known.skip.code)))
+        );
       });
       const readHealth = Effect.map(
         withinBudget(
@@ -1933,7 +1937,8 @@ export class CatalogService {
           retryable: true,
           ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
         };
-      if (failure instanceof DiscoverySkipped) {
+      const signInSkip = failure instanceof DiscoverySkipped && needsSignIn(failure.code) ? failure : undefined;
+      if (failure instanceof DiscoverySkipped && !signInSkip) {
         return {
           connector: connector.id,
           code: failure.code,
@@ -1949,11 +1954,16 @@ export class CatalogService {
             : {}),
         };
       }
-      const classified = classifyCallError(failure, "catalog_lookup_failed");
+      const classified: Pick<CallErrorDetails, "code" | "retryable" | "retryAfterMs"> = signInSkip
+        ? { code: signInSkip.code, retryable: false }
+        : classifyCallError(failure, "catalog_lookup_failed");
       const error: CatalogSearchFailure = {
         connector: connector.id,
         code: classified.code,
-        message: catalogFailureText(connector.id, classified.code),
+        message:
+          (signInSkip
+            ? `Connector "${connector.id}" was skipped because it needed sign-in when last asked. Search with connector "${connector.id}" to ask it again. `
+            : "") + catalogFailureText(connector.id, classified.code),
         retryable: classified.retryable,
         ...(classified.retryAfterMs === undefined ? {} : { retryAfterMs: classified.retryAfterMs }),
       };
