@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
+import { observeStorageWrites } from "../src/runtime/request-reads.js";
 import { NODE } from "./fixtures/runtime-tags.js";
 import { Client, InMemoryTransport, specTypeSchemas } from "@modelcontextprotocol/client";
 import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
@@ -17,6 +18,7 @@ import {
 import { fingerprintSerializedCatalog } from "../src/catalog-fingerprint.js";
 import {
   carryCatalogFreshness,
+  catalogFallback,
   catalogGenerationFor,
   catalogIsFresh,
   catalogStaleness,
@@ -3525,8 +3527,8 @@ describe("stale catalog listing", NODE, () => {
       expect(await reads("tokens-d")).toBe(true);
     });
 
-    const customFixture = async () => {
-      const store = await storage();
+    const customFixture = async (given?: KVStorage) => {
+      const store = given ?? (await storage());
       const id = `custom_${crypto.randomUUID().replaceAll("-", "")}`;
       const vault = new CredentialVault(store, btoa(String.fromCharCode(...new Uint8Array(32).fill(9))));
       await vault.set(id, TOKEN_A, "operator");
@@ -3545,16 +3547,18 @@ describe("stale catalog listing", NODE, () => {
         ],
         { storage: store, logger: silentLogger, credentialVault: vault },
       );
-      const view = root.scoped({
-        connectorIds: [id],
-        principalKey: "a",
-        caller: {
-          identity: { actor: { kind: "human", id: "a", namespace: "test" }, interactive: true },
-          authenticated: true,
-          pool: "one",
-        },
-      });
-      const list = () => view.getTools(id, BASE, {});
+      const viewFor = (principalKey: string) =>
+        root.scoped({
+          connectorIds: [id],
+          principalKey,
+          caller: {
+            identity: { actor: { kind: "human", id: principalKey, namespace: "test" }, interactive: true },
+            authenticated: true,
+            pool: "one",
+          },
+        });
+      const view = viewFor("a");
+      const list = (from = view) => from.getTools(id, BASE, {});
       const hungSearch = async () => {
         const before = answer;
         answer = () => new Promise<never>(() => undefined);
@@ -3578,14 +3582,36 @@ describe("stale catalog listing", NODE, () => {
         };
         return { started: started.promise, release: () => released.resolve() };
       };
+      const unavailableNext = async (from = view, before: () => void = () => undefined) => {
+        const outage = holdNext(async () => {
+          before();
+          throw new ConnectorCallError("unavailable", "Down.");
+        });
+        outage.release();
+        return list(from);
+      };
+      const goDown = () => {
+        const asked = { times: 0 };
+        answer = async () => {
+          asked.times++;
+          throw new ConnectorCallError("unavailable", "Down.");
+        };
+        return asked;
+      };
       return {
         id,
+        store,
+        root,
+        view,
+        goDown,
         vault,
         tools,
         denied,
+        viewFor,
         list,
         hungSearch,
         holdNext,
+        unavailableNext,
         refuseNext: () => {
           const healthy = answer;
           answer = async () => {
@@ -3619,6 +3645,147 @@ describe("stale catalog listing", NODE, () => {
       const restored = await f.hungSearch();
       expect(restored.entries).toHaveLength(1);
       expect(restored.catalogErrors[0]).toMatchObject({ stale: true });
+    });
+
+    it("INV-8: an unavailable custom connector lists its fresh retained catalog, then its stale one for five minutes", async () => {
+      const f = await customFixture();
+      await expect(f.unavailableNext()).rejects.toMatchObject({ code: "unavailable" });
+      const time = clock();
+      await f.list();
+      expect((await f.unavailableNext()).map(({ name }) => name)).toEqual(["read"]);
+      time.now += 300_000;
+      expect((await f.unavailableNext()).map(({ name }) => name)).toEqual(["read"]);
+      time.now += 300_000;
+      await expect(f.unavailableNext()).rejects.toMatchObject({ code: "unavailable" });
+    });
+
+    it.each([
+      ["fresh", 60_000],
+      ["expired", 360_000],
+    ])("INV-1 INV-8: marks a %s custom fallback stale in search, in listings and for calls", async (_age, ageMs) => {
+      const f = await customFixture();
+      const time = clock();
+      await f.list();
+      time.now += ageMs;
+      const asked = f.goDown();
+      const listed = await f.list();
+      expect(catalogStaleness(listed)).toEqual({ code: "unavailable", ageMs });
+      expect(catalogIsFresh(listed)).toBe(false);
+      expect(catalogFallback(listed)).toEqual({ fetchedAt: time.now - ageMs, usableUntil: time.now - ageMs + 600_000 });
+      const found = await search(new CatalogService(f.view, BASE, { requestScope: {} }));
+      expect(found.entries.map((entry) => entry.tool.name)).toEqual(["read"]);
+      expect(found.catalogErrors).toEqual([expect.objectContaining({ code: "unavailable", stale: true, ageMs })]);
+      asked.times = 0;
+      const service = new CatalogService(f.view, BASE, { requestScope: {} });
+      for (let call = 0; call < 3; call++) {
+        const resolution = await runEdge(service.resolve(`${f.id}.read`, {}, true));
+        expect(resolution).toMatchObject({
+          ok: true,
+          resolved: { classificationFresh: false, definition: { classification: "read" } },
+        });
+      }
+      expect(asked.times).toBe(2);
+    });
+
+    it.each([
+      ["fresh", 0],
+      ["expired", 300_000],
+    ])(
+      "INV-5 INV-8: a credential deleted just before the final refusal check retires a %s custom fallback",
+      async (_age, ageMs) => {
+        const f = await customFixture();
+        const time = clock();
+        await f.list();
+        const before = new Set(await f.store.list("response-cache:"));
+        f.refuseNext();
+        await expect(f.list()).rejects.toMatchObject({ code: "provider_permission_denied" });
+        const fence = (await f.store.list("response-cache:")).find((key) => !before.has(key))!;
+        await f.list();
+        time.now += ageMs;
+        expect(await f.unavailableNext()).toHaveLength(1);
+        const get = f.store.get.bind(f.store);
+        let fenceReads = 0;
+        const deleteBeforeFinalCheck = async (key: string) => {
+          if (key === fence && ++fenceReads === 2) {
+            await f.vault.delete(f.id);
+            await f.root.invalidateStored(f.id);
+          }
+          return get(key);
+        };
+        await expect(
+          f.unavailableNext(undefined, () => void vi.spyOn(f.store, "get").mockImplementation(deleteBeforeFinalCheck)),
+        ).rejects.toMatchObject({ code: "unavailable" });
+        expect(fenceReads).toBe(2);
+      },
+    );
+
+    it.each([
+      ["fresh", 0],
+      ["expired", 300_000],
+    ])(
+      "INV-5 INV-8: another instance retiring the catalog between a store's sequential reads refuses a %s fallback",
+      async (_age, ageMs) => {
+        const base = await storage();
+        let beforeGet = async (_key: string) => {};
+        const store: KVStorage = {
+          ...base,
+          get: async (key) => {
+            await beforeGet(key);
+            return base.get(key);
+          },
+        };
+        const f = await customFixture(observeStorageWrites(store, { root: {} }));
+        const time = clock();
+        await f.list();
+        const before = new Set(await base.list("response-cache:"));
+        f.refuseNext();
+        await expect(f.list()).rejects.toMatchObject({ code: "provider_permission_denied" });
+        const fence = (await base.list("response-cache:")).find((key) => !before.has(key))!;
+        await f.list();
+        const generation = [...before].find((key) => key.endsWith(":generation"))!;
+        time.now += ageMs;
+        let fenceReads = 0;
+        const refused = f.unavailableNext(undefined, () => {
+          beforeGet = async (key) => {
+            if (key === fence && ++fenceReads === 1) await base.set(generation, crypto.randomUUID());
+          };
+        });
+        await expect(refused).rejects.toMatchObject({ code: "unavailable" });
+        expect(fenceReads).toBe(1);
+      },
+    );
+
+    it("INV-5: a fresh custom fallback never crosses to another caller or credential", async () => {
+      const f = await customFixture();
+      await f.list();
+      await expect(f.unavailableNext(f.viewFor("b"))).rejects.toMatchObject({ code: "unavailable" });
+      await f.vault.set(f.id, TOKEN_B, "operator");
+      await expect(f.unavailableNext()).rejects.toMatchObject({ code: "unavailable" });
+      await f.vault.set(f.id, TOKEN_A, "operator");
+      expect(await f.unavailableNext()).toHaveLength(1);
+    });
+
+    it("INV-5 INV-8: a refusal retires the fresh custom fallback, even one that lands while it is read", async () => {
+      const f = await customFixture();
+      await f.list();
+      const before = new Set(await f.store.list("response-cache:"));
+      f.refuseNext();
+      await expect(f.list()).rejects.toMatchObject({ code: "provider_permission_denied" });
+      await expect(f.unavailableNext()).rejects.toMatchObject({ code: "unavailable" });
+      const fence = (await f.store.list("response-cache:")).find((key) => !before.has(key))!;
+      await f.list();
+      expect(await f.unavailableNext()).toHaveLength(1);
+      const get = f.store.get.bind(f.store);
+      const fenceReads: (string | null)[] = [];
+      const landed = async (key: string) => {
+        const value = await get(key);
+        if (key === fence && fenceReads.push(value) === 1) await f.store.set(fence, "refused");
+        return value;
+      };
+      await expect(
+        f.unavailableNext(undefined, () => void vi.spyOn(f.store, "get").mockImplementation(landed)),
+      ).rejects.toMatchObject({ code: "unavailable" });
+      expect(fenceReads).toEqual([null, "refused"]);
     });
 
     it("INV-5: a custom refusal with an unchanged credential fences only that credential", async () => {

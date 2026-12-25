@@ -161,6 +161,10 @@ export function authAccessToken(
   });
 }
 
+export function readsKeysAtomically(storage: KVStorage): boolean {
+  return getNativeStorage(storage)?.getMany !== undefined;
+}
+
 /** Several keys in one round trip when the store can, else one `get` at a time. */
 export function authStorageMany(
   storage: KVStorage,
