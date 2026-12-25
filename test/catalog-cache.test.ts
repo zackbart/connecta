@@ -2813,7 +2813,8 @@ describe("stale catalog listing", NODE, () => {
       probeTimeoutMs: 100,
       unscopedProbeTimeoutMs: 100,
     });
-    expect(deferred).toEqual([]);
+    await Promise.all(deferred);
+    expect(f.listings() - listed).toBe(2);
   });
 
   describe("a refused listing retires stale reuse", () => {

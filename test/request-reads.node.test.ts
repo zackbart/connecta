@@ -2480,6 +2480,26 @@ describe("request budgets", () => {
     }
   });
 
+  it("INV-7: a search that peeks before it lists hands the session's DELETE to the runtime's tail", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let entered!: () => void;
+    const deleting = new Promise<void>((resolve) => (entered = resolve));
+    const d = await production({
+      beforeOAuthDelete: async () => {
+        entered();
+        await gate;
+      },
+    });
+    let closed = false;
+    void d.oauthCleanup.then(() => (closed = true));
+    await d.tool(d.build(), "search_tools", { query: "echo text" });
+    await deleting;
+    setTimeout(release, 100);
+    await d.settle();
+    expect(closed).toBe(true);
+  });
+
   it("a program making five calls to one connector", async () => {
     const d = await production();
     const app = d.build();
