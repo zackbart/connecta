@@ -2335,7 +2335,7 @@ describe("request budgets", () => {
         ),
         search: await over("Echo text back", () => d.tool(app, "search_tools", { query: "echo text" })),
       };
-      expect(counts).toEqual({ call: 7, value: 8, program: 9, search: 17 });
+      expect(counts).toEqual({ call: 7, value: 8, program: 9, search: 13 });
     } finally {
       walks.restore();
     }
