@@ -476,6 +476,61 @@ describe("ccb() reads", () => {
   });
 });
 
+describe("ccb() event attendance totals", () => {
+  const event = { id: 12, name: "Sunday service", attendance: { occurrence_has: true } };
+  const summary = {
+    event_id: 12,
+    occurrence: "20260927",
+    status: "MET",
+    total_attendance: 140,
+    visitors: 6,
+    topic: "Hope",
+    notes: "leader notes",
+    prayer_requests: "private",
+  };
+
+  it("adds the occurrence's totals to get_event only when asked, and nothing else from the summary", async () => {
+    const { fake, call } = await connected();
+    fake.route(
+      on("GET", "/events/12", () => json(event)),
+      on("GET", "/events/12/attendance/20260927", () => json(summary)),
+    );
+    const args = { eventId: 12, occurrence: "2026-09-27" };
+    expect(await call("get_event", { ...args, withAttendance: true })).toEqual({
+      id: 12,
+      name: "Sunday service",
+      attendance: { status: "MET", totalAttendance: 140, visitors: 6 },
+    });
+    expect(fake.requests.map(({ url }) => `${url.pathname}${url.search}`)).toEqual([
+      "/events/12?occurrence=20260927",
+      "/events/12/attendance/20260927",
+    ]);
+    for (const withAttendance of [undefined, false])
+      expect(await call("get_event", { ...args, withAttendance })).toEqual({ id: 12, name: "Sunday service" });
+    expect(fake.requests).toHaveLength(4);
+  });
+
+  it("refuses totals without an occurrence before any request", async () => {
+    const { fake, call } = await connected();
+    expect(await failure(call("get_event", { eventId: 12, withAttendance: true }))).toMatchObject({
+      code: "invalid_args",
+      message: expect.stringContaining("occurrence"),
+    });
+    expect(fake.requests).toEqual([]);
+  });
+
+  it("fails rather than omitting totals the vendor refuses", async () => {
+    const { fake, call } = await connected();
+    fake.route(
+      on("GET", "/events/12", () => json(event)),
+      on("GET", "/events/12/attendance/20260927", () => json({}, {}, 403)),
+    );
+    expect(
+      await failure(call("get_event", { eventId: 12, occurrence: "20260927", withAttendance: true })),
+    ).toMatchObject({ code: "provider_permission_denied" });
+  });
+});
+
 describe("ccb() typed failures (H11)", () => {
   async function failing(response: Response) {
     const { fake, call } = await connected();
