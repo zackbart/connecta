@@ -46,17 +46,17 @@
         {
           "operation": "GET /v4/spreadsheets/{spreadsheetId}",
           "specRevision": "20261019",
-          "contract": "sha256:bc5c8a6931746d5b5e6fdbe19654bde19e90670833f2cb573fa670520ca6dcfa"
+          "contract": "sha256:8b7cd290d084cffaf8494dcaf6421bc48e0c681e7f8b862b3a8ca1692bcac461"
         },
         {
           "operation": "POST /v4/spreadsheets",
           "specRevision": "20261019",
-          "contract": "sha256:dab56722b45fc6d533dcc87a8feda6c4340cbb4abba3f72aa37bbff68cab279a"
+          "contract": "sha256:a0d42917e99f30c140a00c50d01fbd1e9ce2521ba55be2802d77146b53eb6453"
         },
         {
           "operation": "POST /v4/spreadsheets/{spreadsheetId}:batchUpdate",
           "specRevision": "20261019",
-          "contract": "sha256:2850d963330b3af4661894c283db2e8b0826fe6a652fb650b73ca99ccf966714"
+          "contract": "sha256:8a82eb0997bb14a288bf490e5816f4a1ddc7f59ad7d7aac068a2f655800c64d0"
         },
         {
           "operation": "GET /v4/spreadsheets/{spreadsheetId}/values:batchGet",
@@ -96,7 +96,7 @@
         {
           "operation": "POST /v4/spreadsheets/{spreadsheetId}/sheets/{sheetId}:copyTo",
           "specRevision": "20261019",
-          "contract": "sha256:f7708db114e2eef6d54867ff82c6b13a0c003bf583f4e305c83568374627f13a"
+          "contract": "sha256:c38e502fd647bc4cacc28344906bc81160fff65627d3180ac12ae7287d51f789"
         },
         {
           "operation": "POST /v4/spreadsheets/{spreadsheetId}/values/{range}:clear",
@@ -121,7 +121,7 @@
         {
           "operation": "POST /v4/spreadsheets/{spreadsheetId}:getByDataFilter",
           "specRevision": "20261019",
-          "contract": "sha256:9ef2e1deb944f205e54476e17d893cc322a256f32f136f0b8e135cca9623af1a"
+          "contract": "sha256:426d95a90c15be329e0d269cc93e5c3a791e5e2c7990bb0fdf56b67144656ece"
         },
         {
           "operation": "PUT /v4/spreadsheets/{spreadsheetId}/values/{range}",

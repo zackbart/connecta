@@ -220,12 +220,12 @@
         {
           "operation": "GET /gmail/v1/users/{userId}/settings/cse/keypairs",
           "specRevision": "20261019",
-          "contract": "sha256:bbfa9dc859eff17eda7029671403f40e07cf43455507b7faabe9890d6c683cbc"
+          "contract": "sha256:c2574cb20fce89986d63b092b5df089af162ca28c7863c736bf001d75ea826e7"
         },
         {
           "operation": "GET /gmail/v1/users/{userId}/settings/cse/keypairs/{keyPairId}",
           "specRevision": "20261019",
-          "contract": "sha256:cad4558af7bfbbbff3d1c91efd5b458d5fdb261412eabd3d2e6c1b911069ce96"
+          "contract": "sha256:11da1ff3dc02ade11d4401284ca0dbe948e30a308b4f7d40bfab1cd25ed5d4b8"
         },
         {
           "operation": "GET /gmail/v1/users/{userId}/settings/delegates",
@@ -385,17 +385,17 @@
         {
           "operation": "POST /gmail/v1/users/{userId}/settings/cse/keypairs",
           "specRevision": "20261019",
-          "contract": "sha256:f0144626538776dfaa9e9651daf3e8386495ffc81cfe2cd819614bbb3025133c"
+          "contract": "sha256:d73404eb40c93fe9d71ecfa325dbcc77abb3e6299c4f65551aad332dd6b0a25f"
         },
         {
           "operation": "POST /gmail/v1/users/{userId}/settings/cse/keypairs/{keyPairId}:disable",
           "specRevision": "20261019",
-          "contract": "sha256:41cf73f410b9341df53b011b759dedafe61c052991e7e38b207cab013f7feb71"
+          "contract": "sha256:9c26865b5623e73072a234d395c32cfc6afb465fe352dcad7a18520d87edcec3"
         },
         {
           "operation": "POST /gmail/v1/users/{userId}/settings/cse/keypairs/{keyPairId}:enable",
           "specRevision": "20261019",
-          "contract": "sha256:cfe650deb9bbf75340d583d64d0341ab61df6beca449fda93e6bfc928955486a"
+          "contract": "sha256:57af20544dc38e952762af7ddf55bf2457e221ae35e82046314465f9f3f74467"
         },
         {
           "operation": "POST /gmail/v1/users/{userId}/settings/cse/keypairs/{keyPairId}:obliterate",

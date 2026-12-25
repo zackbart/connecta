@@ -1204,3 +1204,56 @@ it("INV-11: ref-graph-v1 matches locally resolvable acyclic inline sensitivity a
     );
   }
 });
+
+describe.each([undefined, "ref-graph-v1"] as const)(
+  "INV-11: contract digest (%s) of names shared with prose keywords",
+  (algorithm) => {
+    const names = ["title", "description", "summary", "example", "examples", "externalDocs", "deprecated", "x-tag"];
+    const digestOf = (schema: unknown, schemas: Record<string, unknown> = {}) => {
+      const operation = {
+        requestBody: { content: { "application/json": { schema } } },
+        responses: { 200: { content: { "application/json": { schema } } } },
+      };
+      return contractDigest(
+        { openapi: "3.1.0", paths: { "/items": { post: operation } }, components: { schemas } },
+        operation,
+        algorithm,
+      );
+    };
+    const text = { type: "string" };
+
+    it.each(names)("tracks a field named %s", (name) => {
+      for (const map of ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]) {
+        const absent = digestOf({ type: "object", [map]: { id: text } });
+        const present = digestOf({ type: "object", [map]: { id: text, [name]: text } });
+        const retyped = digestOf({ type: "object", [map]: { id: text, [name]: { type: "integer" } } });
+        expect(new Set([absent, present, retyped]).size, map).toBe(3);
+      }
+      const nested = (leaf: unknown) =>
+        digestOf({ type: "array", items: { properties: { properties: { properties: { [name]: leaf } } } } });
+      expect(nested(text)).not.toBe(nested({ type: "integer" }));
+    });
+
+    it.each(names)("follows a reference held by a field named %s", (name) => {
+      const schema = { type: "object", properties: { [name]: { $ref: "#/components/schemas/Text" } } };
+      expect(digestOf(schema, { Text: text })).not.toBe(digestOf(schema, { Text: { type: "integer" } }));
+    });
+
+    it.each(names)("tracks a %s key inside a default, const or enum value", (name) => {
+      for (const keyword of ["default", "const"])
+        expect(digestOf({ [keyword]: { [name]: "a" } }), keyword).not.toBe(digestOf({ [keyword]: { [name]: "b" } }));
+      expect(digestOf({ enum: [{ [name]: "a" }] })).not.toBe(digestOf({ enum: [{ [name]: "b" }] }));
+    });
+
+    it.each(names)("still ignores the %s keyword on a schema, a field and a referenced schema", (name) => {
+      const schema = (extra: object) => ({
+        type: "object",
+        ...extra,
+        properties: { title: { ...text, ...extra }, child: { $ref: "#/components/schemas/Child", ...extra } },
+      });
+      expect(digestOf(schema({ [name]: "new" }), { Child: { ...text, [name]: "new" } })).toBe(
+        digestOf(schema({}), { Child: text }),
+      );
+    });
+  },
+);
