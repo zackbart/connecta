@@ -649,7 +649,7 @@ function rememberValidated(key: string, value: CatalogResult, text: string): voi
         bytes += stringBytes(item);
       }
     } else if (typeof item === "number") {
-      if (!Number.isInteger(item)) bytes += NUMBER_BYTES;
+      if (!Object.is(item | 0, item)) bytes += NUMBER_BYTES;
     } else if (item && typeof item === "object") {
       bytes += CONTAINER_BYTES;
       Object.freeze(item);

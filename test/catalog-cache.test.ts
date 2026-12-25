@@ -5397,8 +5397,9 @@ async function publicCatalogReader(
 ) {
   const store = await storage();
   const id = `bounded_${crypto.randomUUID().replaceAll("-", "")}`;
-  const open = (owner: string) => {
+  const open = (owner: string, credential?: string) => {
     const ctx = connectorContext(store);
+    if (credential) sentSecretsForRequest(ctx).add(credential);
     attachCatalogCache(ctx, {
       storage: store,
       partition: owner,
@@ -5420,7 +5421,7 @@ async function publicCatalogReader(
     expiresAt: Date.now() + 60_000,
     scope: "public",
   });
-  return async (owner: string) => (await open(owner)).responseCacheStore!.get(key);
+  return async (owner: string, credential?: string) => (await open(owner, credential)).responseCacheStore!.get(key);
 }
 
 it(
@@ -5468,6 +5469,29 @@ it(
     expect(await read("alice")).toBeDefined();
     expect(await read("alice")).toBeDefined();
     expect(validate).toHaveBeenCalledTimes(2);
+  },
+);
+
+it(
+  "charges a number its own memory unless it is a 32-bit integer, frozen by a credential scan or not",
+  { ...NODE, timeout: 30_000 },
+  async () => {
+    const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
+    const retained = async (first: number, credential?: string) => {
+      const numbers = Array.from({ length: 10 }, (_, tool) => ({
+        name: `t${tool}`,
+        inputSchema: { type: "object" as const, enum: Array.from({ length: 90_000 }, (_, index) => first + index) },
+      }));
+      const read = await publicCatalogReader("", numbers);
+      const before = validate.mock.calls.length;
+      for (let turn = 0; turn < 2; turn++) expect(await read("alice", credential)).toBeDefined();
+      return validate.mock.calls.length - before === 1;
+    };
+    const credential = "perf-credential-0123456789abcdef";
+    for (const held of [undefined, credential]) {
+      expect(await retained(1_000_000_000, held)).toBe(true);
+      expect(await retained(2 ** 53 - 100_000, held)).toBe(false);
+    }
   },
 );
 
