@@ -32,17 +32,17 @@
         {
           "operation": "GET /v1/forms/{formId}",
           "specRevision": "20260930",
-          "contract": "sha256:ff23b917416cfce5e5cddb361759be3e879b1d7f4c769d2e72c4d106498cd80f"
+          "contract": "sha256:1e2cde4a9bdc5f56bbc27068d27b998cb7e7110c267a4b14d77e929191aa6fae"
         },
         {
           "operation": "POST /v1/forms",
           "specRevision": "20260930",
-          "contract": "sha256:4416e4664278e84484c65904b94338d339d393152990c2a4e6addab55f80ce5c"
+          "contract": "sha256:27a4303aab59c7b7bd376b96796be8e39bd334b3f3e1cbba8b5a51ce15ae8320"
         },
         {
           "operation": "POST /v1/forms/{formId}:batchUpdate",
           "specRevision": "20260930",
-          "contract": "sha256:84cd9f12f0f7c8972379e05b75f9d6c8841fec50603e621f44f68e78c837891e"
+          "contract": "sha256:fcb9a6b8dc2dad8599d84bf5c77b45d1e1922e0874e61ca82d3eaae72279743e"
         },
         {
           "operation": "GET /v1/forms/{formId}/responses",
