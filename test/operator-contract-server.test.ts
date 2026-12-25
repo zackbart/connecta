@@ -713,6 +713,56 @@ describe("operator contract v2 server", () => {
     }
   });
 
+  it("reads one page of history once every agent has an admission, keeps the newer time, and searches on for an agent without one", async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 6, 23, 12) + minute * 60_000).toISOString();
+    const sighting = (id: string, minute: number) =>
+      historyRow({ kind: "access_token", namespace: AGENT_NAMESPACE, id }, { pool: "crew", occurredAt: at(minute) });
+    const history = Array.from({ length: 350 }, (_, index) => sighting("assistant", 1000 - index));
+    history.push(sighting("idle", 5));
+    const names = ["assistant", "idle"];
+    const view = async (admitted: Record<string, string>, failing = false) => {
+      const storage = memoryStorage();
+      for (const [name, value] of Object.entries(admitted)) await storage.set(agentObservationKeys.agent(name), value);
+      let lists = 0;
+      const app = deploy({
+        connectors: [wiki()],
+        auth: people(),
+        maintainers: ["alice"],
+        agents: names,
+        accessTokens: accessTokens(storage),
+        pools: { crew: { tools: ["wiki"], members: names.map((name) => `agent:${name}` as const) } },
+        activity: activityHistory({
+          store: {
+            record() {},
+            list: async (options) => {
+              if (options.connectorId) return { events: [] };
+              lists++;
+              if (failing) throw new Error("SENTINEL-history");
+              const start = Number(options.cursor ?? 0);
+              const end = start + options.limit;
+              return {
+                events: history.slice(start, end),
+                ...(end < history.length ? { nextCursor: String(end) } : {}),
+              };
+            },
+          },
+        }),
+        storage,
+      });
+      const { agents, live } = await read(sender(app), "alice");
+      return { lists, activity: live.activity, seen: agents.map((agent) => agent.lastSeenAt) };
+    };
+    const admitted = { assistant: at(999), idle: at(4) };
+    expect(await view(admitted)).toEqual({ lists: 1, activity: "available", seen: [at(1000), at(4)] });
+    expect(await view({ assistant: at(999) })).toEqual({ lists: 4, activity: "available", seen: [at(1000), at(5)] });
+    expect(await view({ ...admitted, idle: "unreadable" })).toEqual({
+      lists: 4,
+      activity: "available",
+      seen: [at(1000), at(5)],
+    });
+    expect(await view(admitted, true)).toEqual({ lists: 1, activity: "unavailable", seen: [at(999), at(4)] });
+  });
+
   it("INV-4: an agent's catalog refresh row counts as a sighting, though only calls count as a last call", async () => {
     const storage = memoryStorage();
     const app = deploy({
