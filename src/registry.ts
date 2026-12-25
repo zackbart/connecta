@@ -260,8 +260,12 @@ function namespaced(storage: KVStorage, prefix: string): KVStorage {
   return hasNativeStorage(storage)
     ? registerNativeStorage(edge, {
         get: (key) => storageGet(prefix + key).pipe(Effect.provideService(Storage, storage)),
-        getMany: (keys) =>
-          storageGetMany(keys.map((key) => prefix + key)).pipe(Effect.provideService(Storage, storage)),
+        ...(getNativeStorage(storage)?.getMany
+          ? {
+              getMany: (keys: readonly string[]) =>
+                storageGetMany(keys.map((key) => prefix + key)).pipe(Effect.provideService(Storage, storage)),
+            }
+          : {}),
         set: (key, value, options) =>
           storageSet(prefix + key, value, options).pipe(Effect.provideService(Storage, storage)),
         delete: (key) => storageDelete(prefix + key).pipe(Effect.provideService(Storage, storage)),

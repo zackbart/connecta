@@ -10,6 +10,7 @@ import { RequestScope } from "../src/runtime/request-scope.js";
 import { getNativeStorage } from "../src/runtime/native-storage.js";
 import { withD1Latency } from "../eval/deploy/d1-latency.js";
 import { Registry } from "../src/registry.js";
+import { createMetaTools } from "../src/meta-tools.js";
 import { randomUUID } from "node:crypto";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
@@ -158,6 +159,113 @@ describe("SQL stash batch budgets and faults", () => {
     expect(d1.count.roundTrips).toBe(5);
     expect(d1.count.statements).toBe(39);
     expect(d1.count.log.filter((line) => line.startsWith("batch(32)"))).toHaveLength(1);
+    d1.db.close();
+  });
+
+  const storedResult = async (bytes: number, maxResultBytes = 24_000) => {
+    const d1 = counted();
+    const storage = d1.storage();
+    const value = Array.from({ length: Math.ceil(bytes / 8) }, (_, index) => String(index).padStart(8, "0"))
+      .join("")
+      .slice(0, bytes);
+    const registry = new Registry(
+      [
+        api("crm", {
+          description: "Reads records",
+          tools: [
+            {
+              name: "export",
+              description: "Export every record",
+              annotations: { readOnlyHint: true },
+              handler: () => value,
+            },
+          ],
+        }),
+      ],
+      { storage, logger: silentLogger, maxResultBytes },
+    );
+    const session = (baseUrl = BASE) => createMetaTools(registry, baseUrl);
+    const notice = JSON.stringify(await session().callTool({ address: "crm.export" }));
+    const id = /[0-9a-f]{8}-[0-9a-f-]{27}/.exec(notice)![0];
+    d1.reset();
+    return { d1, storage, session, id, text: JSON.stringify(value) };
+  };
+
+  it.each([
+    { bytes: 600_000, pageBytes: 24_000, trips: 26 },
+    { bytes: 2_500_000, pageBytes: 24_000, trips: 205 },
+  ])("reads a stored $bytes byte result in $pageBytes byte pages with $trips trips", async (paged) => {
+    const { d1, session, id, text } = await storedResult(paged.bytes, paged.pageBytes);
+    let read = "";
+    let trips = 0;
+    for (let offset: number | undefined = 0; offset !== undefined;) {
+      d1.reset();
+      const page = (await session().readResult({ id, offset })).structuredContent as {
+        text: string;
+        nextOffset?: number;
+      };
+      const reads = d1.count.log.filter((line) => line.includes(id));
+      expect(reads.length).toBeLessThanOrEqual(2);
+      trips += reads.length;
+      read += page.text;
+      offset = page.nextOffset;
+    }
+    expect(read === text).toBe(true);
+    expect(trips).toBe(paged.trips);
+    const sixth = (await session().readResult({ id, page: 5 })).structuredContent as { text: string };
+    expect(sixth.text === text.slice(5 * paged.pageBytes, 6 * paged.pageBytes)).toBe(true);
+    const elsewhere = await session("https://other.example").readResult({ id, offset: 60_000 });
+    expect(elsewhere.structuredContent).toMatchObject({ error: { code: "not_found" } });
+    expect(JSON.stringify(elsewhere)).not.toContain(text.slice(60_000, 60_032));
+    d1.db.close();
+  });
+
+  it.each([1, 2])("INV-7: answers a stored page whose batched read %i fails or outlives its caller", async (nth) => {
+    const { d1, session, id } = await storedResult(2_500_000);
+    const during = (act: () => void) => {
+      let reads = 0;
+      d1.count.afterRead = async (params) => {
+        if (params.some((key) => String(key).includes("results:result:")) && ++reads === nth) act();
+      };
+    };
+    during(() => {
+      throw new Error("store offline");
+    });
+    expect((await session().readResult({ id, offset: 1_200_000 })).structuredContent).toMatchObject({
+      error: { code: "unavailable", retryable: true },
+    });
+    for (const target of nth === 1 ? [id, randomUUID()] : [id]) {
+      const cancel = new AbortController();
+      during(() => cancel.abort(new Error("caller left")));
+      await expect(session().readResult({ id: target, offset: 1_200_000 }, { signal: cancel.signal })).rejects.toThrow(
+        "caller left",
+      );
+    }
+    d1.count.afterRead = undefined;
+    expect((await session().readResult({ id, offset: 1_200_000 })).isError).toBeFalsy();
+    d1.db.close();
+  });
+
+  it("refuses a stored page over D1 whose chunk is gone, and an id no key can hold", async () => {
+    const { d1, storage, session, id } = await storedResult(600_000);
+    await storage.delete(scopes.results + resultKeys.chunk(id, 2));
+    expect((await session().readResult({ id, offset: 0 })).isError).toBeFalsy();
+    const gone = await session().readResult({ id, offset: 100_000 });
+    expect(gone.structuredContent).toMatchObject({ error: { code: "not_found" } });
+    await expect(session().readResult({ id: "a\0" })).rejects.toThrow(TypeError);
+    d1.db.close();
+  });
+
+  it("reads only the chunks a page covers, one at a time, through a built-in store whose get was replaced", async () => {
+    const { d1, storage, session, id } = await storedResult(2_500_000);
+    const original = storage.get;
+    const read: string[] = [];
+    storage.get = async (key) => {
+      if (key.includes(id)) read.push(key);
+      return original.call(storage, key);
+    };
+    expect((await session().readResult({ id, offset: 1_200_000 })).isError).toBeFalsy();
+    expect(read).toEqual([0, 15].map((index) => scopes.results + resultKeys.chunk(id, index)));
     d1.db.close();
   });
 
