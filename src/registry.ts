@@ -102,6 +102,7 @@ import {
   carryToolClassification,
   classifyTool,
   snapshotTool,
+  sourceClassification,
   sourceDeclaresWrite,
   type ClassificationOverride,
 } from "./tool-safety.js";
@@ -199,9 +200,20 @@ export function resolveMaxResultBytes(value: number | undefined, inherited: numb
 
 const staticCatalogs = new WeakMap<readonly ToolDef[], ToolDef[]>();
 
+function sameTools(live: readonly ToolDef[], copy: readonly ToolDef[]): boolean {
+  return (
+    sameData(live, copy) &&
+    live.every(
+      (tool, index) =>
+        sourceClassification(tool) === sourceClassification(copy[index]!) &&
+        sourceDeclaresWrite(tool) === sourceDeclaresWrite(copy[index]!),
+    )
+  );
+}
+
 function staticFacts(tools: readonly ToolDef[]): ToolDef[] {
   const known = staticCatalogs.get(tools);
-  if (known && (isImmutable(tools) || sameData(tools, known))) return known;
+  if (known && (isImmutable(tools) || sameTools(tools, known))) return known;
   const facts = tools.map((tool) => deepFreeze(snapshotTool(tool)));
   staticCatalogs.set(tools, markCatalogFreshness(facts, Infinity));
   return facts;
