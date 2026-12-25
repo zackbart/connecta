@@ -379,9 +379,9 @@ activity, and 503 for token slots.
   timestamp and outcome. A last call reads up to 1,000 of the connector's
   newest rows by `connectorId` (one shared unfiltered 1,000-row read when the
   store ignores it). Last-seen is the later of an agent's admission sample and
-  its newest row among the latest 100; only for an agent with no sample does
-  the search go on, up to 1,000 rows. Each times out independently, keeping the
-  other's values and reporting `unavailable`.
+  its newest row among the latest 100; while an agent with no sample is still
+  missing, the search goes on, up to 1,000 rows. Each times out independently,
+  keeping the other's values and reporting `unavailable`.
 
 ### Member view
 

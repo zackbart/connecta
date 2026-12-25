@@ -2474,7 +2474,8 @@ it("finds when five admitted agents were last seen in two D1 trips, however long
   const d1 = counted();
   const storage = d1.storage();
   const names = ["assistant", "builder", "reviewer", "tester", "idle"];
-  const at = (index: number) => new Date(Date.UTC(2026, 9, 8) + index * 1000).toISOString();
+  const started = Date.now() - 3_600_000;
+  const at = (index: number) => new Date(started + index * 1000).toISOString();
   const store = d1ActivityStore(d1.binding());
   for (let index = 0; index < 1200; index++)
     await store.record({
