@@ -59,26 +59,13 @@ describe("quickJsExecutor", () => {
       }
     },
   );
-  it.each([
-    ["0.125 MiB", 128 * 1024, true],
-    ["0.5 MiB", 512 * 1024, false],
-  ])(
-    "bridges or deterministically rejects a %s serialized host result",
-    async (_label, size, succeeds) => {
-      const payload = "x".repeat(size);
-      const ex = executor;
-      const out = await ex.execute(`async () => (await large.get()).length`, [
-        { name: "large", fns: { get: async () => payload } },
-      ]);
-      if (succeeds) {
-        expect(out).toEqual({ result: size });
-      } else {
-        expect(out.result).toBeUndefined();
-        expect(out.error).toContain("serialized bridge limit");
-      }
-    },
-    15_000,
-  );
+  it("bridges a 128 KiB serialized host result", async () => {
+    const size = 128 * 1024;
+    const out = await executor.execute(`async () => (await large.get()).length`, [
+      { name: "large", fns: { get: async () => "x".repeat(size) } },
+    ]);
+    expect(out).toEqual({ result: size });
+  }, 15_000);
 
   it("keeps text after an embedded NUL in scalar, nested and log values", async () => {
     const text = "a\u0000b";

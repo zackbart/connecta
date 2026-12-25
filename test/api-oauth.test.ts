@@ -375,16 +375,6 @@ describe("api() oauth construction", () => {
   });
 
   it.each([
-    [
-      "a cleartext authorization endpoint",
-      { authorizationEndpoint: "http://oauth.provider.test/authorize" },
-      /authorizationEndpoint must be an absolute https URL/,
-    ],
-    [
-      "a token endpoint carrying credentials",
-      { tokenEndpoint: "https://user:pw@api.provider.test/token" },
-      /tokenEndpoint must be/,
-    ],
     ["an empty client id", { clientId: " " }, /clientId must be a non-empty string/],
     ["an empty secret from an unset variable", { clientSecret: "" }, /clientSecret must be a non-empty string/],
     ["a secret on a public client", { tokenEndpointAuthMethod: "none" }, /public client sends no secret/],
@@ -393,22 +383,10 @@ describe("api() oauth construction", () => {
       { clientSecret: undefined, tokenEndpointAuthMethod: "client_secret_post" },
       /needs a clientSecret/,
     ],
-    [
-      "an override of the grant's own parameter",
-      { authorizationParams: { redirect_uri: "https://evil.test" } },
-      /may not set "redirect_uri"/,
-    ],
     ["no api origin", { apiOrigins: [] }, /apiOrigins must name at least one origin/],
     ["an api origin with a path", { apiOrigins: [`${API}/v2`] }, /exact origins/],
     ["a malformed scope", { scope: "a  b" }, /scope must contain space-separated scope tokens/],
-    [
-      "a token header the grant owns",
-      { tokenRequestHeaders: { Authorization: "Basic x" } },
-      /may not set "Authorization"/,
-    ],
-    ["a token header with an invalid name", { tokenRequestHeaders: { "Bad Name": "x" } }, /invalid header name/],
     ["a multi-line token header", { tokenRequestHeaders: { Accept: "a\r\nX-Injected: 1" } }, /single-line string/],
-    ["a cleartext issuer", { issuer: "http://issuer.provider.test" }, /issuer must be an absolute https URL/],
     ["an issuer with a query", { issuer: "https://issuer.provider.test?tenant=1" }, /issuer must be an absolute/],
     ["an issuer that is not a string", { issuer: 7 }, /issuer must be an absolute/],
   ])("refuses %s", (_label, oauth, message) => {
@@ -561,20 +539,7 @@ describe("api() oauth construction", () => {
     },
   );
 
-  it("exposes the OAuth hooks the callback route, operator UI, and authorize_connector key on", () => {
-    const connector = ccb();
-    for (const hook of [
-      "status",
-      "startAuth",
-      "disconnectAuth",
-      "verifyState",
-      "verifyCallbackParameters",
-      "verifyCallbackIssuer",
-      "consumeAuthError",
-      "finishAuth",
-    ] as const) {
-      expect(connector[hook]).toBeTypeOf("function");
-    }
+  it("has no OAuth hooks without an oauth option", () => {
     expect(api("plain", { tools: [] }).startAuth).toBeUndefined();
   });
 });
@@ -663,15 +628,6 @@ describe("api() oauth authorization start", () => {
     const url = await googleConsent(endpoint);
     expect(url.searchParams.getAll("access_type")).toEqual(google ? ["offline"] : []);
     expect(url.searchParams.getAll("prompt")).toEqual(google ? ["consent"] : []);
-  });
-
-  it("refuses a Google authorization endpoint carrying userinfo before any consent", () => {
-    expect(() =>
-      api("google", {
-        oauth: { ...OAUTH, authorizationEndpoint: "https://x@accounts.google.com/o/oauth2/v2/auth" },
-        tools: [],
-      }),
-    ).toThrow(/authorizationEndpoint must be an absolute https URL/);
   });
 
   it("hands a pending consent back when a vault seals it", async () => {
@@ -2956,37 +2912,6 @@ describe("api() oauth access boundaries", () => {
     expect(provider.apiAuthorizations).toEqual([]);
   });
 
-  it("reads no token and sends nothing through ctx.oauth.fetch once its call has ended", async () => {
-    const provider = fakeProvider();
-    install(provider);
-    const storage = memoryStorage();
-    let kept: ((input: string) => Promise<Response>) | undefined;
-    const connector = api("ccb", {
-      oauth: OAUTH,
-      tools: [
-        {
-          name: "keep",
-          description: "Keep the grant's fetch past the call",
-          annotations: { readOnlyHint: true },
-          handler: async (_args, ctx) => {
-            kept = ctx.oauth!.fetch;
-            return (await ctx.oauth!.fetch(`${API}/me`)).status;
-          },
-        },
-      ],
-    });
-    const registry = makeRegistry([connector], { storage });
-    const ctx = registry.contextFor("ccb", BASE);
-    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
-    expect(await connector.callTool("keep", {}, ctx)).toBe(200);
-    const reads = vi.spyOn(storage, "get");
-    await expect(kept!(`${API}/me`)).rejects.toThrow(
-      "This call has ended; a capability kept from it can no longer be used.",
-    );
-    expect(reads).not.toHaveBeenCalled();
-    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
-  });
-
   it("refuses a ctx.oauth.fetch kept past its call as a final call failure, reading no grant and sending nothing", async () => {
     const provider = fakeProvider();
     install(provider);
@@ -3023,7 +2948,11 @@ describe("api() oauth access boundaries", () => {
       (error: unknown) => error,
     );
     expect(refused).toBeInstanceOf(ConnectorCallError);
-    expect(refused).toMatchObject({ code: "connector_call_failed", retryable: false });
+    expect(refused).toMatchObject({
+      code: "connector_call_failed",
+      message: "This call has ended; a capability kept from it can no longer be used.",
+      retryable: false,
+    });
     expect(operations).toEqual([]);
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
   });

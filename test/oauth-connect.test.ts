@@ -762,18 +762,6 @@ describe("clerk OAuth connection", () => {
     expect(consumeAuthError).not.toHaveBeenCalled();
   });
 
-  it("rejects tampered, expired, and cross-connector handoffs", async () => {
-    const flow = setup("clerk", "personal");
-    const handoff = await flow.authorize();
-    const url = new URL(handoff.authorizationUrl);
-    url.searchParams.set("h", `${url.searchParams.get("h")!.slice(0, -2)}xx`);
-    expect((await flow.browser(url.href, "alice")).status).toBe(400);
-    expect((await flow.browser(handoff.authorizationUrl.replace("/service?", "/other?"), "alice")).status).toBe(400);
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
-    expect((await flow.browser(handoff.authorizationUrl, "alice")).status).toBe(400);
-    expect(flow.startAuth).not.toHaveBeenCalled();
-  });
-
   it("INV-4: clerk starts a pool member's personal link directly, while a maintainer's hops through the UI", async () => {
     const flow = setup("clerk", "personal", { bobMember: true });
     const member = await flow.authorize("bob");

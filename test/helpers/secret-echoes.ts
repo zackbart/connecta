@@ -1,5 +1,3 @@
-import { expect } from "vitest";
-
 export const SECRET = "ya29.echoed/delegated+token=value-0123456789";
 
 function base64(value: string): string {
@@ -36,64 +34,7 @@ export function basicForms(user: string, password: string): [name: string, form:
   ];
 }
 
-export function head(form: string): string {
-  return form.slice(0, Math.ceil(form.length / 2));
-}
-
-export function straddling(form: string, cap: number, kept = head(form).length): string {
-  return `${"x".repeat(cap - kept)}${form} tail`;
-}
-
-export function straddlingJson(
-  form: string,
-  maxBytes: number,
-  marker: (dropped: number) => string = () => "…",
-): string {
-  const escaped = (text: string) => new TextEncoder().encode(JSON.stringify(text)).length - 2;
-  const after = ` ${"z".repeat(255)}`;
-  const shown = escaped(marker(form.length - head(form).length + after.length));
-  return `${"x".repeat(maxBytes - 2 - shown - escaped(head(form)))}${form}${after}`;
-}
-
-function decodings(text: string): string[] {
-  const views = [
-    text.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])/g, (_, escape: string) =>
-      escape.length > 1 ? String.fromCharCode(parseInt(escape.slice(1), 16)) : escape,
-    ),
-    text.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))),
-  ];
-  for (const run of text.match(/[A-Za-z0-9+/_-]{16,}/g) ?? []) {
-    for (let offset = 0; offset < 4; offset++) {
-      const aligned = run.slice(offset).replace(/-/g, "+").replace(/_/g, "/");
-      try {
-        views.push(atob(aligned.slice(0, aligned.length - (aligned.length % 4))));
-      } catch {}
-    }
-  }
-  return views.filter((view) => view !== text);
-}
-
-export function leaks(text: string, secret = SECRET): boolean {
-  const start = secret.slice(0, 12);
-  let layer = [text];
-  for (let depth = 0; depth <= 3 && layer.length; depth++) {
-    if (layer.some((view) => view.includes(start))) return true;
-    layer = layer.flatMap(decodings);
-  }
-  return false;
-}
-
-export function expectNoFragment(
-  text: string,
-  form: string,
-  { secret = SECRET, kept = head(form).length }: { secret?: string; kept?: number } = {},
-): void {
-  expect(text).toContain("x".repeat(10));
-  expect(text).not.toContain(`x${form.slice(0, kept)}`);
-  expect(leaks(text, secret)).toBe(false);
-}
-
-export function decodedViews(text: string, minRun = 11): string[] {
+function decodedViews(text: string): string[] {
   const views = new Set([text]);
   let layer = [text];
   for (let depth = 0; depth < 3 && layer.length; depth++) {
@@ -105,7 +46,7 @@ export function decodedViews(text: string, minRun = 11): string[] {
         ),
         view.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))),
       ];
-      for (const run of view.match(new RegExp(`[A-Za-z0-9+/_-]{${minRun},}`, "g")) ?? []) {
+      for (const run of view.match(/[A-Za-z0-9+/_-]{11,}/g) ?? []) {
         for (let offset = 0; offset < 4; offset++) {
           const aligned = run.slice(offset).replace(/-/g, "+").replace(/_/g, "/");
           try {
@@ -132,8 +73,4 @@ export function leakedRun(text: string, secret: string, units = 8): string | und
     if (views.some((view) => view.includes(run))) return run;
   }
   return undefined;
-}
-
-export function holdsValue(text: string, value: string): boolean {
-  return decodedViews(text, 6).some((view) => view.includes(value));
 }

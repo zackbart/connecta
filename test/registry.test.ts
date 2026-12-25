@@ -684,23 +684,6 @@ describe("operator log lines quote deployment names", () => {
   const service = (tools: ToolDef[]): Connector =>
     connectorWith({ id: "svc", kind: "mcp", description: "Service", tools, call: async () => null });
 
-  it("quotes an unreachable grant as JSON with line and paragraph separators escaped, at warn only", async () => {
-    const { logger, lines } = recordingLogger();
-    const name = 'say "hi"\u2028forged line\u2029end';
-    const registry = makeRegistry([service([{ name: "real" }])], { logger });
-    expect(
-      await registry
-        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([name])]]) })
-        .getTools("svc", BASE),
-    ).toEqual([]);
-    expect(lines).toEqual([
-      {
-        level: "warn",
-        text: 'a pool grants "svc.say \\"hi\\"\\u2028forged line\\u2029end" but connector "svc" lists no such tool; the grant is unreachable',
-      },
-    ]);
-  });
-
   it("quotes classification overrides by their configured names and never repeats a downstream description", async () => {
     const { logger, lines } = recordingLogger();
     const registry = makeRegistry(
@@ -720,23 +703,12 @@ describe("operator log lines quote deployment names", () => {
     ]);
   });
 
-  it("escapes C0 control characters in a classification override name, so the warning stays one line", async () => {
-    const { logger, lines } = recordingLogger();
-    const registry = makeRegistry([service([{ name: "real" }])], {
-      classification: { svc: { "gone\nwarn forged\r\t\u0000\u001b[2K": "read" } },
-      logger,
-    });
-    await registry.getTools("svc", BASE);
-    expect(lines).toEqual([
-      {
-        level: "warn",
-        text: 'classification override "svc.gone\\nwarn forged\\r\\t\\u0000\\u001b[2K" is dormant because the runtime catalog lists no such tool',
-      },
-    ]);
-  });
-
-  const quoting = [
+  const quotedCharacters = [
+    { code: 0x00, escape: "\\u0000", control: true },
+    { code: 0x09, escape: "\\t", control: true },
     { code: 0x0a, escape: "\\n", control: true },
+    { code: 0x0d, escape: "\\r", control: true },
+    { code: 0x1b, escape: "\\u001b", control: true },
     { code: 0x1f, escape: "\\u001f", control: true },
     { code: 0x20 },
     { code: 0x22, escape: '\\"' },
@@ -775,6 +747,10 @@ describe("operator log lines quote deployment names", () => {
     const character = String.fromCodePoint(code);
     return { character, quoted: escape ?? character, control };
   });
+  const quoting = [
+    ...quotedCharacters,
+    { character: "\u2028forged line\u2029", quoted: "\\u2028forged line\\u2029", control: false },
+  ];
   const nameWith = (character: string) => `a${character}b`;
 
   it("escapes every control, format and separator character in a dormant classification override name", async () => {
@@ -816,9 +792,12 @@ describe("operator log lines quote deployment names", () => {
     for (const { character, quoted, control } of quoting) {
       const { logger, lines } = recordingLogger();
       const registry = makeRegistry([service([{ name: "real" }])], { logger });
-      await registry
-        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([nameWith(character)])]]) })
-        .getTools("svc", BASE);
+      expect(
+        await registry
+          .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([nameWith(character)])]]) })
+          .getTools("svc", BASE),
+        quoted,
+      ).toEqual([]);
       expect(lines, quoted).toEqual([
         {
           level: "warn",

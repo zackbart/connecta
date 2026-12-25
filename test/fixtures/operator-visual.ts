@@ -1,7 +1,6 @@
 import { AccessTokenManager,accessTokens } from "../../src/access-tokens.js";
 import { activityHistory,type ToolCallActivityEvent } from "../../src/activity.js";
 import { encryptedCredentialVault } from "../../src/credentials.js";
-import type { AgentSlot } from "../../src/operator-ui/agents.js";
 import type { OperatorUiContractV2 } from "../../src/operator-ui/contract.js";
 import type { UiData } from "../../src/operator-ui/model.js";
 import type { UiActivityEvent } from "../../src/operator-ui/view.js";
@@ -18,8 +17,7 @@ export const VISUAL_TOKEN = "visual-operator";
 export interface OperatorVisualFixture {
   contract: OperatorUiContractV2;
   data: UiData;
-  activity: { events: UiActivityEvent[]; nextCursor?: string };
-  tokens: { agents: AgentSlot[] };
+  activity: { events: UiActivityEvent[] };
 }
 
 const catalog = [
@@ -103,23 +101,16 @@ export async function createOperatorVisualFixture(): Promise<OperatorVisualFixtu
       if (!response.ok) throw new Error(`Visual fixture connector ${connector.id} failed`);
       Object.assign(connector, await response.json());
     }
-    let slots: AgentSlot[] = [];
-    {
-      const listed = await app.fetch(new Request(`${VISUAL_ORIGIN}/ui/access-tokens`, { headers }));
-      if (!listed.ok) throw new Error("Visual fixture deployment refused its slot list");
-      slots = ((await listed.json()) as { agents: AgentSlot[] }).agents.map((slot) => fixedTime(slot.name, slot));
-      contract.agents = contract.agents.map((agent) => ({
-        ...agent,
-        token: agent.token ? fixedTime(agent.name, agent.token) : null,
-        lastSeenAt: SLOT_TIMES[agent.name]?.lastSeenAt ?? null,
-      }));
-    }
+    contract.agents = contract.agents.map((agent) => ({
+      ...agent,
+      token: agent.token ? fixedTime(agent.name, agent.token) : null,
+      lastSeenAt: SLOT_TIMES[agent.name]?.lastSeenAt ?? null,
+    }));
     if (contract.config) contract.config.connectaVersion = data.connectaVersion = "0.29.0";
     else data.connectaVersion = "0.29.0";
     return {
       contract, data,
-      activity: { events: events, nextCursor: "older" },
-      tokens: { agents: slots },
+      activity: { events: events },
     } satisfies OperatorVisualFixture;
   } finally { await app.close(); }
 }

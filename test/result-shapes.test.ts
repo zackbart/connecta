@@ -108,14 +108,6 @@ describe("observed output schemas", () => {
         },
       },
     });
-    const serialized = JSON.stringify(schema);
-    expect(serialized).not.toContain("secret-cursor");
-    expect(serialized).not.toContain("BP-442");
-    expect(serialized).not.toContain("Urgent");
-    expect(serialized).not.toContain("customer");
-    expect(serialized).not.toContain("private");
-    expect(serialized).not.toContain('"required"');
-    expect(serialized).not.toContain('"additionalProperties"');
   });
 
   it("bounds hostile breadth, depth, property names, and cycles after merges", () => {

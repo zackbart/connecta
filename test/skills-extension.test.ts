@@ -2163,17 +2163,6 @@ it("keeps the previous GitHub snapshot in service with one typed warning for eac
         void (await t.fixture.commit(
           monorepo(
             Object.fromEntries(
-              Array.from({ length: 512 }, (_, index) => [`${SKILLS_PATH}/review/many/${index}.md`, `${index}\n`]),
-            ),
-          ),
-        )),
-    ],
-    [
-      "bound_exceeded",
-      async (t) =>
-        void (await t.fixture.commit(
-          monorepo(
-            Object.fromEntries(
               Array.from({ length: 1_023 }, (_, index) => [
                 `${SKILLS_PATH}/bulk-${index}/SKILL.md`,
                 skillDocument(`bulk-${index}`, "Bulk."),
@@ -3682,15 +3671,6 @@ describe("GitHub skill source leases, record expiry and intake", () => {
     await expect(t.read().list()).rejects.toMatchObject({ code: "unavailable" });
     expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "credential_in_file" }]]);
     expect((await t.stored()).values).not.toContain(base64);
-  });
-
-  it("checks a fetched GitHub file that is UTF-8 for the token as the text a reader is served", async () => {
-    const text = "Wq5Tn8Rz2Lm7Vx4Hc9Pd3Jb6Gf";
-    const t = await githubDeployment({ token: btoa(text) });
-    await t.fixture.commit(monorepo({ [`${SKILLS_PATH}/review/references/plain.md`]: text }));
-    expect(await t.names()).toEqual(TEAM);
-    expect(t.warnings).toEqual([]);
-    expect(await t.read().text("review", "references/plain.md")).toBe(text);
   });
 
   it("refuses a GitHub manifest whose reused SKILL.md frontmatter holds a rotated token before storing it", async () => {

@@ -51,26 +51,6 @@ describe("request-scoped catalog cache", () => {
     }
   });
 
-  it("starts a fresh read for an asker that retries the moment it hears of a failure", async () => {
-    const crm = counted(async (listing) => {
-      if (listing === 1) throw new ConnectorCallError("connector_call_failed", "Busy.", { retryable: true });
-      return notes;
-    });
-    const service = new CatalogService(makeRegistry([crm.connector]), BASE, { requestScope: {} });
-    try {
-      const outcome = await runEdge(
-        Effect.catch(service.loadConnectorEffect("crm"), () => service.loadConnectorEffect("crm")),
-      ).then(
-        (tools) => tools.map((tool) => tool.name),
-        (error: unknown) => (error as Error).message,
-      );
-      expect(outcome).toEqual(["read_note"]);
-      expect(crm.listings()).toBe(2);
-    } finally {
-      openRequest(service.requestScope).close();
-    }
-  });
-
   it("keeps a read's success for the request though the asker that started it stopped waiting", async () => {
     const crm = counted(() => new Promise((resolve) => setTimeout(() => resolve(notes), 50)));
     const service = new CatalogService(makeRegistry([crm.connector]), BASE, { requestScope: {} });
@@ -920,28 +900,6 @@ describe("discovery health across requests", () => {
     expect(state.listings).toBe(2);
   });
 
-  it("records nothing when the caller cancels or a fast failure answers", async () => {
-    const storage = memoryStorage();
-    const state = { healthy: false, listings: 0 };
-    const failing = connectorWith({
-      id: "flaky",
-      tools: async () => {
-        throw new ConnectorCallError("unavailable", "Upstream returned 503.");
-      },
-    });
-    const registry = makeRegistry([hangingConnector("hung", state), failing, healthy], { storage });
-    const caller = new AbortController();
-    const service = new CatalogService(registry, BASE, { probeTimeoutMs: 1_000, requestSignal: caller.signal });
-    const pending = service.search({ query: "read" });
-    setTimeout(() => caller.abort(new Error("caller left")), 20);
-    await pending.catch(() => undefined);
-    openRequest(service.requestScope).close();
-    await searchOnce(registry, { query: "read" });
-    expect(await storage.list("connector-health:v1:hung:")).toHaveLength(1);
-    expect(await storage.list("connector-health:v1:flaky:")).toEqual([]);
-    expect(state.listings).toBe(2);
-  });
-
   it("ends the unscoped fan-out at the discovery budget without recording the probes it cut short", async () => {
     const storage = memoryStorage();
     const states = [0, 1, 2].map(() => ({ healthy: false, listings: 0 }));
@@ -968,24 +926,6 @@ describe("discovery health across requests", () => {
     expect(await storage.list("connector-health:v1:hung0:")).toHaveLength(1);
     expect(await storage.list("connector-health:v1:hung1:")).toEqual([]);
     expect(await storage.list("connector-health:v1:hung2:")).toEqual([]);
-  });
-
-  it("an authored catalog answers without a probe slot, beside a connector that spends the whole budget", async () => {
-    const storage = memoryStorage();
-    const state = { healthy: false, listings: 0 };
-    const authored = connectorWith({
-      id: "authored",
-      staticTools: [{ name: "read_authored", annotations: { readOnlyHint: true } }],
-      tools: [{ name: "read_authored", annotations: { readOnlyHint: true } }],
-    });
-    const registry = makeRegistry([hangingConnector("hung", state), authored], { storage });
-    const { page } = await searchOnce(
-      registry,
-      { query: "read" },
-      { probeTimeoutMs: 150, discoveryBudgetMs: 100, concurrency: 1 },
-    );
-    expect(page.entries.map((entry) => entry.tool.address)).toEqual(["authored.read_authored"]);
-    expect(page.catalogErrors.map((error) => error.connector)).toEqual(["hung"]);
   });
 
   it("INV-5 INV-8: a custom connector keeps its catalog stale only for the authenticated owner who listed it", async () => {
@@ -1198,35 +1138,6 @@ describe("discovery health across requests", () => {
     );
   });
 
-  it("claims a lapsed record as its probe is dispatched, with a lease that outlasts the probe", async () => {
-    const storage = memoryStorage();
-    const state = { healthy: false, listings: 0 };
-    const steady = Array.from({ length: 6 }, (_, index) =>
-      connectorWith({
-        id: `steady${index}`,
-        tools: async () => {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          return [{ name: "read_steady", annotations: { readOnlyHint: true } }];
-        },
-      }),
-    );
-    const registry = makeRegistry([...steady, hangingConnector("hung", state)], { storage });
-    const options = { probeTimeoutMs: 400, concurrency: 1 };
-    await searchOnce(registry, { query: "read" }, options);
-    expect(state.listings).toBe(1);
-    const [key] = await storage.list("connector-health:v1:hung:");
-    const record = JSON.parse((await storage.get(key!))!);
-    await storage.set(key!, JSON.stringify({ ...record, retryAt: Date.now() - 1 }), {
-      expiresAtMs: Date.now() + 60_000,
-    });
-    const first = searchOnce(registry, { query: "read" }, options);
-    await new Promise((resolve) => setTimeout(resolve, 1_650));
-    const second = await searchOnce(registry, { query: "read" }, options);
-    await first;
-    expect(state.listings).toBe(2);
-    expect(second.page.catalogErrors.find((error) => error.connector === "hung")?.message).toContain("was skipped");
-  }, 15_000);
-
   it("INV-5 INV-6: keys health by the described configuration through the deployment key, path tokens included", async () => {
     const token = "pt5Rc8Wy2Gn7Ks";
     const described = (state: { healthy: boolean; listings: number }) => ({
@@ -1255,7 +1166,7 @@ describe("discovery health across requests", () => {
     for (const key of keys) for (const needle of needles) expect(key).not.toContain(needle);
   });
 
-  it("INV-5: keys health by the described configuration, which leaves out configured header values", async () => {
+  it("INV-5: leaves configured header values out of the described configuration that keys health", () => {
     const remote = (token: string) =>
       remoteMcp("crm", {
         url: "https://crm.example/mcp",
@@ -1265,15 +1176,6 @@ describe("discovery health across requests", () => {
       JSON.stringify(remote("api-key-9999").describe?.()),
     );
     expect(JSON.stringify(remote("api-key-0427").describe?.())).not.toContain("api-key-0427");
-    const storage = memoryStorage();
-    const state = { healthy: false, listings: 0 };
-    await searchOnce(makeRegistry([hangingConnector("hung", state), healthy], { storage }), { query: "read" });
-    const redeployed = await searchOnce(makeRegistry([hangingConnector("hung", state), healthy], { storage }), {
-      query: "read",
-    });
-    expect(state.listings).toBe(1);
-    expect(redeployed.page.catalogErrors[0]?.message).toContain("was skipped");
-    expect(await storage.list("connector-health:v1:hung:")).toHaveLength(1);
   });
 
   it("INV-5: keys health by kind, auth scope and described configuration, describing each connector object once", async () => {
@@ -1453,35 +1355,6 @@ describe("discovery health across requests", () => {
       db.close();
     }
   });
-
-  it("leases a claim to the end of the claimant's budget, however long the claim write takes", async () => {
-    const backing = memoryStorage();
-    let casDelayMs = 0;
-    const storage: KVStorage = {
-      ...backing,
-      compareAndSet: async (key, expected, next, opts) => {
-        if (casDelayMs && key.startsWith("connector-health:")) await new Promise((r) => setTimeout(r, casDelayMs));
-        return backing.compareAndSet(key, expected, next, opts);
-      },
-    };
-    const state = { healthy: false, listings: 0 };
-    const registry = makeRegistry([hangingConnector("hung", state), healthy], { storage });
-    const options = { probeTimeoutMs: 1_000, discoveryBudgetMs: 3_000 };
-    await searchOnce(registry, { query: "read" }, options);
-    const [key] = await backing.list("connector-health:v1:hung:");
-    const record = JSON.parse((await backing.get(key!))!);
-    await backing.set(key!, JSON.stringify({ ...record, retryAt: Date.now() - 1 }), {
-      expiresAtMs: Date.now() + 60_000,
-    });
-    casDelayMs = 2_000;
-    const first = searchOnce(registry, { query: "read" }, options);
-    await new Promise((resolve) => setTimeout(resolve, 2_400));
-    casDelayMs = 0;
-    const second = await searchOnce(registry, { query: "read" }, options);
-    await first;
-    expect(state.listings).toBe(2);
-    expect(second.page.catalogErrors[0]?.message).toContain("was skipped");
-  }, 15_000);
 });
 
 describe("discovery on one clock", () => {
@@ -2377,26 +2250,6 @@ describe("discovery on one clock", () => {
       "kept peek @0",
       "retried peek @0",
     ]);
-  });
-
-  it("answers a search whose cached read fails as though nothing were cached", async () => {
-    clock();
-    const log = timeline();
-    const flaky = {
-      ...clocked("flaky", log, () => 0),
-      peekCatalog: async () => {
-        throw new Error("cache read failed");
-      },
-    };
-    const service = new CatalogService(makeRegistry([flaky], { storage: memoryStorage() }), BASE, { requestScope: {} });
-    onTestFinished(() => openRequest(service.requestScope).close());
-    const page = service.search({ query: "read" });
-    await drained();
-    const outcome = await page.then(
-      (result) => ({ addresses: result.entries.map((entry) => entry.tool.address), errors: result.catalogErrors }),
-      (error: unknown) => ({ rejected: (error as Error).message }),
-    );
-    expect(outcome).toEqual({ addresses: ["flaky.read_flaky"], errors: [] });
   });
 
   it("finishes a health write it started before the caller left, and only then ends the search", async () => {

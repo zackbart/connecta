@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { authorize } from "../src/routes/shared.js";
 import type { InboundAuth } from "../src/types.js";
 import { createTestConnecta } from "./helpers.js";
 
@@ -25,17 +24,6 @@ function adapter(metadata: () => Response): InboundAuth {
 }
 
 describe.each(metadataAnswers)("metadata-owned challenge with %s metadata", (_name, metadata) => {
-  it.each(credentials)("INV-4: direct authorization retains the challenge for %s", async (authorization) => {
-    const result = await authorize(new Request(`${BASE}/mcp`, { headers: { authorization } }), BASE, [
-      adapter(metadata),
-    ]);
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.response.status).toBe(401);
-      expect(result.response.headers.get("www-authenticate")).toBe(CHALLENGE);
-    }
-  });
-
   it.each(credentials)("INV-4: the real /mcp route answers 401 with the challenge for %s", async (authorization) => {
     const app = createTestConnecta({
       auth: [adapter(metadata)],

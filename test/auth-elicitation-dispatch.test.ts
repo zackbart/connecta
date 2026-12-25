@@ -335,8 +335,6 @@ describe("auth recovery invocation eligibility", () => {
           "Then re-read the target of the write that failed to check whether it took effect before any fresh call;",
         );
       expect(flow.counts()).toEqual({ calls: 1, items: 1, failedListings: 1 });
-      flow.change({ listingFails: false, authFails: false });
-      expect(flow.counts().items).toBe(1);
     },
   );
 

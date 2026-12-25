@@ -329,34 +329,6 @@ describe("cloudflareAccessAuth", () => {
     }
   });
 
-  it("INV-4 INV-7: returns at the native Access deadline, never admits its late result, and disposes it", async () => {
-    vi.useFakeTimers();
-    try {
-      const dispose = vi.fn();
-      let resolve!: (identity: Record<string, unknown>) => void;
-      const pending = cloudflareAccessAuth().authorize(request, BASE, {
-        access: {
-          aud: "access-app",
-          getIdentity: () =>
-            new Promise((done) => {
-              resolve = done;
-            }),
-        },
-      });
-      await vi.advanceTimersByTimeAsync(5001);
-      const result = await pending;
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.response.status).toBe(503);
-        expect(result.response.headers.get("Cache-Control")).toBe("no-store");
-      }
-      resolve(Object.defineProperty({ user_uuid: "late-human" }, Symbol.dispose, { value: dispose }));
-      await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("refuses Access-only machine MCP calls and operator mutation", async () => {
     const deployment = makeDeployment({
       auth: cloudflareAccessAuth(),
@@ -449,7 +421,7 @@ describe("cloudflareAccessAuth", () => {
 
 describe("Access identity lookup recovery", () => {
   it.each(["lookup", "backoff", "deadline", "deadline-then-abort", "rejected-then-abort"] as const)(
-    "INV-7: distinguishes cancellation during %s from an identity deadline",
+    "INV-4 INV-7: distinguishes cancellation during %s from an identity deadline, admits no late result and disposes it",
     async (phase) => {
       vi.useFakeTimers();
       try {

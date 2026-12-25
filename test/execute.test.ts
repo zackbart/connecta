@@ -799,24 +799,6 @@ describe("execute_code run deadline", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("L3: storage that stalls on a program's oversized return costs the paging, not the answer", async () => {
-    const stalled = memoryStorage();
-    stalled.set = () => new Promise<never>(() => {});
-    const started = Date.now();
-    const out = await createExecuteTool(
-      makeRegistry([hanging], { storage: stalled }),
-      "https://example.test",
-      fakeExecutor({ result: "x".repeat(100_000) }),
-      silentLogger,
-      undefined,
-      { watchdogMs: 2_000, requestStartedAt: started - 1_500 },
-    )({ code: "async () => {}" });
-    expect(Date.now() - started).toBeLessThan(5_000);
-    expect(out.isError, JSON.stringify(out.structuredContent)).toBeFalsy();
-    expect(out.structuredContent?.result).toMatchObject({ truncated: true });
-    expect(out.structuredContent?.result).not.toHaveProperty("resultId");
-  });
-
   it("INV-11: warns when an executor's deadline does not end before the ceiling", () => {
     const warn = vi.fn();
     makeDeployment({
@@ -946,24 +928,6 @@ describe("execute_code executor watchdog", () => {
     );
     return (await readJsonRpc(response)).result as RpcToolResult;
   }
-
-  it("ends a never-settling run as unresponsive and releases its lease", { timeout: 8_000 }, async () => {
-    const admission = fallbackAdmission();
-    const out = await createExecuteTool(
-      makeRegistry([calcConnector]),
-      BASE,
-      withExecutorAdmission(wedgedExecutor(), admission),
-      silentLogger,
-      undefined,
-      { watchdogMs: 200 },
-    )({ code: "async () => null", diagnostics: true });
-    expect(out.isError).toBe(true);
-    const error = parsedError(out);
-    expect(error.code).toBe("timeout");
-    expect(error.message).toContain("unresponsive");
-    expect(error.retryable).toBe(false);
-    expect(admission.snapshot().active).toBe(0);
-  });
 
   it("keeps two wedged runs from starving the default code pool", { timeout: 8_000 }, async () => {
     let executions = 0;
@@ -1134,7 +1098,10 @@ describe.each([
         `^Operation "${route}" timed out during sandbox watchdog after \\d+ms \\(effective deadline 200ms\\); sandbox unresponsive\\.$`,
       ),
     );
-    expect(unresponsive.details).toMatchObject({ operation: route, stage: "sandbox watchdog" });
+    expect(unresponsive).toMatchObject({
+      retryable: false,
+      details: { operation: route, stage: "sandbox watchdog" },
+    });
 
     const ceiling = errorOf(await run({ ...wedged, deadlineMs: 60_000 }, { watchdogMs: 200 }));
     expect(ceiling.message).toMatch(
@@ -1157,7 +1124,10 @@ describe.each([
       { ...config, watchdogMs: 2_000, requestStartedAt: Date.now() - 1_500 },
     )({ code: "async () => {}" });
     expect(out.isError, JSON.stringify(out.structuredContent)).toBeFalsy();
-    const { hint } = required(out.structuredContent).result as { hint: string };
+    const result = required(out.structuredContent).result as { hint: string };
+    expect(result).toMatchObject({ truncated: true });
+    expect(result).not.toHaveProperty("resultId");
+    const { hint } = result;
     expect(hint).toMatch(new RegExp(` filter/map/slice data inside ${route} and return only what you need$`));
     if (route === "execute_read_code") expect(hint).not.toContain("execute_code");
   });

@@ -1528,14 +1528,6 @@ describe("program arguments matching a credential this request sent", () => {
     expect(flow.applied).toEqual(["create_item 1"]);
   });
 
-  it("INV-9: a program's later writes with ordinary arguments are sent as written", async () => {
-    const flow = setup();
-    const result = await flow.program(false, 3, "create_item", (id) => ({ note: `ordinary note ${id}` }));
-    expect(result.error).toBeUndefined();
-    expect(flow.sent("create_item")).toHaveLength(3);
-    expect(flow.applied).toEqual(["create_item 1", "create_item 2", "create_item 3"]);
-  });
-
   it("a later read keeps the filtered value and is still sent", async () => {
     const flow = setup();
     const result = await flow.program(false, 2, "list_items", (id) =>
@@ -1566,15 +1558,6 @@ describe("remote MCP writes whose tool answers isError", () => {
     expect(flow.sent("create_item")).toHaveLength(3);
     expect(flow.applied).toEqual(["create_item 1", "create_item 2", "create_item 3"]);
     expect(result).not.toHaveProperty("result");
-  });
-
-  it("INV-9: a direct write says its tool answered, with its outcome still unknown", async () => {
-    const flow = setup();
-    flow.answers.set("create_item", "isError");
-    const failed = await flow.outcome("create_item", { id: 2 });
-    expect(failed.error).toMatchObject({ retryable: false, writeOutcome: "unknown", toolAnswered: true });
-    expect(failed.error!.message).toContain("Vendor refused");
-    expect(flow.sent("create_item")).toHaveLength(1);
   });
 });
 

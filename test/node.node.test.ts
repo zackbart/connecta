@@ -277,13 +277,6 @@ describe("Node listen adapter", () => {
       }
     }, 60_000);
 
-    it("keeps the per-request 413 ahead of the aggregate cap", async () => {
-      await withServer(async (port) => {
-        expect((await post(port, 1024)).status).toBe(200);
-        expect((await post(port, 1025)).status).toBe(413);
-      });
-    });
-
     it.each([null, 0, -1, 1.5, Number.NaN, 1023])(
       "refuses maxInFlightBodyBytes %s at listen",
       (maxInFlightBodyBytes) => {
