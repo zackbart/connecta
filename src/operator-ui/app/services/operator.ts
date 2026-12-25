@@ -1439,8 +1439,8 @@ export const operatorControllerLayer = Layer.effect(
         const data = state().data;
         if (!maintainerNow() || !data?.connectors.some((connector) => connector.id === id)) return Effect.void;
         if (!quiet) {
-          const earlierFailure = state().connectorFailures[id];
-          if (earlierFailure) failuresBeforeRefresh.set(id, earlierFailure);
+          const { connectorFailures } = state();
+          if (Object.hasOwn(connectorFailures, id)) failuresBeforeRefresh.set(id, connectorFailures[id]!);
           set({
             data: {
               ...data,

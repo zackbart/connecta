@@ -2463,6 +2463,18 @@ describe("cached admission and scoped observations (#1113)", () => {
     expect(shown()).toEqual({ detail: "ok", failure: undefined });
   });
 
+  it("leaving a refresh of a healthy connector named like an object member shows no failure", async () => {
+    const { store, controller, fetchMock } = await ready(["constructor"]);
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(untilAborted);
+    const left = store.refreshConnector("constructor");
+    await vi.advanceTimersByTimeAsync(0);
+    Effect.runSync(controller.stopConnectorReads("constructor"));
+    await left;
+    expect(store.getState().data!.connectors[0]!.status).toBe("ok");
+    expect(Object.keys(store.getState().connectorFailures)).toEqual([]);
+  });
+
   it("reads a connector again when opening it stops a page refresh that had replaced the first load", async () => {
     const loaded = await loadStore({ id: "a", getToken: async () => "token" });
     const { store, fetchMock, paths } = loaded;
