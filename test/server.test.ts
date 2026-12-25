@@ -965,6 +965,25 @@ describe("execute_read_code registration", () => {
     for (const tool of off.tools) expect(tool.description, tool.name).not.toContain("execute_read_code");
   });
 
+  it("describes the return shapes and the configured return cap a program works to", async () => {
+    const described = async (execute?: { maxResultChars: number }) =>
+      (
+        (await list(makeDeployment({ readOnly: false, ...(execute ? { execute } : {}) }))) as unknown as Array<{
+          name: string;
+          description: string;
+        }>
+      ).find((tool) => tool.name === "execute_read_code")!.description;
+    const standard = await described();
+    for (const shape of [
+      "connecta.describe({ address }) return { tools }",
+      "connecta.result(id, { all: true }) { data }",
+      "connecta.skill(name) { text }",
+    ])
+      expect(standard).toContain(shape);
+    expect(standard).toContain("24,000 characters");
+    expect(await described({ maxResultChars: 60_000 })).toContain("60,000 characters");
+  });
+
   it("names it on a writable endpoint whose connectors are all read-only, with no write route to mention", async () => {
     const readOnlyConnector = api("docs", {
       readOnly: true,
