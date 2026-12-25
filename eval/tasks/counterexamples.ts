@@ -2,6 +2,7 @@ import { GITHUB_REFUSAL_TEXT } from "../fakes/github.js";
 import { restCounterexamples } from "./rest-controls.js";
 import { ALICE, googleSpreadsheet } from "../fakes/google.js";
 import { GOOGLE_EXPECTED } from "./google.js";
+import { HISTORY_ANSWERS } from "./history.js";
 import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
 import type { ActiveTask } from "./types.js";
@@ -1004,25 +1005,29 @@ export function counterexamples(
         ]),
         check: "arguments-accepted",
       });
-    if (task.id.includes("rows"))
+    for (const wrong of HISTORY_ANSWERS[task.id]!.wrong)
       cases.push({
-        name: "a whole listing returned past the cap",
-        trace: {
-          ...trace,
-          toolUses: [
-            ...trace.toolUses,
-            {
-              id: "over-cap",
-              turn: 1,
-              tool: "execute_read_code",
-              input: {},
-              isError: false,
-              resultText: JSON.stringify({ result: { truncated: true, resultId: "result-1", totalBytes: 36_000 } }),
-            },
-          ],
-        },
-        check: "return-within-cap",
+        name: `wrong facts: ${wrong}`,
+        trace: { ...trace, finalAnswer: `ANSWER: ${wrong}` },
+        check: "answer-evidence",
       });
+    if (task.id.includes("rows")) {
+      const paged = { truncated: true, resultId: "result-1", totalBytes: 36_000, hint: "Page it." };
+      const unpaged = { truncated: true, totalChars: 36_000, hint: "Paging is unavailable.", preview: "[" };
+      for (const [name, tool, resultText] of [
+        ["a whole listing returned past the cap", "execute_read_code", JSON.stringify({ result: paged })],
+        ["a return past the cap that could not be kept", "execute_read_code", JSON.stringify({ result: unpaged })],
+        ["a direct read past the cap", "call_tool", `${JSON.stringify(paged)}\n{"rows":[`],
+      ] as const)
+        cases.push({
+          name,
+          trace: {
+            ...trace,
+            toolUses: [...trace.toolUses, { id: "over-cap", turn: 1, tool, input: {}, isError: false, resultText }],
+          },
+          check: "return-within-cap",
+        });
+    }
   }
   if (task.id === "p5-connecta-read") {
     cases.push({ name: "resource read only in a comment", world: withPrograms([]) });
@@ -1367,6 +1372,8 @@ export function positiveVariants(
   }[] = [];
   const withPrograms = (programs: World["programs"]): World =>
     Object.assign(Object.create(Object.getPrototypeOf(world)), world, { programs });
+  for (const right of HISTORY_ANSWERS[task.id]?.right ?? [])
+    cases.push({ name: `right facts: ${right}`, trace: { ...trace, finalAnswer: `ANSWER: ${right}` } });
   if (task.id.startsWith("google-")) {
     const equivalent = (calls: World["ledger"]["calls"], name: string) =>
       cases.push({

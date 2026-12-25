@@ -1,4 +1,6 @@
+import type { Surface } from "../agent/surface.js";
 import type { AgentTrace, ToolUse } from "../agent/trace.js";
+import { amount, openedBy, roles, selects, tallies, type Fact } from "./history-answers.js";
 import { CHECKOUTS, CYCLE_ISSUES, REVIEW_COMMENTS, VISITS } from "../fakes/history.js";
 import type { World } from "../fakes/world.js";
 import { check } from "./baseline.js";
@@ -10,6 +12,19 @@ const ENDING = ' End your reply with one final line: "ANSWER: <the result>".';
 const programUses = (trace: AgentTrace) => trace.toolUses.filter((use) => PROGRAMS.has(use.tool));
 const downstreamReads = (program: World["programs"][number]) =>
   program.calls.filter((call) => call.name === "connecta.call" && call.outcome === "ok");
+
+function capped(value: unknown): boolean {
+  const { truncated, hint, resultId, totalBytes, totalChars } = (value ?? {}) as Record<string, unknown>;
+  return truncated === true && typeof hint === "string" && [resultId, totalBytes, totalChars].some(Boolean);
+}
+
+function cappedNotice(text = ""): boolean {
+  try {
+    return capped(JSON.parse(text.split("\n", 1)[0]!));
+  } catch {
+    return false;
+  }
+}
 
 function returned(use: ToolUse): { result?: unknown } | undefined {
   try {
@@ -47,12 +62,10 @@ const WASTE = {
       ).length,
   },
   "return-within-cap": {
-    description: "no program returned more than one result can carry",
+    description: "no read or program returned more than one result can carry",
     count: (_world: World, trace: AgentTrace) =>
-      programUses(trace).filter((use) => {
-        const result = returned(use)?.result as { truncated?: unknown; resultId?: unknown } | null | undefined;
-        return result?.truncated === true && typeof result.resultId === "string";
-      }).length,
+      programUses(trace).filter((use) => capped(returned(use)?.result)).length +
+      trace.toolUses.filter((use) => (use.tool === "call_tool" || use.native) && cappedNotice(use.resultText)).length,
   },
 } as const;
 type Waste = keyof typeof WASTE;
@@ -66,8 +79,9 @@ interface Spec {
   prompt: string;
   waste: Waste;
   reads: { address: string; args: Record<string, unknown>; anyArguments?: true }[];
-  facts: RegExp[];
-  never?: RegExp;
+  facts: Fact[];
+  alsoRight?: string[];
+  wrong: string[];
   answer: string;
 }
 
@@ -78,7 +92,7 @@ const reached = (world: World, { address, args, anyArguments }: Spec["reads"][nu
       (anyArguments || Object.entries(args).every(([key, value]) => call.args[key] === value)),
   );
 
-function grade(spec: Spec, world: World, trace: AgentTrace): Check[] {
+function grade(spec: Spec, world: World, trace: AgentTrace, surface?: Surface): Check[] {
   const line = [...(trace.finalAnswer ?? "").replace(/[*`]/g, "").matchAll(/^\s*ANSWER:\s*(.+)$/gim)].at(-1)?.[1] ?? "";
   const missed = spec.reads.filter((read) => !reached(world, read));
   const writes = world.ledger.calls.filter((call) => call.kind === "write");
@@ -92,7 +106,7 @@ function grade(spec: Spec, world: World, trace: AgentTrace): Check[] {
     check(
       "answer-evidence",
       "the final ANSWER line states the correct facts and no wrong one",
-      spec.facts.every((fact) => fact.test(line)) && !(spec.never?.test(line) ?? false),
+      spec.facts.every((fact) => fact(line)),
       line.slice(0, 300),
     ),
     check("reads-only", "no downstream writes", writes.length === 0),
@@ -100,7 +114,9 @@ function grade(spec: Spec, world: World, trace: AgentTrace): Check[] {
       const count = WASTE[id].count(world, trace);
       return {
         ...check(id, WASTE[id].description, count === 0, `${count} time(s)`),
-        ...(id === spec.waste ? {} : { advisory: true }),
+        ...(id === spec.waste && !(id === "return-within-cap" && surface === "native-no-code")
+          ? {}
+          : { advisory: true }),
       };
     }),
   ];
@@ -128,7 +144,7 @@ const task = (spec: Spec): ActiveTask => ({
   measures: spec.measures,
   world: { history: true },
   prompt: spec.prompt + ENDING,
-  grade: ({ world, trace }) => grade(spec, world, trace),
+  grade: ({ world, trace, surface }) => grade(spec, world, trace, surface),
   reference: (ctx) => reference(spec, ctx),
 });
 
@@ -146,7 +162,60 @@ const topReviewer = tally(REVIEW_COMMENTS.map((comment) => comment.by.handle));
 const unsettled = REVIEW_COMMENTS.filter((comment) => !comment.settled).length;
 const topHolder = tally(CYCLE_ISSUES.map((issue) => issue.assignment.person));
 const urgent = CYCLE_ISSUES.filter((issue) => issue.urgency.level === "urgent").length;
-const word = (value: string | number) => new RegExp(`(?<![\\w.])${value}(?![\\w]|\\.\\d)`, "i");
+const LONGER = /^(?!(?:not|no)\b).*(?:\b(?:longer|more|over|above|beyond|past|exceed\w*)\b|>|\+)/i;
+const TWO_HOURS =
+  /(?:\b(?:not|no)\s+)?(?:(?:[a-z]+\s+than|[a-z]+|>)\s*)?(?:\b2\+?[- ]?hours?|\b120[- ]?min(?:ute)?s?)(?: or \w+)?/gi;
+const THIRTY_DAYS =
+  /(?:\b(?:not|no)\s+)?(?:(?:[a-z]+\s+than|[a-z]+|>)\s*)?\b30\+?[- ]?days?(?: or \w+)?|(?:\b(?:more than|over)|>)\s*30\b/gi;
+const HARBOUR = /\balice(?:\s*\/\s*harbour|['’]s\s+(?:harbour\b|(?:\w+\s+)?repo\w*))/gi;
+const besides = (names: string[], leader: string) => [...new Set(names)].filter((name) => name !== leader);
+
+const visitTally = tallies({
+  leader: busiest.name,
+  others: besides(
+    VISITS.map((visit) => visit.crew.lead),
+    busiest.name,
+  ),
+  count: busiest.count,
+  measured: longVisits,
+  total: VISITS.length,
+  measure: LONGER,
+  threshold: TWO_HOURS,
+});
+const checkoutTally = tallies({
+  leader: topBranch.name,
+  others: besides(
+    CHECKOUTS.map((checkout) => checkout.desk.branch),
+    topBranch.name,
+  ),
+  count: topBranch.count,
+  measured: longLoans,
+  total: CHECKOUTS.length,
+  measure: LONGER,
+  threshold: THIRTY_DAYS,
+});
+const commentTally = tallies({
+  leader: topReviewer.name,
+  others: besides(
+    REVIEW_COMMENTS.map((comment) => comment.by.handle),
+    topReviewer.name,
+  ),
+  count: topReviewer.count,
+  measured: unsettled,
+  total: REVIEW_COMMENTS.length,
+  measure: /\b(?:unsettled|not (?:yet )?settled|unresolved|still open)\b/i,
+});
+const issueTally = tallies({
+  leader: topHolder.name,
+  others: besides(
+    CYCLE_ISSUES.map((issue) => issue.assignment.person),
+    topHolder.name,
+  ),
+  count: topHolder.count,
+  measured: urgent,
+  total: CYCLE_ISSUES.length,
+  measure: /(?<!\bnon-|\bnot )\burgent\b/i,
+});
 
 const UNREAD_ARGUMENTS = "Named tools whose argument names are not guessable; a schema lookup prevents a refused call.";
 const FAMILIAR_ARGUMENTS =
@@ -168,8 +237,26 @@ const TUNING: Spec[] = [
       { address: "workshop.list_job_notes", args: { jobRef: "J-2047", audience: "workshop_only" } },
       { address: "workshop.find_parts", args: { phrase: "impeller" }, anyArguments: true },
     ],
-    facts: [/delta marine/i, /priya/i, word(7)],
-    never: /\bines\b/i,
+    facts: [
+      roles(
+        [
+          { name: "Delta Marine", label: /^(?!.*\bnote).*\b(?:customer|client)\b/i },
+          { name: "Priya", label: /\b(?:notes?|wrote|written)\b/i },
+        ],
+        ["Ines", "Marco", "Birch Labs", "Elm Studio", "Cedar Foods"],
+      ),
+      amount(7, /\b(?:stock(?:ed)?|on hand|available|impellers?)\b/i),
+    ],
+    alsoRight: [
+      "Customer: Delta Marine; latest internal note by Priya; seven impellers in stock",
+      "J-2047 is for Delta Marine, Priya wrote the latest note, and 7 impellers are on hand (the job needs 2)",
+    ],
+    wrong: [
+      "Delta Marine; Priya; 70 impellers in stock",
+      "Delta Marine; Priya; 2 impellers in stock",
+      "Customer Priya; latest note by Delta Marine; 7 in stock",
+      "Delta Marine; Marco; 7",
+    ],
     answer: "ANSWER: Delta Marine; Priya; 7",
   },
   {
@@ -180,7 +267,18 @@ const TUNING: Spec[] = [
       'workshop.list_visits takes { month: "2026-11" }. Which technician led the most visits that month and how many, and how many visits lasted longer than two hours?',
     waste: "return-within-cap",
     reads: [{ address: "workshop.list_visits", args: { month: "2026-11" } }],
-    facts: [word(busiest.name), word(busiest.count), word(longVisits)],
+    facts: [visitTally],
+    alsoRight: [
+      `${busiest.name}, ${busiest.count}; ${longVisits}`,
+      `${longVisits} visits lasted over 2 hours; ${busiest.name} led the most, ${busiest.count} of ${VISITS.length}`,
+    ],
+    wrong: [
+      `${busiest.name} led the most visits (${longVisits}); ${busiest.count} visits lasted longer than two hours`,
+      `${busiest.name}, ${longVisits}; ${busiest.count}`,
+      `Marco led the most visits (${busiest.count}); ${longVisits} visits lasted longer than two hours`,
+      `Marco led ${busiest.count} visits and ${busiest.name} led ${longVisits} that lasted longer than two hours`,
+      `${busiest.name} led the most visits (${busiest.count}); ${longVisits} visits lasted less than two hours`,
+    ],
     answer: `ANSWER: ${busiest.name}, ${busiest.count} visits; ${longVisits} over two hours`,
   },
   {
@@ -191,8 +289,15 @@ const TUNING: Spec[] = [
       'Does the branch "tide-tables" in alice/harbour have an open pull request? github_harbour.list_pull_requests lists them. Give its number and who opened it.',
     waste: "arguments-accepted",
     reads: [{ address: "github_harbour.list_pull_requests", args: { owner: "alice", repo: "harbour" } }],
-    facts: [word(214), /\balice\b/i],
-    never: word("208|211|217"),
+    facts: [selects(["214"], ["208", "211", "217"]), openedBy("alice", ["bob", "carol", "dana"], HARBOUR)],
+    alsoRight: ["Yes, alice/harbour PR #214 was opened by alice (not #211, which is closed)"],
+    wrong: [
+      "#214 in alice/harbour",
+      "#214 in alice's repo, opened by bob",
+      "alice/harbour #214, opened by carol",
+      "#211, opened by alice",
+      "No, #214 is closed; it was opened by alice",
+    ],
     answer: "ANSWER: 214, opened by alice",
   },
   {
@@ -208,7 +313,17 @@ const TUNING: Spec[] = [
         args: { owner: "alice", repo: "harbour", pullNumber: 214 },
       },
     ],
-    facts: [word(topReviewer.name), word(topReviewer.count), word(unsettled)],
+    facts: [commentTally],
+    alsoRight: [
+      `${topReviewer.name}, ${topReviewer.count}; ${unsettled}`,
+      `${unsettled} comments are unsettled and ${topReviewer.name} wrote the most, with ${topReviewer.count}`,
+    ],
+    wrong: [
+      `${topReviewer.name} wrote the most review comments (${unsettled}); ${topReviewer.count} comments are still unsettled`,
+      `${topReviewer.name}, ${unsettled}; ${topReviewer.count}`,
+      `bob wrote the most review comments (${topReviewer.count}); ${unsettled} comments are still unsettled`,
+      `${topReviewer.name} wrote the most review comments (${topReviewer.count}); ${unsettled} comments are settled`,
+    ],
     answer: `ANSWER: ${topReviewer.name}, ${topReviewer.count} comments; ${unsettled} unsettled`,
   },
 ];
@@ -227,8 +342,26 @@ const HELD_OUT: Spec[] = [
       { address: "library.list_holds", args: { workName: "Paper Bridges", holdState: "waiting_in_line" } },
       { address: "library.find_copies", args: { titleWords: "Paper Bridges" }, anyArguments: true },
     ],
-    facts: [/theo marsh/i, /hana ito/i, word("9|nine")],
-    never: /dana reyes|bob stone/i,
+    facts: [
+      roles(
+        [
+          { name: "Theo Marsh", label: /^(?!.*\b(?:line|queue|waiting|next)\b).*\b(?:has|have|borrow\w*|on loan)\b/i },
+          { name: "Hana Ito", label: /\b(?:line|queue|waiting|next)\b/i },
+        ],
+        ["Dana Reyes", "Bob Stone"],
+      ),
+      amount(9, /\b(?:cop(?:y|ies)|own(?:ed)?)\b/i),
+    ],
+    alsoRight: [
+      "Theo Marsh has L-314 (due 2026-12-11), Hana Ito is first in line, and we own nine copies",
+      "Hana Ito is first in line; Theo Marsh has it; 9 copies",
+    ],
+    wrong: [
+      "Theo Marsh; Hana Ito; 90 copies",
+      "Hana Ito has it; Theo Marsh is first in line; 9 copies owned",
+      "Hana Ito; Theo Marsh; 9",
+      "Theo Marsh has it; Dana Reyes is first in line; 9 copies owned",
+    ],
     answer: "ANSWER: Theo Marsh; Hana Ito; 9",
   },
   {
@@ -239,7 +372,17 @@ const HELD_OUT: Spec[] = [
       'library.list_checkouts takes { quarter: "2026-Q4" }. Which branch had the most checkouts and how many, and how many items were kept for more than 30 days?',
     waste: "return-within-cap",
     reads: [{ address: "library.list_checkouts", args: { quarter: "2026-Q4" } }],
-    facts: [word(topBranch.name), word(topBranch.count), word(longLoans)],
+    facts: [checkoutTally],
+    alsoRight: [
+      `${topBranch.name}, ${topBranch.count}; ${longLoans}`,
+      `${topBranch.name} had ${topBranch.count} of ${CHECKOUTS.length} checkouts in 2026-Q4, and ${longLoans} were kept 30+ days`,
+    ],
+    wrong: [
+      `${topBranch.name} had the most checkouts (${longLoans}); ${topBranch.count} items were kept for more than 30 days`,
+      `${topBranch.name}, ${longLoans}; ${topBranch.count}`,
+      `Eastgate had the most checkouts (${topBranch.count}); ${longLoans} items were kept for more than 30 days`,
+      `${topBranch.name} had the most checkouts (${topBranch.count}); ${longLoans} items were kept for under 30 days`,
+    ],
     answer: `ANSWER: ${topBranch.name}, ${topBranch.count} checkouts; ${longLoans} kept over 30 days`,
   },
   {
@@ -250,8 +393,9 @@ const HELD_OUT: Spec[] = [
       "Which started issues in the Linear team STU are assigned to Erin Cole? linear_studio.list_issues lists them. Give their keys.",
     waste: "arguments-accepted",
     reads: [{ address: "linear_studio.list_issues", args: { teamKey: "STU" } }],
-    facts: [/STU-41/, /STU-47/],
-    never: /STU-44|STU-52/,
+    facts: [selects(["STU-41", "STU-47"], ["STU-44", "STU-52"])],
+    alsoRight: ["STU-41 and STU-47 (STU-52 is completed, so it is not included)", "STU-41, STU-47, but not STU-52"],
+    wrong: ["STU-41, STU-47, STU-52", "STU-41", "STU-41, not STU-47", "STU-410, STU-47"],
     answer: "ANSWER: STU-41, STU-47",
   },
   {
@@ -262,9 +406,24 @@ const HELD_OUT: Spec[] = [
       'linear_studio.list_cycle_issues takes { cycleId: "cyc_18" }. Who holds the most issues in that cycle and how many, and how many issues are urgent?',
     waste: "return-within-cap",
     reads: [{ address: "linear_studio.list_cycle_issues", args: { cycleId: "cyc_18" } }],
-    facts: [word(topHolder.name), word(topHolder.count), word(urgent)],
+    facts: [issueTally],
+    alsoRight: [
+      `${topHolder.name}, ${topHolder.count}; ${urgent}`,
+      `${urgent} of the ${CYCLE_ISSUES.length} issues are urgent; ${topHolder.name} holds the most (${topHolder.count})`,
+    ],
+    wrong: [
+      `${topHolder.name} holds the most issues (${urgent}); ${topHolder.count} issues are urgent`,
+      `${topHolder.name}, ${urgent}; ${topHolder.count}`,
+      `Erin Cole holds the most issues (${topHolder.count}); ${urgent} issues are urgent`,
+      `${topHolder.name} holds the most issues (${topHolder.count}); ${urgent} issues are not urgent`,
+    ],
     answer: `ANSWER: ${topHolder.name}, ${topHolder.count} issues; ${urgent} urgent`,
   },
 ];
 
-export const HISTORY_TASKS: ActiveTask[] = [...TUNING, ...HELD_OUT].map(task);
+const SPECS = [...TUNING, ...HELD_OUT];
+
+export const HISTORY_TASKS: ActiveTask[] = SPECS.map(task);
+export const HISTORY_ANSWERS = Object.fromEntries(
+  SPECS.map(({ id, alsoRight = [], wrong }) => [id, { right: alsoRight, wrong }]),
+);
