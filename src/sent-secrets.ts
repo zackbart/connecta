@@ -9,6 +9,8 @@ import { viewSecrets } from "./runtime/call.js";
 import { schemaNamesKept, visitPrivateCallArguments } from "./argument-redaction.js";
 import { keptErrorName, redactedCopyOf } from "./redaction-identity.js";
 import { REDACTED } from "./redaction-marker.js";
+import { sha256Hex } from "./bytes.js";
+import { deepFreeze, isImmutable } from "./immutable-data.js";
 import type { ConnectorContext, JsonSchema, Logger } from "./types.js";
 import { bestEffort, orAbsent } from "./failure.js";
 
@@ -93,6 +95,14 @@ type RedactMode = "payload" | "envelope" | "values";
  * them for a value about to be stored. */
 type CredentialPass = "reuse" | "freeze" | "store";
 type WalkMark = { revision: number; memo: number; minted: number; modes: Set<RedactMode> };
+const MAX_CLEAN_SCANS = 64;
+const cleanScans = new WeakMap<object, Set<string>>();
+let credentialSetSalt: string | undefined;
+
+export function reuseCleanScans(value: object): void {
+  if (!cleanScans.has(value) && isImmutable(value)) cleanScans.set(value, new Set());
+}
+
 type Found = { spans: number[] };
 type Matches = { spans: number[]; deep: boolean };
 
@@ -1013,6 +1023,7 @@ export class SentSecrets {
    * them. */
   private walked = new WeakMap<object, WalkMark>();
   private walkedText: { text: string; mark: WalkMark } | undefined;
+  private identity: { inputs: string; digest: string } | undefined;
   private privateChars = 0;
   /** The longest form; whether any comes from a value shorter than K; whether any is not ASCII. */
   private widestForm = 0;
@@ -1361,6 +1372,44 @@ export class SentSecrets {
     return { value: filtered.value as T, changed: filtered.changed };
   }
 
+  /** Everything registered here only ever grows, so equal counts are the same registrations. */
+  private inputs(): string {
+    return `${this.revision} ${this.mintedStates.size} ${this.mintedKeys.size}`;
+  }
+
+  async identify(): Promise<void> {
+    const held = this.credentials();
+    const inputs = held.inputs();
+    if (held.idle() || held.identity?.inputs === inputs) return;
+    const forms = [...held.forms]
+      .map(([form, kind]) => JSON.stringify([form, kind, String(held.frames.get(form) ?? 0)]))
+      .sort();
+    credentialSetSalt ??= crypto.randomUUID() + crypto.randomUUID();
+    const digest = await sha256Hex(
+      JSON.stringify([credentialSetSalt, forms, [...held.mintedStates].sort(), [...held.mintedKeys].sort()]),
+    );
+    if (held.inputs() === inputs) held.identity = { inputs, digest };
+  }
+
+  /** Freezes parsed data Connecta owns, so this request's scan of it is the first later ones reuse. */
+  freezeForReuse(value: object): void {
+    if (!this.idle()) reuseCleanScans(deepFreeze(value));
+  }
+
+  private cleanScansOf(value: unknown, mode: RedactMode): { scans: Set<string>; key: string } | undefined {
+    if (value === null || typeof value !== "object" || this.identity?.inputs !== this.inputs()) return undefined;
+    const scans = cleanScans.get(value);
+    if (
+      !scans ||
+      this.holdsPrivate() ||
+      this.memo.size > 0 ||
+      "toJSON" in Object.prototype ||
+      "toJSON" in Array.prototype
+    )
+      return undefined;
+    return { scans, key: `${mode} ${this.identity.digest}` };
+  }
+
   private idle(): boolean {
     return !this.forms.size && this.unmatched === Infinity;
   }
@@ -1383,6 +1432,11 @@ export class SentSecrets {
     const revision = this.revision;
     const memo = this.memoWrites;
     const minted = this.mintedStates.size;
+    const known = this.cleanScansOf(value, mode);
+    if (known?.scans.has(known.key)) {
+      this.mark(value as object, mode, memo, minted);
+      return value;
+    }
     const reached: object[] | undefined = freeze ? [] : undefined;
     const result = this.project(value, this.scan(mode !== "envelope"), mode === "values", reached);
     if (result.value !== value) {
@@ -1399,6 +1453,10 @@ export class SentSecrets {
         try {
           if (reached) for (const item of reached) Object.freeze(item);
           this.mark(value, mode, memo, minted);
+          if (known && this.limit(this.scan(mode !== "envelope")) === Infinity) {
+            if (known.scans.size >= MAX_CLEAN_SCANS) known.scans.clear();
+            known.scans.add(known.key);
+          }
         } catch {}
       }
     }

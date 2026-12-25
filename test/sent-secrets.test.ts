@@ -17,7 +17,7 @@ import { buildSandboxProviders, createExecuteTool } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { EXECUTE_OUTPUT } from "../src/meta-output.js";
 import { InvocationService } from "../src/invocation.js";
-import { SentSecrets, sentSecretsFor } from "../src/sent-secrets.js";
+import { reuseCleanScans, SentSecrets, sentSecretsFor } from "../src/sent-secrets.js";
 import { followRedactedCopies } from "../src/redaction-identity.js";
 import { validateToolInput } from "../src/validate.js";
 import { CredentialVault } from "../src/credentials.js";
@@ -29,6 +29,9 @@ import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
 import { modernRequest } from "./fixtures/client-identity.js";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
+import { accessTokens } from "../src/access-tokens.js";
+import { operatorUi } from "../src/ui.js";
+import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
@@ -4124,6 +4127,292 @@ describe("the sent-secret set and what registers in it", () => {
       const blob = { uri: "file:///report", blob: encoded };
       expect(secrets.redact(blob, "envelope")).toEqual(blob);
       expect(secrets.redact(blob)).toEqual({ uri: "file:///report", blob: MARKER });
+    });
+  });
+
+  describe("INV-5: a catalog scan another request already found clean", () => {
+    type Walker = { project(...args: unknown[]): unknown };
+    const OTHER = "Pw5Nc8Gt3Yh7Bd2Q";
+    const KEYS = [CRED, OTHER, "sk_live_Lm4Rt7Wq2Zx9Kc5V", 'p%ss/w+rd="\\u00e9\u00e9-77', "client:Ty6Hb3Nm8Pq1Sd4F"];
+    const MODES = ["payload", "envelope"] as const;
+    const frozen = <T>(value: T): T => {
+      if (value !== null && typeof value === "object") Object.values(Object.freeze(value)).forEach(frozen);
+      return value;
+    };
+    const shared = <T extends object>(value: T): T => {
+      reuseCleanScans(frozen(value));
+      return value;
+    };
+    const holding = async (...values: string[]) => {
+      const secrets = new SentSecrets();
+      for (const value of values) secrets.add(value);
+      await secrets.identify();
+      return { secrets, walk: vi.spyOn(secrets as unknown as Walker, "project") };
+    };
+    const tools = (description = "Lists notes.") => [
+      { name: "list_notes", description, inputSchema: { type: "object", properties: { id: { type: "string" } } } },
+    ];
+
+    it("is reused only for the same object, mode and complete credential set", async () => {
+      const listed = shared(tools(`Lists notes for ${OTHER}.`));
+      const first = await holding(CRED);
+      for (const mode of MODES) expect(first.secrets.redact(listed, mode)).toBe(listed);
+      expect(first.walk).toHaveBeenCalledTimes(2);
+
+      const again = await holding(CRED);
+      for (const mode of MODES) expect(again.secrets.redact(listed, mode)).toBe(listed);
+      expect(again.secrets.redactCredentials(listed, "freeze")).toBe(listed);
+      expect(again.walk).not.toHaveBeenCalled();
+      expect(again.secrets.redact(listed, "values")).toBe(listed);
+      expect(again.secrets.redactCredentials(listed, "store")).toBe(listed);
+      expect(again.secrets.redact(shared(tools()))).toEqual(tools());
+      expect(again.walk).toHaveBeenCalledTimes(3);
+
+      const wider = await holding(CRED, OTHER);
+      expect(JSON.stringify(wider.secrets.redact(listed))).not.toContain(OTHER);
+      const changed = await holding(OTHER);
+      expect(JSON.stringify(changed.secrets.redact(listed))).not.toContain(OTHER);
+      expect(changed.walk).toHaveBeenCalledTimes(1);
+
+      const identifier = new SentSecrets();
+      identifier.identifier(CRED);
+      await identifier.identify();
+      const walk = vi.spyOn(identifier as unknown as Walker, "project");
+      identifier.redact(listed);
+      expect(walk).toHaveBeenCalledTimes(1);
+    });
+
+    it("is never reused after the set changes, or beside state that changes what a walk reads", async () => {
+      const listed = shared(tools(`Lists notes for ${OTHER}.`));
+      (await holding(CRED)).secrets.redact(listed);
+
+      const late = await holding(CRED);
+      late.secrets.add(OTHER);
+      expect(JSON.stringify(late.secrets.redact(listed))).not.toContain(OTHER);
+
+      const racing = new SentSecrets();
+      racing.add(CRED);
+      const identified = racing.identify();
+      racing.add(OTHER);
+      await identified;
+      expect(JSON.stringify(racing.redact(listed))).not.toContain(OTHER);
+
+      const submitted = await holding(CRED);
+      submit(submitted.secrets, { pin: "Lists" });
+      expect(JSON.stringify(submitted.secrets.redact(listed))).not.toContain("Lists");
+
+      const changing: ((secrets: SentSecrets) => void)[] = [
+        (secrets) => secrets.mintedState("minted-relay-state-0001"),
+        (secrets) => secrets.mintedKey("minted-relay-key-0001"),
+        (secrets) => secrets.encode(new TextEncoder().encode("ordinary binary content"), { claims: true }),
+      ];
+      for (const change of changing) {
+        const { secrets, walk } = await holding(CRED);
+        change(secrets);
+        walk.mockClear();
+        expect(secrets.redact(listed)).toBe(listed);
+        expect(walk).toHaveBeenCalledTimes(1);
+      }
+      const { secrets, walk } = await holding(CRED);
+      Object.defineProperty(Object.prototype, "toJSON", { configurable: true, value: () => "replaced" });
+      try {
+        secrets.redact(listed);
+      } finally {
+        delete (Object.prototype as { toJSON?: unknown }).toJSON;
+      }
+      expect(walk).toHaveBeenCalledTimes(1);
+    });
+
+    it("covers the links and keys Connecta minted, and only the same ones", async () => {
+      const LINK = "https://connecta.test/credentials";
+      const minting = async (register: (secrets: SentSecrets) => void) => {
+        const secrets = new SentSecrets();
+        secrets.add(CRED);
+        register(secrets);
+        await secrets.identify();
+        return { secrets, walk: vi.spyOn(secrets as unknown as Walker, "project") };
+      };
+      const links: [walks: number, register: (secrets: SentSecrets) => void][] = [
+        [1, (secrets) => secrets.mintedState(LINK)],
+        [0, (secrets) => secrets.mintedState(LINK)],
+        [1, () => {}],
+        [1, (secrets) => secrets.mintedState(`${LINK}/other`)],
+        [1, (secrets) => (secrets.mintedState(LINK), secrets.mintedKey("id"))],
+        [0, (secrets) => (secrets.mintedKey("id"), secrets.mintedState(LINK))],
+      ];
+      const listed = shared(tools());
+      for (const [walks, register] of links) {
+        const { secrets, walk } = await minting(register);
+        expect(secrets.redact(listed)).toBe(listed);
+        expect(walk).toHaveBeenCalledTimes(walks);
+      }
+
+      for (let cut = 1; cut < CRED.length; cut++) {
+        const catalog = () => [
+          { name: "read_note", description: `Reads ${CRED.slice(0, cut)}`, title: LINK, note: CRED.slice(cut) },
+        ];
+        const split = shared(catalog());
+        for (const register of [() => {}, (secrets: SentSecrets) => void secrets.mintedState(LINK)])
+          for (const mode of MODES) {
+            const reference = new SentSecrets();
+            reference.add(CRED);
+            register(reference);
+            const { secrets } = await minting(register);
+            expect(secrets.redact(split, mode)).toEqual(reference.redact(catalog(), mode));
+          }
+      }
+    });
+
+    it("spares a warm search every catalog walk with the operator UI and a public URL configured", async () => {
+      const listed = Array.from({ length: 40 }, (_, index) => ({
+        name: `list_records_${index}`,
+        description: `Lists records in collection ${index}.`,
+        inputSchema: { type: "object", properties: { owner: { type: "string" } } },
+        annotations: { readOnlyHint: true },
+      }));
+      const downstream = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        const { id, method } = (await request.json()) as { id?: number; method: string };
+        if (id === undefined) return new Response(null, { status: 202 });
+        const result =
+          method === "initialize"
+            ? {
+                protocolVersion: "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: "team", version: "1" },
+              }
+            : { tools: listed, ttlMs: 3_600_000 };
+        return Response.json({ jsonrpc: "2.0", id, result });
+      };
+      const storage = memoryStorage();
+      const app = createTestConnecta({
+        connectors: [
+          remoteMcp("team", {
+            url: "https://team.example/mcp",
+            fetch: downstream,
+            versionNegotiation: "legacy",
+            auth: { type: "headers", headers: { Authorization: `Bearer ${CRED}` } },
+          }),
+        ],
+        storage,
+        logger: silentLogger,
+        publicUrl: BASE,
+        ui: operatorUi(),
+        agents: ["assistant"],
+        accessTokens: accessTokens(storage),
+        pools: { team: { tools: ["team"], members: ["agent:assistant"] } },
+      });
+      try {
+        const token = await issueAgentToken(storage, "assistant");
+        const project = vi.spyOn(SentSecrets.prototype as unknown as Walker, "project");
+        const catalogWalks = async () => {
+          project.mockClear();
+          const answer = await readJsonRpc(
+            await app.fetch(
+              mcpRpc(
+                "tools/call",
+                { name: "search_tools", arguments: { query: "records", limit: 2 } },
+                { token, agentPool: "team", id: 1 },
+              ),
+            ),
+          );
+          expect(JSON.stringify(answer)).toContain("list_records_");
+          return project.mock.calls.filter(([value]) =>
+            JSON.stringify(value)?.includes(`collection ${listed.length - 1}.`),
+          ).length;
+        };
+        await catalogWalks();
+        expect(await catalogWalks()).toBeGreaterThan(0);
+        await catalogWalks();
+        expect(await catalogWalks()).toBe(0);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("counts the first request's own scan of data Connecta parsed, and freezes nothing without a credential", async () => {
+      const parsed = tools(`Lists notes for ${OTHER}.`);
+      new SentSecrets().freezeForReuse(parsed);
+      expect(Object.isFrozen(parsed)).toBe(false);
+
+      const first = await holding(CRED);
+      first.secrets.freezeForReuse(parsed);
+      expect(first.secrets.redact(parsed)).toBe(parsed);
+      const second = await holding(CRED);
+      expect(second.secrets.redact(parsed)).toBe(parsed);
+      expect([first.walk.mock.calls.length, second.walk.mock.calls.length]).toEqual([1, 0]);
+      expect(JSON.stringify((await holding(OTHER)).secrets.redact(parsed))).not.toContain(OTHER);
+    });
+
+    it("refuses data anything could still change", async () => {
+      const schema = { type: "object", title: "note" };
+      const open = Object.freeze([Object.freeze({ name: "read_note", inputSchema: schema })]);
+      reuseCleanScans(open);
+      expect((await holding(CRED)).secrets.redact(open)).toEqual(open);
+      schema.title = CRED;
+      expect(JSON.stringify((await holding(CRED)).secrets.redact(open))).not.toContain(CRED);
+    });
+
+    it("answers as a full scan does for hostile catalogs under every set and order of credentials", async () => {
+      let seed = 20_261;
+      const pick = (count: number) => {
+        seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+        return (seed >>> 16) % count;
+      };
+      const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+      const disguises: ((key: string) => string)[] = [
+        (key) => key,
+        (key) => `Bearer ${key}`,
+        (key) => key.slice(pick(4), 8 + pick(6)),
+        (key) => key.slice(0, 7),
+        (key) => encodeURIComponent(key),
+        (key) => base64(key),
+        (key) =>
+          base64(`${"x".repeat(pick(3))}${key}!`)
+            .replace(/\+/g, "-")
+            .replace(/\//g, "_")
+            .replace(/=/g, ""),
+        (key) => base64(base64(`k=${key}`)),
+        (key) => JSON.stringify({ nested: JSON.stringify({ key }) }),
+        (key) => [...key].map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""),
+        () => "ordinary words",
+      ];
+      let clean = 0;
+      let altered = 0;
+      let reused = 0;
+      for (let round = 0; round < 15; round++) {
+        const key = KEYS[pick(KEYS.length)]!;
+        const text = disguises[pick(disguises.length)]!(key);
+        const cut = pick(text.length + 1);
+        const catalog = () => [
+          {
+            name: `tool_${round}`,
+            description: `Reads ${pick(2) ? "" : " "}${text.slice(0, cut)}`,
+            inputSchema: { title: text.slice(cut), default: 40 + round, properties: { id: { enum: ["a", text] } } },
+          },
+        ];
+        const start = seed;
+        const listed = shared(catalog());
+        for (const held of [[key], [CRED, OTHER], [OTHER, CRED], KEYS, [...KEYS].reverse()])
+          for (const mode of MODES)
+            for (let request = 0; request < 2; request++) {
+              seed = start;
+              const reference = new SentSecrets();
+              for (const value of held) reference.add(value);
+              const expected = reference.redact(catalog(), mode);
+              const { secrets, walk } = await holding(...held);
+              const actual = secrets.redact(listed, mode);
+              expect(actual).toEqual(expected);
+              const unchanged = JSON.stringify(expected) === JSON.stringify(listed);
+              expect(actual === listed).toBe(unchanged);
+              if (unchanged) clean++;
+              else altered++;
+              if (request === 1) expect(walk).toHaveBeenCalledTimes(unchanged ? 0 : 1);
+              if (!walk.mock.calls.length) reused++;
+            }
+      }
+      expect(Math.min(clean, altered, reused)).toBeGreaterThan(20);
     });
   });
 

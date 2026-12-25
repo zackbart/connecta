@@ -1188,7 +1188,12 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
       };
       const intake = (ctx: ConnectorContext, method: CatalogMethod, result: CatalogResult, stored = false) => {
         const body = sharing === "private" ? privateBody(result, stored) : result;
-        if (method === "tools/list") return catalogIntake(ctx, body as ListToolsResult, stored ? "freeze" : "store");
+        if (method === "tools/list") {
+          if (stored)
+            for (const reused of [body, body.tools as object])
+              sentSecretsForRequest(ctx.requestScope ?? ctx).freezeForReuse(reused);
+          return catalogIntake(ctx, body as ListToolsResult, stored ? "freeze" : "store");
+        }
         const field = method === "resources/list" ? "resources" : "resourceTemplates";
         const items = catalogItems(method, body).map(({ _meta: _ignored, ...item }) => item);
         if (items.length > MAX_CATALOG_TOOLS) throw catalogCeiling();
@@ -1389,6 +1394,8 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               if (stopped() || validated.issues) return undefined;
               accepted = validated.value;
             }
+            yield authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
+            if (stopped()) return undefined;
             const clean = intake(ctx, method, accepted, true);
             trace?.record("catalog.intake");
             trace?.record("catalog.chunks", 0, fingerprint.byteLength, 0, 0, m.chunkCount);

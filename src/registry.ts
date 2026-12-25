@@ -1303,6 +1303,7 @@ export class Registry implements RegistryView {
         ),
       );
       const stored = catalogFetchedAt(ctx) === undefined;
+      yield* authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
       const facts = acceptedFacts(listed, redactCatalog(ctx, listed, stored ? "store" : "reuse"));
       const accepted = this.acceptToolNames(facts);
       if (stored) {
@@ -1409,6 +1410,7 @@ export class Registry implements RegistryView {
           ? undefined
           : yield* authCall<ConnectorCatalogPeek | undefined>(customCatalogPeek, [ctx, id]);
       if (!peek) return undefined;
+      yield* authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
       const listing = () => {
         if (
           !acceptedCatalogs.has(peek.tools) &&
