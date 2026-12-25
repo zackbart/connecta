@@ -19,7 +19,7 @@ import {
 import { retainedCatalogIdentity, STALE_FALLBACK_MS } from "./catalog-cache.js";
 import { cloneTool } from "./tool-safety.js";
 import { hasControlCharacters } from "./tool-name.js";
-import { Effect, Result, Semaphore } from "effect";
+import { Deferred, Effect, Result, Semaphore } from "effect";
 import {
   prepareLexicalCatalog,
   carryLexicalCatalog,
@@ -101,6 +101,7 @@ const staleListingAllowed = (code: string, retryable: boolean) =>
 const lexicalStores = new WeakMap<object, number>();
 let nextLexicalStore = 0;
 const CLAIM_MARGIN_MS = 2_000;
+const PEEK_KEPT_WAITING_FOR_HEALTH_MS = 1_000;
 
 const NOT_ASKED = "not_asked";
 // Upstream: https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections an invocation has at most six connections waiting for headers, so stale refreshes leave storage the rest
@@ -1182,6 +1183,13 @@ export class CatalogService {
     return this.catalog(id, callOptions);
   }
 
+  private forgetStoredCatalog(id: string): void {
+    requestReads(this.requestScope).forget(
+      catalogOwnerPartition(this.registry.contextFor(id, this.baseUrl, this.requestScope)).storage,
+      responseCacheKeys.prefix(id),
+    );
+  }
+
   private storedCatalogSince(
     id: string,
     changed: (stored: CatalogPeek | undefined) => boolean,
@@ -1189,10 +1197,7 @@ export class CatalogService {
   ): Effect.Effect<boolean> {
     const signal = callerSignal ?? this.requestSignal;
     return Effect.suspend(() => {
-      requestReads(this.requestScope).forget(
-        catalogOwnerPartition(this.registry.contextFor(id, this.baseUrl, this.requestScope)).storage,
-        responseCacheKeys.prefix(id),
-      );
+      this.forgetStoredCatalog(id);
       return withDeadlineEffect<CatalogPeek | undefined, unknown, never>(
         (peekSignal) =>
           registryProgram(this.registry, "peekCatalog", id, this.baseUrl, this.requestScope, { signal: peekSignal }),
@@ -1520,6 +1525,7 @@ export class CatalogService {
         ),
         (read) => unread.forEach((id, index) => this.health.set(id, read[index]!)),
       );
+      const healthRead = yield* Deferred.make<void>();
       const settleOne = (outcome: SearchProbe): Effect.Effect<void> => {
         const slot = this.health.get(outcome.id)?.slot;
         const { result, settle } = outcome;
@@ -1561,10 +1567,21 @@ export class CatalogService {
                 ),
               ),
             };
-          let peek =
+          const peekWithinBudget = Effect.suspend(() =>
             !scoped && connector?.peekCatalog && Date.now() < budgetEnd
-              ? yield* peekSlots.withPermits(1)(this.peek(id, Math.max(shortDeadline, STALE_READ_TIMEOUT_MS)))
-              : undefined;
+              ? peekSlots.withPermits(1)(this.peek(id, Math.max(shortDeadline, STALE_READ_TIMEOUT_MS)))
+              : Effect.succeed(undefined),
+          );
+          let peek = yield* peekWithinBudget;
+          if (!scoped) {
+            const peekedAt = Date.now();
+            yield* Deferred.await(healthRead);
+            if (peek && Date.now() - peekedAt > PEEK_KEPT_WAITING_FOR_HEALTH_MS) {
+              this.peeks.delete(id);
+              this.forgetStoredCatalog(id);
+              peek = yield* peekWithinBudget;
+            }
+          }
           const verdict = scoped ? undefined : this.health.get(id);
           const skip = verdict?.skip;
           const staleAnswer = (failure: Omit<CatalogStaleness, "ageMs">, waited = true) =>
@@ -1716,8 +1733,13 @@ export class CatalogService {
           return { id, result };
         });
       if (!scoped) {
-        yield* readHealth;
-        const probed = yield* Effect.forEach(ids, probeOne, { concurrency: "unbounded" });
+        const [, probed] = yield* Effect.all(
+          [
+            Effect.ensuring(readHealth, Deferred.succeed(healthRead, undefined)),
+            Effect.forEach(ids, probeOne, { concurrency: "unbounded" }),
+          ],
+          { concurrency: 2 },
+        );
         return probed.map((outcome) => outcome.result);
       }
       const [, probed] = yield* Effect.all(

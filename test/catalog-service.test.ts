@@ -2261,7 +2261,7 @@ describe("discovery on one clock", () => {
     },
   );
 
-  it("starts no early cached read once a slow health read has spent the search budget, and reads it once for the stale answer", async () => {
+  it("reads the cached catalog beside a slow health read, and again for the stale answer once that read has spent the search budget", async () => {
     clock();
     const log = timeline();
     const backing = memoryStorage();
@@ -2281,7 +2281,7 @@ describe("discovery on one clock", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await drained();
     const result = await page;
-    expect(log.events).toEqual(["late peek @10000"]);
+    expect(log.events).toEqual(["late peek @0", "late peek @10000"]);
     expect(result.entries.map((entry) => entry.tool.address)).toEqual(["late.read_late"]);
   });
 
