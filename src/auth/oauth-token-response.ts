@@ -189,8 +189,9 @@ const refused = (forSdk: Response): SdkSafeTokenResponse => ({ forSdk, refused: 
  * Rebuild a code exchange's answer (or any token request's but a refresh,
  * which `refreshResponseOutcome` classifies) before the SDK parses it, unless
  * it is a token response the SDK accepts whose lifetime is already in whole
- * seconds. Whatever the SDK would not accept is a failure, and the SDK puts a failure's body in its error message whole — a
- * 200 whose `error` is `null`, a number, or an object included. A code outside
+ * seconds. Whatever the SDK would not accept is a failure, and the SDK puts a
+ * failure's body in its error message whole — a 200 whose `error` is `null`, a
+ * number, or an object included. A code outside
  * the registered set becomes `invalid_request`, and a body without a string
  * code becomes `server_error`, the classes the SDK already gave them.
  */
