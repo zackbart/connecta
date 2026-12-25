@@ -2,6 +2,18 @@
 
 All notable changes to this package are documented here.
 
+## 0.63.1 — 2026-12-25
+
+0.63.1 is a small security update for credential redaction. Connecta now also redacts echoes of header and cookie credentials that hold non-ASCII text, and of Basic credentials sent in less common header forms. Every 0.63 or older deployment should update.
+
+No configuration changes. If you send such a credential and its downstream may have repeated it in a response, rotate it after updating.
+
+Core and the Eve helper move together to 0.63.1. The edge-auth package stays at 0.2.1.
+
+### Fixed
+
+- Echoes of credentials sent in headers are now redacted in more cases: credentials holding non-ASCII text, and Basic credentials sent in less common header forms. The `short_secret_not_redacted` warning reads the same headers and counts characters instead of bytes.
+
 ## 0.63.0 — 2026-12-06
 
 0.63.0 lets a deployment tell agents on their first turn which of its skills to read. Hosts such as Claude Code, OpenCode and Codex load an MCP server's instructions immediately but defer its tools behind search, so an agent could miss a skill that covered its task. A skill source (`githubSkills` or `inlineSkills`) now takes an optional `index: [{ name, when }]`, and the endpoint instructions end with the index of every source the caller sees, capped at 1,024 bytes with an exact count of any entries left out. While the caller sees a skill source, the `skills` tool also carries `anthropic/alwaysLoad`, so hosts that honor it keep the tool loaded.
