@@ -208,7 +208,7 @@ describe("remote MCP Skills transport", () => {
     const count = (method: string) => f.requests.filter(({ rpc }) => rpc.method === method).length;
     expect(count("skills/list")).toBe(4);
     expect(count("resources/list")).toBe(3);
-    expect(count("resources/templates/list")).toBe(3);
+    expect(count("resources/templates/list")).toBe(0);
     expect(count("resources/read")).toBe(8);
     const stored = await Promise.all((await store.list("")).map((key) => store.get(key)));
     const serialized = JSON.stringify(stored);
