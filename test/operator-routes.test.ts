@@ -1,5 +1,6 @@
 import { responseCacheKeys } from "../src/storage/keys.js";
-import { oauthVault, connectRequest } from "./fixtures/oauth.js";
+import { ConnectorCallError } from "../src/errors.js";
+import { bindCallback, oauthVault, connectRequest } from "./fixtures/oauth.js";
 import { describe, expect, it, vi } from "vitest";
 import { activityHistory } from "../src/activity.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
@@ -8,7 +9,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import { oauthGrantKeys, scopes } from "../src/storage/keys.js";
 import type { Connector, InboundAuth, KVStorage } from "../src/types.js";
 import { createTestConnecta } from "./helpers.js";
-import { calcApi, fakeClerkAuth } from "./fixtures/http.js";
+import { calcApi, fakeClerkAuth, readJsonRpc } from "./fixtures/http.js";
 import { BASE, CLERK_OPTIONS, credentialRequest, makeCredentialConnecta } from "./fixtures/ui.js";
 
 async function settle(turns = 50): Promise<void> {
@@ -44,6 +45,93 @@ describe("operator data routes", () => {
       error: "request body is too large",
     });
     expect(pulled).toBeLessThan(200 * 1_024);
+  });
+
+  it("a finished sign-in, a saved credential and a deleted one each make the next search ask a skipped connector", async () => {
+    const storage = memoryStorage();
+    const listings = { crm: 0, vaulted: 0 };
+    const accepted = { crm: false, vaulted: false };
+    const listTools = (id: "crm" | "vaulted") => async () => {
+      listings[id]++;
+      if (accepted[id]) return [{ name: "read", annotations: { readOnlyHint: true } }];
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      throw new ConnectorCallError(id === "crm" ? "downstream_oauth_required" : "auth_required", "Sign in.");
+    };
+    const crm: Connector = {
+      id: "crm",
+      kind: "mcp",
+      listTools: listTools("crm"),
+      callTool: async () => null,
+      startAuth: async () => ({ state: "auth_required" }),
+      verifyState: async () => true,
+      finishAuth: async () => {
+        accepted.crm = true;
+      },
+    };
+    const vaulted: Connector = {
+      id: "vaulted",
+      kind: "api",
+      credential: { label: "API token" },
+      listTools: listTools("vaulted"),
+      callTool: async () => null,
+    };
+    const connecta = createTestConnecta({
+      connectors: [crm, vaulted],
+      auth: fakeClerkAuth(CLERK_OPTIONS),
+      vault: oauthVault(storage),
+      storage,
+      publicUrl: BASE,
+      logger: "silent",
+    });
+    const refused = async () => {
+      const response = await credentialRequest(connecta, "/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "search_tools", arguments: { query: "read" } },
+        }),
+      });
+      const { result } = (await readJsonRpc(response)) as { result: { content: { text: string }[] } };
+      const page = JSON.parse(result.content[0]!.text) as { catalogErrors?: { connector: string; message: string }[] };
+      return (page.catalogErrors ?? []).map(({ connector, message }) => [connector, message.includes("was skipped")]);
+    };
+    try {
+      expect(await refused()).toEqual([
+        ["crm", false],
+        ["vaulted", false],
+      ]);
+      expect(await refused()).toEqual([
+        ["crm", true],
+        ["vaulted", true],
+      ]);
+      expect(listings).toEqual({ crm: 1, vaulted: 1 });
+
+      await bindCallback(connecta, "crm", "consented");
+      const callback = await credentialRequest(connecta, "/oauth/callback/crm?code=granted&state=consented");
+      expect(callback.status).toBe(200);
+      expect(await refused()).toEqual([["vaulted", true]]);
+      expect(listings).toEqual({ crm: 2, vaulted: 1 });
+
+      const saved = await credentialRequest(connecta, "/ui/credentials/vaulted", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: "still-wrong" }),
+      });
+      expect(saved.status).toBeLessThan(300);
+      expect(await refused()).toEqual([["vaulted", false]]);
+      expect(await refused()).toEqual([["vaulted", true]]);
+      expect(listings.vaulted).toBe(2);
+
+      const deleted = await credentialRequest(connecta, "/ui/credentials/vaulted", { method: "DELETE" });
+      expect(deleted.status).toBeLessThan(300);
+      expect(await refused()).toEqual([["vaulted", false]]);
+      expect(listings.vaulted).toBe(3);
+    } finally {
+      await connecta.close();
+    }
   });
 
   describe("POST /ui/oauth/<id> start modes", () => {

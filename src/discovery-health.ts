@@ -6,13 +6,23 @@ import { failureRecord, logFailure } from "./operator-record.js";
 import type { RegistryView } from "./registry.js";
 import { causeError } from "./runtime/run.js";
 import { Storage } from "./runtime/services.js";
+import { forwardsPrincipal } from "./request-principal.js";
 import { storageCompareAndSet, storageGetMany } from "./runtime/storage.js";
 import { type StorageKey, connectorHealthKeys, CONNECTOR_HEALTH_LINGER_MS } from "./storage/keys.js";
-import type { KVStorage, Logger } from "./types.js";
+import type { Connector, KVStorage, Logger } from "./types.js";
 
 const DISCOVERY_RETRY_MS = 60_000;
 
 const SLOW_FAILURE_MS = 1_000;
+
+const SLOW_SIGN_IN_REFUSAL_MS = 250;
+
+const SIGN_IN_CODES: ReadonlySet<string> = new Set(["auth_required", "downstream_oauth_required"]);
+
+export const needsSignIn = (code: string): boolean => SIGN_IN_CODES.has(code);
+
+const keepsSignIn = (connector: Connector): boolean =>
+  Boolean(connector.startAuth ?? connector.credential) && !connector.forwardCaller && !forwardsPrincipal(connector);
 
 /** One connector's record in one owner partition, as this request read it. */
 export interface HealthSlot {
@@ -23,6 +33,7 @@ export interface HealthSlot {
   readonly generation: string | null;
   /** The stored value this request last saw or wrote; null when absent. */
   raw: string | null;
+  readonly signInKeptHere?: boolean;
   claimed?: boolean;
 }
 
@@ -141,6 +152,7 @@ export function readDiscoveryHealth(
           logger: address.logger,
           generation: values[position * 2 + 1] ?? null,
           raw: values[position * 2] ?? null,
+          signInKeptHere: keepsSignIn(registry.getConnector(ids[index]!)!),
         };
         const fact = parseFact(slot.raw);
         verdicts[index] =
@@ -217,17 +229,14 @@ export function claimDiscoveryProbe(
   });
 }
 
-const REACHABLE_CODES: ReadonlySet<string> = new Set([
-  "auth_required",
-  "downstream_oauth_required",
-  "provider_permission_denied",
-]);
+const REACHABLE_CODES: ReadonlySet<string> = new Set([...SIGN_IN_CODES, "provider_permission_denied"]);
 
 /**
  * Settle one probed connector's record. `ok` and an auth failure clear a
- * record this request saw; a recordable failure writes a fresh one. A
- * cancelled or budget-cut probe passes `undefined` and leaves the record as
- * it is, so a claim it held lapses on its own.
+ * record this request saw; a recordable failure, or a slow refusal of a
+ * sign-in Connecta stores, writes a fresh one. A cancelled or budget-cut probe
+ * passes `undefined` and leaves the record as it is, so a claim it held lapses
+ * on its own.
  */
 export function settleDiscoveryHealth(
   slot: HealthSlot,
@@ -240,7 +249,10 @@ export function settleDiscoveryHealth(
     if (!outcome.ok) {
       const classified = outcome.timedOut ? undefined : classifyCallError(outcome.failure, "catalog_lookup_failed");
       const code = outcome.timedOut ? "timeout" : classificationCode(classified!.code);
-      if (classified && REACHABLE_CODES.has(classified.code)) {
+      if (code && needsSignIn(code) && slot.signInKeptHere && outcome.elapsedMs >= SLOW_SIGN_IN_REFUSAL_MS) {
+        const now = Date.now();
+        fact = { v: 1, code, observedAt: now, retryAt: now + DISCOVERY_RETRY_MS, generation: slot.generation };
+      } else if (classified && REACHABLE_CODES.has(classified.code)) {
         fact = undefined;
       } else if (
         code &&
