@@ -1190,18 +1190,11 @@ describe("connecta doctor --dotenv", () => {
     ).resolves.toContain("Connecta doctor passed");
   });
 
-  it("refuses a credential that cannot be a header value without printing it", async () => {
-    const path = await envFile('CONNECTA_TOKEN="cta_secret-first-line\nsecret-second-line"\n');
-    const failure = await doctorAgainst(executor, { env: {}, args: ["--dotenv", path] }).then(
-      () => undefined,
-      (error: { stderr: string; stdout?: string }) => error,
-    );
-    expect(failure?.stderr).toContain("CONNECTA_TOKEN holds characters that cannot be sent in a request header");
-    expect(`${failure?.stderr}${failure?.stdout ?? ""}`).not.toMatch(/secret-first-line|secret-second-line/);
-  });
-
-  it("refuses a file credential holding a NUL byte instead of sending its prefix", async () => {
-    const path = await envFile('CONNECTA_TOKEN="cta_secret-prefix\0secret-suffix"\n');
+  it.each([
+    ["a line break", "\n"],
+    ["a NUL byte", "\0"],
+  ])("refuses a file credential holding %s without printing it", async (_held, held) => {
+    const path = await envFile(`CONNECTA_TOKEN="cta_secret-prefix${held}secret-suffix"\n`);
     const failure = await doctorAgainst(executor, { env: {}, args: ["--dotenv", path] }).then(
       () => undefined,
       (error: { stderr: string; stdout?: string }) => error,

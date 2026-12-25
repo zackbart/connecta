@@ -1747,7 +1747,6 @@ describe("thread cursors are bound to their thread and label lists are bounded",
       const cursor = first.page.nextCursor;
       await expect(page({ threadId: "t2", cursor })).rejects.toMatchObject({ code: "invalid_args" });
       await expect(page({ maxBodyChars: 99_999, cursor })).rejects.toMatchObject({ code: "invalid_args" });
-      await expect(call(connection(), "list_labels", { cursor })).rejects.toMatchObject({ code: "invalid_args" });
       await expect(page({ cursor: "bm90LWEtY3Vyc29y" })).rejects.toMatchObject({
         code: "invalid_args",
         message: expect.stringContaining("cursor belongs to a different call"),
@@ -1810,6 +1809,15 @@ describe("thread cursors are bound to their thread and label lists are bounded",
         ).rejects.toMatchObject({ code: "invalid_args" });
         expect(calls).toHaveLength(beforeHatch);
       }
+      const listed = await call(connection(), "search_threads");
+      const listCursor = listed.page.nextCursor;
+      await expect(call(connection(), "search_threads", { cursor: listCursor })).resolves.toHaveProperty("items");
+      const beforeDrafts = calls.length;
+      await expect(call(connection(), "list_drafts", { cursor: listCursor })).rejects.toMatchObject({
+        code: "invalid_args",
+        message: expect.stringContaining("cursor belongs to a different call"),
+      });
+      expect(calls).toHaveLength(beforeDrafts);
     });
 
     it("answers conflict when an earlier message is changed, added or removed", async () => {

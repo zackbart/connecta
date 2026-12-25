@@ -32,12 +32,12 @@
       "endpoints": [
         {
           "specRevision": "20260930",
-          "contract": "sha256:8a81f8bae848361b08d6789c56ffefcdfddb7da566a8bbb31c672ad958bd8d04",
+          "contract": "sha256:4222a8032a16ff4e9740073187d1d222aa17a2391e8d16572d5d365c965625d7",
           "operation": "GET /v1/presentations/{presentationsId}"
         },
         {
           "specRevision": "20260930",
-          "contract": "sha256:06d099c356ad5668662829f3d5ce44834b04b505c6e312e6630e8f069c2a7516",
+          "contract": "sha256:cb42389c9f8b002795b94e5d08e3b597eecbd95f1f27c17dd08fdf16974db140",
           "operation": "GET /v1/presentations/{presentationId}/pages/{pageObjectId}"
         },
         {
@@ -47,12 +47,12 @@
         },
         {
           "specRevision": "20260930",
-          "contract": "sha256:6df5af1d78f892c0e2476529237bd22535607759e67bfa2b94d66ea4e3f41456",
+          "contract": "sha256:71b841f9641a79d418b0fad6fa54ab04e7aac34fd127e04c5b844e42f7516f72",
           "operation": "POST /v1/presentations"
         },
         {
           "specRevision": "20260930",
-          "contract": "sha256:4722cd566efd79e2844347a8ee7203445fa146124ce0c01164a29349e8effc0d",
+          "contract": "sha256:e1bf590b8eb09f25dba952e8ec0f07770ef927cf06a9a25361ad27ded352b754",
           "operation": "POST /v1/presentations/{presentationId}:batchUpdate"
         }
       ]

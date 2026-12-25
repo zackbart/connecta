@@ -314,7 +314,12 @@ export type MatrixCell =
   | {
       kind: "all" | "some";
       /** Exactly the cell's tool names; "all" expands to the live catalog. */
-      tools: Array<{ name: string; classification: "read" | "write" | null; refused: boolean }>;
+      tools: Array<{
+        name: string;
+        classification: "read" | "write" | null;
+        /** Null while the catalog is unknown and the endpoint would refuse this tool if it writes. */
+        refused: boolean | null;
+      }>;
       /** The pool's `readOnly` lists this connector. */
       readOnly: boolean;
       runsAs: OperatorRunsAs;
@@ -335,16 +340,16 @@ export function matrixCell(
   const pool = column.pool === null ? null : contract.pools.find((p) => p.name === column.pool);
   const connectorReadOnly = contract.config?.connectors.find((c) => c.id === connectorId)?.readOnly === true;
   const policy = pool ?? rootPolicy(contract);
-  const named = (name: string, classification: "read" | "write" | null) => ({
-    name,
-    classification,
-    refused: classification !== "read" && refusesWrite(connectorReadOnly, policy, connectorId, name),
-  });
+  const known =
+    overlay && (live.length > 0 || (overlay.status === "ok" && !overlay.problem && overlay.observedAt === undefined));
+  const named = (name: string, classification: "read" | "write" | null) => {
+    const refusedAsWrite = classification !== "read" && refusesWrite(connectorReadOnly, policy, connectorId, name);
+    return { name, classification, refused: refusedAsWrite && !known ? null : refusedAsWrite };
+  };
   const tools =
     cell.tools === "all"
       ? live.map(({ name, classification }) => named(name, classification))
       : cell.tools.map((name) => named(name, live.find((t) => t.name === name)?.classification ?? null));
-  const known = overlay && (live.length > 0 || (overlay.status === "ok" && !overlay.problem));
   const granted = cell.tools === "all" ? live : live.filter((tool) => cell.tools.includes(tool.name));
   return {
     kind: cell.tools === "all" ? "all" : "some",

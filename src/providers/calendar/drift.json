@@ -64,22 +64,22 @@
         {
           "operation": "POST /calendar/v3/calendars",
           "specRevision": "20261109",
-          "contract": "sha256:194512c7e20907943e9bf9c88ca0be77d57a3fb3fca97ca2dafb7759e8c1c616"
+          "contract": "sha256:61e9292f5debea81ecc9cb4a88194c431c04eb31fa0c952dc197ae0e8e5077da"
         },
         {
           "operation": "GET /calendar/v3/calendars/{calendarId}",
           "specRevision": "20261109",
-          "contract": "sha256:f9f8578f96557111f31929952cd0a2cca615e6ee7cb98f6a0ffc77a095889a90"
+          "contract": "sha256:1116f196cb2ce9e976473cb8302ca32257fcbdd6594e8797562852359bbfef5e"
         },
         {
           "operation": "PUT /calendar/v3/calendars/{calendarId}",
           "specRevision": "20261109",
-          "contract": "sha256:3f0392f5d402e47bc3b312b56f41436c24ecbdf56403bc379fa3dba624aa6738"
+          "contract": "sha256:043239148691459e63f1b1eac018be537860d37a77f46da65fc83022bb7a53a5"
         },
         {
           "operation": "PATCH /calendar/v3/calendars/{calendarId}",
           "specRevision": "20261109",
-          "contract": "sha256:3f0392f5d402e47bc3b312b56f41436c24ecbdf56403bc379fa3dba624aa6738"
+          "contract": "sha256:043239148691459e63f1b1eac018be537860d37a77f46da65fc83022bb7a53a5"
         },
         {
           "operation": "DELETE /calendar/v3/calendars/{calendarId}",
@@ -129,22 +129,22 @@
         {
           "operation": "GET /calendar/v3/calendars/{calendarId}/events",
           "specRevision": "20261109",
-          "contract": "sha256:2496cf0573f942871f4ec4d2378a0bc2a8eaf5227d0ab19bedc36d1cd835d79c"
+          "contract": "sha256:348c1e000122ba963e1733b313b4b1fe9e483da8f66c15082ca80750cd0155a0"
         },
         {
           "operation": "POST /calendar/v3/calendars/{calendarId}/events",
           "specRevision": "20261109",
-          "contract": "sha256:3308779389a6630b5202d8619dd3bbb8f6ca017c7fb4515f9e53d216b99926c3"
+          "contract": "sha256:9c4bc2da92d57d4739f3a7bda0595ec0c0e7ab45c2016fe3ec5f1a932f144706"
         },
         {
           "operation": "POST /calendar/v3/calendars/{calendarId}/events/import",
           "specRevision": "20261109",
-          "contract": "sha256:ff0cf88b9fef576e67364abab4f6d3d605007db1b25bfd4d97b8328514319a33"
+          "contract": "sha256:32e54dcf3f0ce17e9a5b24ccd79960374785fda71706d6c96bcdcc83f1c159e0"
         },
         {
           "operation": "POST /calendar/v3/calendars/{calendarId}/events/quickAdd",
           "specRevision": "20261109",
-          "contract": "sha256:6dd80a57644bcbbddef96a592fecd5b20a65eba30db99861ff0f0e9f2f46f6cc"
+          "contract": "sha256:e9effe0130542ea3b830316697b2bc1fb53f443fe3961e6657c9d9418d799ea1"
         },
         {
           "operation": "POST /calendar/v3/calendars/{calendarId}/events/watch",
@@ -154,17 +154,17 @@
         {
           "operation": "GET /calendar/v3/calendars/{calendarId}/events/{eventId}",
           "specRevision": "20261109",
-          "contract": "sha256:2a36f9eb147e281ae9f16aaaf4623abb4fb99c00c3f480d90d727ad7c123bbda"
+          "contract": "sha256:760325c1d10135e6073046fe6c3acf5ebe50fb70440b8ce6f92d3743ac7186d8"
         },
         {
           "operation": "PUT /calendar/v3/calendars/{calendarId}/events/{eventId}",
           "specRevision": "20261109",
-          "contract": "sha256:587c40bcb96f6ef21de3e0d1adcd67909dc7e905f863baf9aea7108b9db0619f"
+          "contract": "sha256:15805d1a0b30178e025fb4a15353faddced99abbf8a3afa09a4bb1930560281b"
         },
         {
           "operation": "PATCH /calendar/v3/calendars/{calendarId}/events/{eventId}",
           "specRevision": "20261109",
-          "contract": "sha256:587c40bcb96f6ef21de3e0d1adcd67909dc7e905f863baf9aea7108b9db0619f"
+          "contract": "sha256:15805d1a0b30178e025fb4a15353faddced99abbf8a3afa09a4bb1930560281b"
         },
         {
           "operation": "DELETE /calendar/v3/calendars/{calendarId}/events/{eventId}",
@@ -174,12 +174,12 @@
         {
           "operation": "GET /calendar/v3/calendars/{calendarId}/events/{eventId}/instances",
           "specRevision": "20261109",
-          "contract": "sha256:e38cdaf340f6ecd2b990f6c6486e7b3da5c00da78f82dae5969c738b38bcf666"
+          "contract": "sha256:1710316d7092745ec23c7ab60c279050d0396cd68a1046c35025a76f09617c8a"
         },
         {
           "operation": "POST /calendar/v3/calendars/{calendarId}/events/{eventId}/move",
           "specRevision": "20261109",
-          "contract": "sha256:cc0166f60d6ce2232b5c22cc43febd374a6934902b0d73060b3242ae3439e795"
+          "contract": "sha256:203075feedca6c8241d39d808c96a9cc1050b78f000f909e086f66e8f941f2ae"
         },
         {
           "operation": "POST /calendar/v3/calendars/{calendarId}/transferOwnership",
@@ -204,12 +204,12 @@
         {
           "operation": "GET /calendar/v3/users/me/calendarList",
           "specRevision": "20261109",
-          "contract": "sha256:a49c9cdaa0e90c61c23f7e76242d07b01e2c139043df065018e5e1d1162e88e8"
+          "contract": "sha256:df5eb1362699afa0b17ce0bee011c92e5ae160ea37be63e8aea9dfd7286013fd"
         },
         {
           "operation": "POST /calendar/v3/users/me/calendarList",
           "specRevision": "20261109",
-          "contract": "sha256:92ee9c004de03ec768ab99e22b64875770f40883c720adea57d7e6cf47ce8ac4"
+          "contract": "sha256:fb75f8551ef33e680c9e8a6923f9464780e1172b66cc7c34c7a636bcb4f11210"
         },
         {
           "operation": "POST /calendar/v3/users/me/calendarList/watch",
@@ -219,17 +219,17 @@
         {
           "operation": "GET /calendar/v3/users/me/calendarList/{calendarId}",
           "specRevision": "20261109",
-          "contract": "sha256:dd4ef9795e8f0ed99ec7a430c29d136986a8c6c097853737afb70de36c24dcc8"
+          "contract": "sha256:c8def973891b9436062a6d87ffc0d344a6a5314bbaee0722536c433ec64400b7"
         },
         {
           "operation": "PUT /calendar/v3/users/me/calendarList/{calendarId}",
           "specRevision": "20261109",
-          "contract": "sha256:4c8f0ff60d2baa7bcc5c203081672f684564d43842c8d0bbf05bc4d2cb78afc4"
+          "contract": "sha256:9e4c0869e10349d3b1b34b27508e1153a2f8ccea1cc8c20bff76e4b016810b29"
         },
         {
           "operation": "PATCH /calendar/v3/users/me/calendarList/{calendarId}",
           "specRevision": "20261109",
-          "contract": "sha256:4c8f0ff60d2baa7bcc5c203081672f684564d43842c8d0bbf05bc4d2cb78afc4"
+          "contract": "sha256:9e4c0869e10349d3b1b34b27508e1153a2f8ccea1cc8c20bff76e4b016810b29"
         },
         {
           "operation": "DELETE /calendar/v3/users/me/calendarList/{calendarId}",

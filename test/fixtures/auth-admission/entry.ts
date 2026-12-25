@@ -97,7 +97,6 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-let isolate: string | undefined;
 let after = 0;
 export const middleware = {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
@@ -134,8 +133,6 @@ export const control = {
     } else if (url.pathname === "/scheduled") {
       scheduled = {};
       ctx.waitUntil(env.SELF.scheduled({ cron: "* * * * *" }));
-    } else if (url.pathname === "/isolate") {
-      return Response.json({ isolate: (isolate ??= crypto.randomUUID()) });
     } else if (url.pathname === "/scheduled/result") {
       return Response.json(scheduled);
     }

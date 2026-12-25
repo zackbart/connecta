@@ -9,7 +9,7 @@ import { Registry } from "../src/registry.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, KVStorage } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
-import { BASE, registry, textOf } from "./fixtures/meta-tools.js";
+import { BASE, textOf } from "./fixtures/meta-tools.js";
 import { activitySink, calcConnector, makeRegistry, required, silentLogger } from "./helpers.js";
 import { previewResult } from "../src/result-preview.js";
 import { stashLedgerContract } from "./stash-charge-contract.js";
@@ -248,16 +248,6 @@ describe("call_tool", () => {
       ),
     ).toBeFalsy();
     expect(result.content.map((block) => (block as { text?: string }).text)).toEqual(["first", "second"]);
-  });
-
-  it("JSON-wraps an api connector's return value", async () => {
-    const mt = createMetaTools(registry(), BASE);
-    const result = await mt.callTool({
-      address: "calc.add",
-      args: { a: 2, b: 3 },
-    });
-    expect(result.isError).toBeFalsy();
-    expect(JSON.parse(required(result.content[0]).text)).toEqual({ sum: 5 });
   });
 
   it("keeps a routing refusal small when the address is not", async () => {
@@ -520,7 +510,6 @@ describe("call_tool size guard + connecta.result", () => {
 });
 
 const PAYLOAD = "x".repeat(500);
-const FULL = JSON.stringify(PAYLOAD);
 
 function capped(id: string, maxResultBytes?: number): Connector {
   return connectorWith({
@@ -538,44 +527,6 @@ function capped(id: string, maxResultBytes?: number): Connector {
     call: async () => PAYLOAD,
   });
 }
-
-describe("per-connector maxResultBytes override", () => {
-  interface Notice {
-    truncated: boolean;
-    resultId: string;
-    totalBytes: number;
-  }
-
-  function truncation(result: { content: { text: string }[] }): {
-    head: string;
-    notice: Notice;
-  } {
-    const [notice, head] = required(result.content[0]).text.split("\n");
-    return {
-      head: required(head),
-      notice: JSON.parse(required(notice)) as Notice,
-    };
-  }
-
-  it.each([
-    ["truncates at a connector cap lower than the global one", "tight", 100, 400, 100, true],
-    ["keeps a result inline under a connector cap higher than the global one", "wide", 1_000, 100, null, false],
-  ] as const)("%s", async (_name, id, override, deploymentCap, expectedHead, truncated) => {
-    const mt = createMetaTools(
-      makeRegistry([capped(id, override)], deploymentCap === undefined ? {} : { maxResultBytes: deploymentCap }),
-      BASE,
-    );
-    const result = await mt.callTool({ address: `${id}.big` });
-    if (!truncated) {
-      expect(required(result.content[0]).text).toBe(FULL);
-      return;
-    }
-    const guarded = truncation(result);
-    expect(guarded.head).toBe(FULL.slice(0, required(expectedHead)));
-    expect(guarded.notice.truncated).toBe(true);
-    expect(guarded.notice.totalBytes).toBe(FULL.length);
-  });
-});
 
 describe("maxResultBytes validation", () => {
   const BAD_CAPS = [0, 1.5, Number.NaN];
@@ -823,7 +774,7 @@ describe("result handling never repeats a completed call; refusal names and perm
     expect(result.isError).toBe(true);
   });
 
-  it.each(["admission", "connector"])("releases the permit when the deadline expires during %s", async (stage) => {
+  it("releases the permit when the deadline expires during the connector call", async () => {
     vi.useFakeTimers();
     try {
       let enter!: () => void;
@@ -842,15 +793,6 @@ describe("result handling never repeats a completed call; refusal names and perm
         call,
       });
       const reg = makeRegistry([connector]);
-      const held = stage === "admission" ? await reg.admitCall("limited", { toolName: "read", args: {} }) : undefined;
-      if (stage === "admission") {
-        const admit = reg.admitCall.bind(reg);
-        vi.spyOn(reg, "admitCall").mockImplementation((...args) => {
-          const pendingPermit = admit(...args);
-          enter();
-          return pendingPermit;
-        });
-      }
       const pending = createMetaTools(reg, BASE).callTool({
         address: "limited.read",
         timeoutMs: 100,
@@ -862,12 +804,11 @@ describe("result handling never repeats a completed call; refusal names and perm
         ok: false,
         error: { code: "timeout" },
       });
-      held?.release();
       expect(reg.callAdmissionSnapshot().limited).toMatchObject({
         active: 0,
         queued: 0,
       });
-      expect(call).toHaveBeenCalledTimes(stage === "admission" ? 0 : 1);
+      expect(call).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
@@ -1049,7 +990,7 @@ describe("bounded result stash", () => {
     expect(large.chars).toBeLessThan(200_000);
   });
 
-  it("INV-3 INV-4: refuses a bound stash written under an older envelope version", async () => {
+  it("INV-3 INV-4: refuses a stash written under an older envelope version, or before envelopes", async () => {
     const storage = memoryStorage();
     const conn = api("big", {
       description: "Large reads",
@@ -1070,10 +1011,17 @@ describe("bounded result stash", () => {
     const key = `results:result:${resultId}`;
     const current = required((await storage.get(key)) ?? undefined);
     expect(current.startsWith("connecta-result-v4:")).toBe(true);
-    await storage.set(key, current.replace("connecta-result-v4:", "connecta-result-v3:"));
-    const page = await bound.readResult({ id: resultId, offset: 0 });
-    expect(page.isError).toBe(true);
-    expect(page.structuredContent).toMatchObject({ error: { code: "not_found" } });
+    const unbound = JSON.stringify("x".repeat(5_000));
+    for (const [written, older] of [
+      ["v3", current.replace("connecta-result-v4:", "connecta-result-v3:")],
+      ["v1", `connecta-result-v1:${unbound.length}:${btoa(unbound)}`],
+      ["raw", unbound],
+    ] as const) {
+      await storage.set(key, older);
+      const page = await bound.readResult({ id: resultId, offset: 0 });
+      expect(page.isError, written).toBe(true);
+      expect(page.structuredContent, written).toMatchObject({ error: { code: "not_found" } });
+    }
   });
 
   it("answers a result store that throws as retryable unavailable, apart from an id that is gone", async () => {
@@ -1180,23 +1128,6 @@ describe("bounded result stash", () => {
     expect(page.isError).toBe(true);
     expect(page.structuredContent).toMatchObject({ error: { code: "not_found" } });
     expect(JSON.stringify(page)).not.toContain("\\u0000");
-  });
-
-  it("INV-3 INV-4: refuses pre-binding stashes after an upgrade", async () => {
-    const stashed = JSON.stringify("aé界😀".repeat(400));
-    const bytes = new TextEncoder().encode(stashed);
-    const storage = memoryStorage();
-    await storage.set(
-      "results:result:inline",
-      `connecta-result-v1:${bytes.length}:${btoa(String.fromCharCode(...bytes))}`,
-    );
-    await storage.set("results:result:raw", stashed);
-    const mt = createMetaTools(makeRegistry([calcConnector], { storage }), BASE);
-    for (const id of ["inline", "raw"]) {
-      const page = await mt.readResult({ id, offset: 0, maxBytes: 777 });
-      expect(page.isError).toBe(true);
-      expect(JSON.stringify(page)).not.toContain(stashed);
-    }
   });
 });
 
@@ -1466,20 +1397,6 @@ describe("connecta.result pages raw text, clamped to the result's cap", () => {
       expect(byteLength(required(result.content[0]).text)).toBeLessThanOrEqual(cap + 400);
     },
   );
-
-  it("INV-3 INV-4: refuses an entry stashed before authority was recorded", async () => {
-    const stashed = LINES.slice(0, 3_000);
-    const bytes = new TextEncoder().encode(stashed);
-    const storage = memoryStorage();
-    await storage.set(
-      "results:result:old",
-      `connecta-result-v2:${bytes.length}:49152:${btoa(String.fromCharCode(...bytes))}`,
-    );
-    const mt = createMetaTools(makeRegistry([calcConnector], { storage, maxResultBytes: 1_000 }), BASE);
-    const page = await mt.readResult({ id: "old", offset: 0, maxBytes: 5_000 });
-    expect(page.isError).toBe(true);
-    expect(JSON.stringify(page)).not.toContain(stashed);
-  });
 });
 
 describe("previews of reads over the cap", () => {

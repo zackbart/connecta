@@ -43,10 +43,9 @@ describe("compactSchema const", () => {
       ],
     };
 
-    const rendered = compactSchema(schema);
-    expect(rendered).toBe('{ type: "emoji", emoji: string } | { type: "external", external: { url: string } }');
-    expect(rendered).toContain('"emoji"');
-    expect(rendered).toContain('"external"');
+    expect(compactSchema(schema)).toBe(
+      '{ type: "emoji", emoji: string } | { type: "external", external: { url: string } }',
+    );
   });
   it("renders an explicit `const: undefined` by its type", () => {
     expect(compactSchema({ type: "object", properties: { kind: { type: "string", const: undefined } } })).toBe(

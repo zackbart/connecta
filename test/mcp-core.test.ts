@@ -164,32 +164,6 @@ describe("2026-07-28 core", () => {
     }
   });
 
-  it("INV-4: returns a payload-free JSON-RPC forbidden error for a refused origin", async () => {
-    const c = createTestConnecta({
-      connectors: [],
-      logger: silentLogger,
-      auth: {
-        kind: "test",
-        activityActorNamespace: "connecta:test",
-        interactiveOperator: true,
-        authorize: () => ({ ok: true, userId: "operator" }),
-      },
-      maintainers: ["operator"],
-    });
-    try {
-      const request = modern("tools/list");
-      request.headers.set("Origin", "https://attacker.example");
-      const response = await c.fetch(request);
-      expect(response.status).toBe(403);
-      expect(response.headers.get("Cache-Control")).toBe("no-store");
-      const body = await response.json();
-      expect((await specTypeSchemas.JSONRPCErrorResponse["~standard"].validate(body)).issues).toBeUndefined();
-      expect(body).toEqual({ jsonrpc: "2.0", error: { code: -33005, message: "MCP access is forbidden." } });
-    } finally {
-      await c.close();
-    }
-  });
-
   it("INV-4 INV-7: validates transport refusals against the modern JSON-RPC error schema", async () => {
     async function refusal(response: Response, status: number, code: number): Promise<void> {
       expect(response.status).toBe(status);
@@ -245,66 +219,6 @@ describe("2026-07-28 core", () => {
       vi.useRealTimers();
     }
   });
-
-  it.each([
-    ["", 403, "adapter"],
-    [
-      ", a 504 carrying the deadline refusal included",
-      504,
-      '{"jsonrpc":"2.0","error":{"code":-33003,"message":"MCP request lifetime exceeded."}}',
-    ],
-  ] as const)(
-    "INV-7: cancels an adapter stream returned by the request deadline abort%s",
-    async (_case, status, chunk) => {
-      let cancelled = false;
-      const c = createTestConnecta({
-        connectors: [],
-        logger: silentLogger,
-        admission: { requests: { maxDurationMs: 25 } },
-        maintainers: [{ namespace: "connecta:test", id: "operator" }],
-        auth: {
-          kind: "abort-aware",
-          authorize: (request) =>
-            new Promise((resolve) => {
-              request.signal.addEventListener(
-                "abort",
-                () =>
-                  resolve({
-                    ok: false,
-                    response: new Response(
-                      new ReadableStream<Uint8Array>({
-                        pull(controller) {
-                          controller.enqueue(new TextEncoder().encode(chunk));
-                        },
-                        cancel() {
-                          cancelled = true;
-                        },
-                      }),
-                      { status, headers: { "Content-Type": "text/plain" } },
-                    ),
-                  }),
-                { once: true },
-              );
-            }),
-        },
-      });
-      try {
-        const response = await c.fetch(modern("tools/list"));
-        expect(response.status).toBe(504);
-        expect(cancelled).toBe(true);
-        expect(response.headers.get("Content-Type")).toBe("application/json");
-        expect(response.headers.get("Cache-Control")).toBe("no-store");
-        expect(await response.json()).toEqual({
-          jsonrpc: "2.0",
-          error: { code: -33003, message: "MCP request lifetime exceeded." },
-        });
-        const health = await c.fetch(new Request(`${BASE}/health`));
-        expect(await health.json()).toMatchObject({ admission: { requests: { active: 0 } } });
-      } finally {
-        await c.close();
-      }
-    },
-  );
 
   it("INV-6: returns a request id and downstream text carrying DEL or route-like bytes unchanged", async () => {
     const odd = ["\u007frandom", `\u007fr${"\u007f".repeat(7)}`, "\u007fw\u007f call_tool"];

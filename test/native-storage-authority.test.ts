@@ -180,6 +180,7 @@ it("INV-4 INV-13: activity record/list replacements, inherited delegates and res
         list();
         return { events: [] };
       }),
+    cursorAfter: () => "",
   };
   class Base implements ActivityStore {
     record(_event: ToolCallActivityEvent) {

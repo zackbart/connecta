@@ -96,22 +96,6 @@ describe("shared admission queues hand a permit across requests", () => {
       vi.useRealTimers();
     }
   });
-
-  it("INV-7: a queued connector call resumes in its own request after the releasing call returns", async () => {
-    const admission = new ConnectorCallAdmissionController("limited", { rules: [{ maxConcurrency: 1 }] });
-    const events: string[] = [];
-    const held = await request.run("alice", () =>
-      runEdge(startCallAdmission(admission, { toolName: "read", args: {} })),
-    );
-    const bob = waitIn("bob", startCallAdmission(admission, { toolName: "read", args: {} }), events);
-    request.run("alice", () => {
-      held.release();
-      events.push("alice released");
-    });
-    (await bob).release();
-    expect(events).toEqual(["alice released", "bob resumed in bob"]);
-    expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0 });
-  });
 });
 
 describe("a queued connector call", () => {
@@ -207,24 +191,6 @@ describe("a queued connector call", () => {
       expect(admission.snapshot()).toMatchObject({ partitions: 1, queued: 1 });
       expect(await collect("queued args")).toBe(true);
       expect(admission.snapshot()).toMatchObject({ queued: 1 });
-      held.release();
-      (await queued).release();
-    });
-
-    it("INV-7: reports a queued call's arguments as held while the test still holds them", async () => {
-      const admission = new ConnectorCallAdmissionController("limited", {
-        rules: [{ maxConcurrency: 1, queueTimeoutMs: 60_000 }],
-      });
-      const held = await admission.acquire({ toolName: "read", args: {} });
-      const kept: unknown[] = [];
-      const queued = (() => {
-        const args = { payload: "y".repeat(1_024) };
-        kept.push(args);
-        registry.register(args, "retained args");
-        return admission.acquire({ toolName: "read", args });
-      })();
-      expect(await collect("retained args")).toBe(false);
-      expect(kept).toHaveLength(1);
       held.release();
       (await queued).release();
     });

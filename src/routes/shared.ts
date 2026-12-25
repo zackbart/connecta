@@ -36,7 +36,7 @@ export interface ServerOptions {
   config: ResolvedConfig;
   /** Construction-time allowlisted snapshot, frozen by describeConfig. */
   configDescription: import("../describe-config.js").ConnectaConfigDescription;
-  configValueSources?: Readonly<Record<string, "default" | "config">>;
+  configValueSources?: () => Readonly<Record<string, "default" | "config">>;
   registry: Registry;
   /** Resolved `maintainers`: the only principals plain `/mcp` and operator routes admit. */
   maintainers: readonly IdentityReference[];

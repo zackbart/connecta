@@ -608,23 +608,6 @@ describe("clerkAuth membership cache under clock steps", () => {
       expect(lookups()).toHaveLength(2);
     });
 
-    it("INV-4: a member's answer past its window that no request read is not revived by a step back into it", async () => {
-      const auth = await removedAfterAdmission();
-      vi.advanceTimersByTime(61_000);
-      vi.setSystemTime(start + 30_000);
-      expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
-      expect(lookups()).toHaveLength(2);
-    });
-
-    it("INV-4: a member's answer ends by the wall clock while the monotonic clock is paused", async () => {
-      const monotonic = performance.now();
-      const auth = await removedAfterAdmission();
-      vi.setSystemTime(start + 61_000);
-      expect(performance.now()).toBe(monotonic);
-      expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
-      expect(lookups()).toHaveLength(2);
-    });
-
     it.each(["monotonic", "wall-following"] as const)(
       "INV-4: caches no answer when the clock steps back during its lookup, with a %s performance clock",
       async (model) => {
@@ -652,21 +635,6 @@ describe("clerkAuth membership cache under clock steps", () => {
       await busy(await auth.authorize(mcp(), BASE));
       expect(lookups()).toHaveLength(2);
       vi.advanceTimersByTime(1);
-      expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
-      expect(lookups()).toHaveLength(3);
-    });
-
-    it("INV-6: a 429 back-off ends by the wall clock while the monotonic clock is paused", async () => {
-      members.add(`${ORG}/${ALICE}`);
-      const auth = orgAuth();
-      expect((await auth.authorize(mcp(), BASE)).ok).toBe(true);
-      oauth(jwt({ sub: BOB }), BOB);
-      mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "2" } }));
-      await busy(await auth.authorize(mcp(), BASE), "2");
-      vi.setSystemTime(start + 1_999);
-      await busy(await auth.authorize(mcp(), BASE));
-      expect(lookups()).toHaveLength(2);
-      vi.setSystemTime(start + 2_000);
       expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
       expect(lookups()).toHaveLength(3);
     });

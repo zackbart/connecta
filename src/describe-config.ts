@@ -313,7 +313,7 @@ function describeConnector(
   const guided = connector.usageGuide !== undefined;
   const members = registry.connectorMembers(connector.id);
   const grantOwner = registry.grantOwner(connector.id);
-  return {
+  const described = {
     ...(connector.readOnly === true ? { readOnly: true } : {}),
     id: connector.id,
     ...(str(connector.title) !== undefined ? { title: connector.title! } : {}),
@@ -365,8 +365,16 @@ function describeConnector(
           },
         }
       : {}),
-    ...(connector.staticTools ? { tools: describedTools(registry.describeStaticTools(connector.id) ?? []) } : {}),
   } as DescribedConnector;
+  if (connector.staticTools) {
+    const published = registry.describeStaticTools(connector.id) ?? [];
+    let tools: DescribedConnector["tools"];
+    Object.defineProperty(described, "tools", {
+      enumerable: true,
+      get: () => (tools ??= deepFreeze(describedTools(published))),
+    });
+  }
+  return described;
 }
 
 type DescribedStoreKind = "memory" | "d1" | "sqlite" | "custom";
@@ -519,7 +527,7 @@ export function describeConfig(input: DescribeConfigInput): ConnectaConfigDescri
 function deepFreeze<T>(value: T): T {
   if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
     Object.freeze(value);
-    for (const item of Object.values(value)) deepFreeze(item);
+    for (const field of Object.values(Object.getOwnPropertyDescriptors(value))) deepFreeze(field.value);
   }
   return value;
 }

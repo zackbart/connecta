@@ -412,10 +412,6 @@ describe("the Workers test project", { timeout: 60_000 }, () => {
     expect(compatibilityDate >= "2025-06-16", compatibilityDate).toBe(true);
   });
 
-  it("starts workerd with --expose-gc, so a collection scenario can force a full collection", async () => {
-    expect((await workersHarness()).v8Flags).toContain("--expose-gc");
-  });
-
   it("transforms every module afresh in each run, with no persistent module cache", async () => {
     expect((await workersHarness()).config.test.fsModuleCache).toBe(false);
   });

@@ -35,7 +35,6 @@ export function apiFixture() {
     { id: 201, full_name: "other/one" }, { id: 202, full_name: "other/readonly" },
     { id: 203, full_name: "other/two" },
   ];
-  const redirects = new Map<string, number>();
   let installations: any[] = [
     { id: 11, account: { login: "acme", type: "Organization" }, repository_selection: "all", suspended_at: null },
     { id: 22, account: { login: "other", type: "User" }, repository_selection: "selected", suspended_at: null },
@@ -84,7 +83,6 @@ export function apiFixture() {
     repositories(value: typeof repositories) { repositories = value; },
     rename(id: number, fullName: string) {
       const repo = repositories.find((entry) => entry.id === id)!;
-      redirects.set(repo.full_name, id);
       repo.full_name = fullName;
     },
     installations(value: any[]) { installations = value; },

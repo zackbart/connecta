@@ -92,7 +92,7 @@ interface WholeOptions {
 export function whole(options: WholeOptions & { default: number }): Field<number, number, true>;
 export function whole(options: WholeOptions): Field<number, number | undefined, true>;
 export function whole(options: WholeOptions & { default?: number }): Field<number, number | undefined, true> {
-  const kind =
+  const kind = () =>
     options.min === 0
       ? "a non-negative whole number"
       : options.min === 1
@@ -102,7 +102,7 @@ export function whole(options: WholeOptions & { default?: number }): Field<numbe
     optional: true,
     parse: (value, path) => {
       if (typeof value !== "number" || !Number.isSafeInteger(value) || value < options.min) {
-        fail(`${path} must be ${kind}.`);
+        fail(`${path} must be ${kind()}.`);
       }
       if (options.max !== undefined && value > options.max) {
         fail(

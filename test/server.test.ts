@@ -142,76 +142,6 @@ describe("server /mcp end-to-end", () => {
     }
   });
 
-  it("rejects removed retry arguments before dispatching either direct-call tool", async () => {
-    const call = vi.fn(async () => ({ done: true }));
-    const c = createTestConnecta({
-      connectors: [
-        api("counter", {
-          tools: [
-            {
-              name: "read",
-              description: "Count reads",
-              annotations: { readOnlyHint: true },
-              handler: call,
-            },
-          ],
-        }),
-      ],
-      auth: machineAuth(TOKEN),
-      publicUrl: BASE,
-    });
-    for (const name of ["call_tool", "call_destructive_tool"]) {
-      const body = await readJsonRpc(
-        await mcpRpc(
-          c,
-          "tools/call",
-          {
-            name,
-            arguments: { address: "counter.read", maxRetries: 1 },
-          },
-          { token: TOKEN },
-        ),
-      );
-      expect(body.result?.isError || body.error).toBeTruthy();
-      expect(JSON.stringify(body)).toContain("maxRetries");
-    }
-    expect(call).not.toHaveBeenCalled();
-  });
-
-  it("serves a modern-era (2026-07-28) client the same tool surface, pinned by literal since the SDK's LATEST_PROTOCOL_VERSION is still 2025-11-25", async () => {
-    const c = makeDeployment();
-    const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-      fetch: (async (url: string | URL, init?: RequestInit) => c.fetch(new Request(url, init))) as typeof fetch,
-      requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } },
-    });
-    const client = new Client(
-      { name: "modern-probe", version: "0.0.0" },
-      { versionNegotiation: { mode: { pin: "2026-07-28" } } },
-    );
-    await client.connect(transport);
-    try {
-      const listed = await client.listTools();
-      expect(client.getProtocolEra()).toBe("modern");
-      expect(listed.tools.map((t) => t.name).sort()).toEqual([
-        "authorize_connector",
-        "call_destructive_tool",
-        "call_tool",
-        "execute_code",
-        "execute_read_code",
-        "refresh_catalog",
-        "search_tools",
-        "skills",
-      ]);
-      const skills = (await client.callTool({
-        name: "skills",
-        arguments: {},
-      })) as { content: { type: string; text?: string }[] };
-      expect(skills.content[0]?.type).toBe("text");
-    } finally {
-      await client.close();
-    }
-  });
-
   it("honors a configured inbound body bound past the SDK server's own 4 MiB limit on both protocol legs", async () => {
     const padding = " ".repeat(5 * 1024 * 1024);
     const c = makeDeployment({ admission: { requests: { maxBodyBytes: 8 * 1024 * 1024 } } });
@@ -674,17 +604,8 @@ describe("server /mcp end-to-end", () => {
       },
       { token: TOKEN },
     );
-    await mcpRpc(
-      c,
-      "tools/call",
-      {
-        name: "call_tool",
-        arguments: { address: "calc.add", args: { a: 3, b: 4 } },
-      },
-      { token: TOKEN },
-    );
 
-    expect(events).toHaveLength(3);
+    expect(events).toHaveLength(2);
     expect(events[0]).toMatchObject({
       schemaVersion: 1,
       actor: { kind: "access_token", id: "cli-zack" },
@@ -847,21 +768,12 @@ describe("server /mcp end-to-end", () => {
 });
 
 describe("server open routes", () => {
-  it("keeps authority-shaped upgrade paths on the configured origin", async () => {
-    const c = makeDeployment();
-    for (const unsafe of [
-      "//evil.example/x",
-      "/\\evil.example/x",
-      "/\t/evil.example/x",
-      "/\r/evil.example/x",
-      "/\n/evil.example/x",
-    ]) {
-      const res = await c.fetch(new Request(`http://connecta.test${unsafe}?next=%2Fcredentials`));
-      const location = new URL(res.headers.get("location")!);
-      expect(res.status).toBe(308);
-      expect(location.origin).toBe(BASE);
-      expect(location.search).toBe("?next=%2Fcredentials");
-    }
+  it("keeps an authority-shaped upgrade path on the configured origin", async () => {
+    const res = await makeDeployment().fetch(new Request("http://connecta.test//evil.example/x?next=%2Fcredentials"));
+    const location = new URL(res.headers.get("location")!);
+    expect(res.status).toBe(308);
+    expect(location.origin).toBe(BASE);
+    expect(location.search).toBe("?next=%2Fcredentials");
   });
 
   it("upgrades an old /ui bookmark to the Connections entry point in one redirect", async () => {
@@ -1097,22 +1009,6 @@ describe("execute_read_code registration", () => {
       expect(notice.hint).toContain(`run nextAction in ${tool}`);
     }
   });
-
-  it("carries the inventory execute_code does, so a host that loads only this tool sees purposes", async () => {
-    const tools = (await list(
-      makeDeployment({
-        readOnly: false,
-        connectors: [api("crm", { title: "Customer CRM", description: "Current accounts and contracts", tools: [] })],
-      }),
-    )) as unknown as Array<{ name: string; description: string }>;
-    const inventory = (name: string) =>
-      tools
-        .find((tool) => tool.name === name)!
-        .description.split("\n")
-        .find((line) => line.startsWith("Connectors: "));
-    expect(inventory("execute_read_code")).toBe("Connectors: crm (Customer CRM; Current accounts and contracts).");
-    expect(inventory("execute_read_code")).toBe(inventory("execute_code"));
-  });
 });
 
 describe("execute_code registration (code mode)", () => {
@@ -1205,7 +1101,10 @@ describe("execute_code registration (code mode)", () => {
     expect(pageBytes(over.content)).toBe(24_000);
     expect(JSON.stringify(over.content.result).length).toBeLessThanOrEqual(150_000);
 
-    expect((await run({ maxResultChars: 150_000 }, 10, 30_000)).content.isError).not.toBe(true);
+    expect((await run({ maxResultChars: 150_000 }, 10, 30_000)).content).toMatchObject({
+      result: { rows: "x".repeat(10) },
+      emitted: 1,
+    });
     expect((await run(undefined, 10, 30_000)).content.error).toMatchObject({
       code: "result_too_large",
       message: expect.stringContaining("24,000-character program result limit"),

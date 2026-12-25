@@ -25,6 +25,7 @@ import {
   OAuthResponseTooLargeError,
   refreshResponseOutcome,
   sdkSafeTokenResponse,
+  type SdkSafeTokenResponse,
   tokenGrantType,
   type RefreshFailure,
   type RefreshResponseOutcome,
@@ -284,23 +285,23 @@ export class OAuthRefreshCoordinator {
             ? authInvoke(provider, "dispatchCodeExchange", [dispatch, input])
             : authCall(dispatch, [])) as Response;
           if (!tokenRequest) return response;
-          let forSdk: Response;
+          let answer: SdkSafeTokenResponse;
           try {
-            forSdk = (yield authCall(sdkSafeTokenResponse, [
+            answer = (yield authCall(sdkSafeTokenResponse, [
               response,
               exchange
                 ? authMethod((tokens: OAuthTokens) => {
                     return authInvoke(provider, "recordCodeExchangeTokens", [tokens]) as Effect.Effect<void, unknown>;
                   })
                 : undefined,
-            ])) as Response;
+            ])) as SdkSafeTokenResponse;
           } catch (error) {
             if (isOversizedTokenResponse(error))
               throw new OAuthResponseTooLargeError(provider.connectorId, "token request", MAX_TOKEN_RESPONSE_BYTES);
             throw error;
           }
-          if (exchange && forSdk !== response) provider.recordCodeExchangeRefusal(forSdk);
-          return forSdk;
+          if (exchange && answer.refused) provider.recordCodeExchangeRefusal(answer.forSdk);
+          return answer.forSdk;
         }.bind(this),
       );
     });

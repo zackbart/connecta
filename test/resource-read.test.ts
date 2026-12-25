@@ -328,7 +328,7 @@ function advertisedRemote(uriTemplates?: string[]) {
   const storage = memoryStorage();
   const calls: Array<{ method: string; uri?: string }> = [];
   let token = "aT2-v8Hn-5Kq9-Mx3J";
-  let mode: "ok" | "loop" | "error" = "ok";
+  let mode: "ok" | "loop" | "error" | "templates down" = "ok";
   const downstream = httpDownstream((server) =>
     server.registerResource("manual", "docs://public/manual", {}, async () => ({ contents: [] })),
   );
@@ -342,6 +342,7 @@ function advertisedRemote(uriTemplates?: string[]) {
     if (message?.method === "resources/list" || message?.method === "resources/templates/list") {
       if (mode === "error" && message.params?.cursor) return new Response("private-inventory-error", { status: 403 });
       const resources = message.method === "resources/list";
+      if (mode === "templates down" && !resources) return new Response("private-inventory-error", { status: 500 });
       const owner = request.headers.get("authorization") === "Bearer aT2-v8Hn-5Kq9-Mx3J" ? "alice" : "bob";
       return Response.json({
         jsonrpc: "2.0",
@@ -455,6 +456,20 @@ it.each([
     }
   },
 );
+
+it("INV-4 INV-8: lists templates only for a URI no resource matches exactly, and refuses it unread when that listing fails", async () => {
+  const f = advertisedRemote();
+  f.mode("templates down");
+  const count = (method: string) => f.calls.filter((call) => call.method === method).length;
+  const exact = await read(f.view(), qualified("docs", "docs://alice/manual"));
+  expect(exact.isError, JSON.stringify(exact.structuredContent)).toBeUndefined();
+  expect([count("resources/list"), count("resources/templates/list"), count("resources/read")]).toEqual([2, 0, 1]);
+  const templated = await read(f.view(), qualified("docs", "docs://public/introduction"));
+  expect(templated.isError).toBe(true);
+  expect(JSON.stringify(templated)).not.toContain("private-inventory-error");
+  expect(count("resources/templates/list")).toBeGreaterThan(0);
+  expect(count("resources/read")).toBe(1);
+});
 
 it("INV-4 INV-5: public resource inventories stay private across callers, pools and token rotation", async () => {
   const f = advertisedRemote();

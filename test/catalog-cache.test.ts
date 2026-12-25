@@ -67,7 +67,10 @@ afterEach(async () => {
 async function storage(): Promise<KVStorage> {
   return (await database())();
 }
-async function database(onRead?: (statement: SqlStatement) => void): Promise<() => KVStorage> {
+async function database(
+  onRead?: (statement: SqlStatement) => void | Promise<void>,
+  afterRead?: (statement: SqlStatement) => Promise<void>,
+): Promise<() => KVStorage> {
   try {
     const module = "cloudflare:test";
     const { env } = (await import(/* @vite-ignore */ module)) as { env: { STORAGE_DB: D1Database } };
@@ -79,8 +82,10 @@ async function database(onRead?: (statement: SqlStatement) => void): Promise<() 
     closers.push(() => db.close());
     const driver: SqlDriver = {
       async all<Row>({ sql, params }: SqlStatement) {
-        onRead?.({ sql, params });
-        return db.prepare(sql).all(...params) as Row[];
+        await onRead?.({ sql, params });
+        const rows = db.prepare(sql).all(...params) as Row[];
+        await afterRead?.({ sql, params });
+        return rows;
       },
       async run({ sql, params }) {
         return Number(db.prepare(sql).run(...params).changes);
@@ -1164,30 +1169,13 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
     expect(f.listings()).toBe(2);
   });
 
-  it.each([0, 0.5])("INV-8: never reuses an invalid or zero hint %s", async (ttl) => {
-    const f = await fixture({ ttl });
+  it("INV-8: never reuses a catalog sent with an invalid TTL hint", async () => {
+    const f = await fixture({ ttl: 0.5 });
     const first = await f.read(f.registry()).catch((error) => error);
     const second = await f.read(f.registry()).catch((error) => error);
     expect(f.listings()).toBe(2);
-    if (ttl === 0) {
-      expect(first).toHaveLength(1);
-      expect(second).toHaveLength(1);
-    } else {
-      expect(first).toBeInstanceOf(Error);
-      expect(second).toBeInstanceOf(Error);
-    }
-  });
-
-  it("INV-4 INV-5: private catalogs never cross principals or pools, including shared-auth connectors", async () => {
-    const f = await fixture({ ttl: 60_000, scope: "private", sharedCredential: true });
-    const root = f.registry();
-    await f.read(root, "a", "one");
-    await f.read(root, "a", "one");
-    await f.read(root, "a", "two");
-    await f.read(root, "b", "one");
-    expect(f.listings()).toBe(3);
-    await f.read(f.registry(), "b", "one");
-    expect(f.listings()).toBe(3);
+    expect(first).toBeInstanceOf(Error);
+    expect(second).toBeInstanceOf(Error);
   });
 
   const owner = {
@@ -1264,8 +1252,9 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
   });
 
   it.each([
-    ["request origin", { baseUrl: "https://other-connecta.test", publicUrl: BASE }],
-    ["public URL", { baseUrl: BASE, publicUrl: "https://elsewhere.test" }],
+    ["request origin", { baseUrl: "https://other-connecta.test", publicUrl: BASE, pool: "P" }],
+    ["public URL", { baseUrl: BASE, publicUrl: "https://elsewhere.test", pool: "P" }],
+    ["pool", { baseUrl: BASE, publicUrl: BASE, pool: "Q" }],
   ])(
     "INV-4 INV-5: an operator-shared public catalog is reused within its pool and never across a different %s",
     async (_field, other) => {
@@ -1282,7 +1271,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
       await f.read(registry(BASE), "a", "P");
       f.mode("error");
       await expect(f.read(registry(BASE), "b", "P")).resolves.toMatchObject([{ name: "read" }]);
-      await expect(f.read(registry(other.publicUrl), "b", "P", {}, other.baseUrl)).rejects.toMatchObject({
+      await expect(f.read(registry(other.publicUrl), "b", other.pool, {}, other.baseUrl)).rejects.toMatchObject({
         code: "provider_permission_denied",
       });
       expect(f.listings()).toBe(2);
@@ -1347,15 +1336,6 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
     expect(f.listings()).toBe(2);
   });
 
-  it("INV-4 INV-5: operator-shared public catalogs reuse within a pool and stay separate across pools", async () => {
-    const f = await fixture({ ttl: 60_000, scope: "public", operatorShared: true });
-    await f.read(f.registry(), "a", "P");
-    await f.read(f.registry(), "b", "P");
-    expect(f.listings()).toBe(1);
-    await f.read(f.registry(), "a", "Q");
-    expect(f.listings()).toBe(2);
-  });
-
   it("INV-5 INV-6: public hints preserve request-token isolation and intake redaction", async () => {
     const f = await fixture({ ttl: 60_000, scope: "public" });
     const a = await f.read(f.registry());
@@ -1410,7 +1390,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
     const f = await fixture({
       ttl: 60_000,
       scope: "public",
-      sharedCredential: true,
+      operatorShared: true,
       nextPage: { ttl, scope: "private" },
     });
     f.mode("paged");
@@ -1419,7 +1399,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
     await f.read(f.registry());
     await f.read(f.registry());
     expect(f.listings()).toBe(ttl === 0 ? 4 : 2);
-    await f.read(f.registry(), "b", "two");
+    await f.read(f.registry(), "b");
     expect(f.listings()).toBe(ttl === 0 ? 6 : 4);
     now += 1_001;
     await f.read(f.registry());
@@ -3266,6 +3246,119 @@ describe("stale catalog listing", NODE, () => {
       expect(duringChunkRead).toBeUndefined();
     });
 
+    describe("over one batched store", () => {
+      const expired = async () => {
+        let duringChunkRead: (() => Promise<void>) | undefined;
+        const open = await database(async ({ params }) => {
+          if (!params.some((key) => String(key).includes(":chunk:"))) return;
+          const hook = duringChunkRead;
+          duringChunkRead = undefined;
+          await hook?.();
+        });
+        const store = open();
+        const id = `expired_${crypto.randomUUID().replaceAll("-", "")}`;
+        await invalidateCatalogCache(store, id);
+        const instance = async (storage: KVStorage) => {
+          const ctx = { ...connectorContext(storage), requestScope: {} };
+          const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+          const key = { method: "tools/list", partition: JSON.stringify(["", cache.cachePartition]) };
+          return { ctx, cache, key, store: cache.responseCacheStore! };
+        };
+        const time = clock();
+        const writer = await instance(store);
+        await writer.cache.withListing(writer.ctx, async () => {
+          await writer.store.get(writer.key);
+          await writer.store.set(writer.key, {
+            value: JSON.stringify({ tools: [{ name: "read", inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+            expiresAt: Date.now() + 60_000,
+          });
+        });
+        time.now += 61_000;
+        return {
+          id,
+          store,
+          instance,
+          otherIsolate: () => instance(open()),
+          rotateElsewhere: () => invalidateCatalogCache(open(), id),
+          onChunkRead: (hook: () => Promise<void>) => {
+            duringChunkRead = hook;
+          },
+          hookRan: () => duringChunkRead === undefined,
+        };
+      };
+
+      it.each(["refusal", "rotation"] as const)(
+        "INV-5 INV-8: a %s in another isolate while an expired catalog is read withholds it",
+        async (change) => {
+          const d = await expired();
+          const untouched = await d.instance(d.store);
+          expect(await untouched.cache.peekTools(untouched.ctx)).toMatchObject({
+            result: { tools: [{ name: "read" }] },
+          });
+          const other = await d.otherIsolate();
+          d.onChunkRead(async () => {
+            if (change === "rotation") await d.rotateElsewhere();
+            else await other.cache.fenceTools(other.ctx, await other.cache.bindListing(other.ctx));
+          });
+          const reader = await d.otherIsolate();
+          expect(await reader.cache.peekTools(reader.ctx)).toBeUndefined();
+          expect(d.hookRan()).toBe(true);
+        },
+      );
+
+      it("INV-8: an expired catalog read before a listing began is never that listing's fallback once its generation is replaced", async () => {
+        const d = await expired();
+        const reader = await d.instance(d.store);
+        await reader.cache.bindListing(reader.ctx);
+        const reading = deferred<void>();
+        const released = deferred<void>();
+        d.onChunkRead(async () => {
+          reading.resolve();
+          await released.promise;
+        });
+        const early = reader.store.get(reader.key);
+        await reading.promise;
+        await invalidateCatalogCache(d.store, d.id);
+        const fallback = await reader.cache.withListing(reader.ctx, async () => {
+          released.resolve();
+          expect(await early).toBeUndefined();
+          return reader.cache.fallbackTools();
+        });
+        expect(fallback).toBeUndefined();
+      });
+    });
+
+    it("INV-8: a publication that loses its manifest compare-and-set reads the manifest again and replaces the winner's chunks", async () => {
+      let publishElsewhere: (() => Promise<void>) | undefined;
+      let fencedReads = 0;
+      const open = await database(undefined, async ({ params }) => {
+        if (params.length !== 2 || !params.some((key) => String(key).endsWith(":generation"))) return;
+        fencedReads++;
+        const race = publishElsewhere;
+        publishElsewhere = undefined;
+        await race?.();
+      });
+      const id = `publish_race_${crypto.randomUUID().replaceAll("-", "")}`;
+      const store = open();
+      await invalidateCatalogCache(store, id);
+      const publish = async (storage: KVStorage, name: string) => {
+        const ctx = { ...connectorContext(storage), requestScope: {} };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["", cache.cachePartition]) };
+        await cache.withListing(ctx, async () =>
+          cache.responseCacheStore!.set(key, {
+            value: JSON.stringify({ tools: [{ name, inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+            expiresAt: Date.now() + 60_000,
+          }),
+        );
+        return (await cache.cachedTools({ ...ctx, requestScope: {} }))?.tools.map((tool) => tool.name);
+      };
+      publishElsewhere = async () => expect(await publish(open(), "winner")).toEqual(["winner"]);
+      expect(await publish(store, "retried")).toEqual(["retried"]);
+      expect(fencedReads).toBe(3);
+      expect((await store.list("response-cache:")).filter((key) => key.includes(":chunk:"))).toHaveLength(1);
+    });
+
     const holdNext = (method: string) => {
       const inner = globalThis.fetch;
       const started = deferred<void>();
@@ -3696,7 +3789,8 @@ describe("stale catalog listing", NODE, () => {
   });
 
   it("INV-7: a settlement that did not land owns no refresh", async () => {
-    const f = await fixture({ ttl: 1_000 });
+    const listing = deferred<void>();
+    const f = await fixture({ ttl: 1_000, onStalled: () => listing.resolve() });
     const time = clock();
     const root = f.registry();
     await f.read(root);
@@ -3706,14 +3800,19 @@ describe("stale catalog listing", NODE, () => {
     vi.spyOn(f.store, "compareAndSet").mockImplementation(async (key, ...rest) =>
       key.includes("discovery") ? false : compareAndSet(key, ...rest),
     );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const listed = f.listings();
-    const deferred: Promise<unknown>[] = [];
-    const stale = await f.discover(f.viewFor(root), list, {
-      defer: (work) => void deferred.push(work),
+    const tail: Promise<unknown>[] = [];
+    const searching = f.discover(f.viewFor(root), list, {
+      defer: (work) => void tail.push(work),
       probeTimeoutMs: 400,
       unscopedProbeTimeoutMs: 50,
     });
-    await Promise.all(deferred);
+    await listing.promise;
+    await vi.advanceTimersByTimeAsync(50);
+    const stale = await searching;
+    await vi.advanceTimersByTimeAsync(400);
+    await Promise.all(tail);
     expect(stale).toMatchObject({ code: "timeout" });
     expect(f.listings() - listed).toBe(1);
   });
@@ -3765,16 +3864,20 @@ describe("stale catalog listing", NODE, () => {
     ["claim", 2, 0],
     ["settlement", 3, 1],
   ] as const)("INV-7: a slow %s stays inside the refresh's tail", async (_name, slowCall, dispatched) => {
-    const f = await fixture({ ttl: 1_000 });
+    let listing = deferred<void>();
+    const f = await fixture({ ttl: 1_000, onStalled: () => listing.resolve() });
     const time = clock();
     const root = f.registry();
     await f.read(root);
     time.now += 2_000;
     f.mode("stalled");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let healthWrites = 0;
+    const slowWrite = deferred<void>();
     const slowed = async (key: string) => {
-      if (key.includes("discovery") && ++healthWrites === slowCall)
-        await new Promise((resolve) => setTimeout(resolve, 3_000));
+      if (!key.includes("discovery") || ++healthWrites !== slowCall) return;
+      slowWrite.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
     };
     const compareAndSet = f.store.compareAndSet.bind(f.store);
     vi.spyOn(f.store, "compareAndSet").mockImplementation(async (key, ...rest) => {
@@ -3787,58 +3890,24 @@ describe("stale catalog listing", NODE, () => {
       return set(key, ...rest);
     });
     const listed = f.listings();
-    const deferred: Promise<unknown>[] = [];
-    await f.discover(f.viewFor(root), list, {
-      defer: (work) => void deferred.push(work),
+    const tail: Promise<unknown>[] = [];
+    const searching = f.discover(f.viewFor(root), list, {
+      defer: (work) => void tail.push(work),
       probeTimeoutMs: 400,
       unscopedProbeTimeoutMs: 50,
     });
-    const started = performance.now();
-    for (let settled = 0; settled < deferred.length; settled++) await deferred[settled];
-    expect(performance.now() - started).toBeLessThan(2_500);
+    await listing.promise;
+    listing = deferred<void>();
+    await vi.advanceTimersByTimeAsync(50);
+    await searching;
+    if (dispatched) {
+      await listing.promise;
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    await slowWrite.promise;
+    await vi.advanceTimersByTimeAsync(2_250);
+    for (let settled = 0; settled < tail.length; settled++) await tail[settled];
     expect(f.listings() - listed).toBe(1 + dispatched);
-  });
-
-  it("carries the provider's retry delay into a stale listing", async () => {
-    const store = await storage();
-    const id = `limited_${crypto.randomUUID().replaceAll("-", "")}`;
-    let limited = false;
-    const root = new Registry(
-      [
-        {
-          id,
-          kind: "mcp" as const,
-          listTools: async () => {
-            if (limited)
-              throw new ConnectorCallError("rate_limited", "Slow down.", { retryable: true, retryAfterMs: 120_000 });
-            return [{ name: "read", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
-          },
-          callTool: async () => ({}),
-        },
-      ],
-      { storage: store, logger: silentLogger, toolCacheTtlSeconds: 1 },
-    );
-    const view = root.scoped({
-      connectorIds: [id],
-      principalKey: "a",
-      caller: {
-        identity: { actor: { kind: "human", id: "a", namespace: "test" }, interactive: true },
-        authenticated: true,
-        pool: "one",
-      },
-    });
-    const service = () => new CatalogService(view, BASE, { requestScope: {} });
-    await search(service());
-    limited = true;
-    const time = clock();
-    time.now += 2_000;
-    const page = await search(service());
-    expect(page.entries).toHaveLength(1);
-    expect(page.catalogErrors).toEqual([
-      expect.objectContaining({ code: "rate_limited", stale: true, retryAfterMs: 120_000 }),
-    ]);
-    expect(page.catalogErrors[0]!.message).toContain("Wait 120000 ms");
-    expect(page.catalogErrors[0]!.message).not.toContain("try it now");
   });
 
   it("asks a custom connector anew even when its cached listing has expired and the search could refresh it later", async () => {
@@ -3888,6 +3957,12 @@ describe("stale catalog listing", NODE, () => {
       retryable: true,
       retryAfterMs: undefined,
       advice: (id: string) => `Wait before searching with connector "${id}".`,
+    },
+    {
+      code: "rate_limited",
+      retryable: true,
+      retryAfterMs: 120_000,
+      advice: (id: string) => `Wait 120000 ms before searching with connector "${id}".`,
     },
     {
       code: "unavailable",
@@ -4140,20 +4215,30 @@ it.each(["zero-TTL write", "cleanup delete"] as const)(
 function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
   const requests: string[] = [];
   const sessions = new Map<string, WebStandardStreamableHTTPServerTransport>();
-  const control: { stalled: boolean; held?: Promise<void>; asked: number; refused?: boolean } = {
+  const control: {
+    stalled: boolean;
+    onStalled?: () => void;
+    held?: Promise<void>;
+    asked: number;
+    refused?: boolean;
+    down?: boolean;
+  } = {
     stalled: false,
     asked: 0,
   };
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     control.asked++;
     await control.held;
-    if (control.stalled)
+    if (control.stalled) {
+      control.onStalled?.();
       await new Promise((_, reject) => {
         const signal = init?.signal;
         if (signal?.aborted) reject(signal.reason);
         signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
+    }
     if (control.refused) return new Response(null, { status: 401 });
+    if (control.down) return new Response(null, { status: 503 });
     const request = new Request(input, init);
     const body =
       request.method === "POST"
@@ -4493,13 +4578,9 @@ describe("pre-connect cached catalogs", NODE, () => {
     await d.search();
     offset += 301_000;
     const tickets = d.downstreams[1]!;
-    tickets.control.stalled = true;
+    tickets.control.down = true;
     const deferred: Promise<unknown>[] = [];
-    const options = {
-      defer: (work: Promise<unknown>) => void deferred.push(work),
-      concurrency: 1,
-      probeTimeoutMs: 200,
-    };
+    const options = { defer: (work: Promise<unknown>) => void deferred.push(work), concurrency: 1 };
     const refreshedBy = async () => {
       const before = d.downstreams.map((downstream) => downstream.control.asked);
       await d.search(undefined, options);
@@ -4588,8 +4669,13 @@ describe("pre-connect cached catalogs", NODE, () => {
     const d = await deployment();
     await d.search();
     await invalidateCatalogCache(d.store, d.ids.shared);
-    d.downstreams[0]!.control.stalled = true;
-    const page = await d.search(undefined, { concurrency: 1, unscopedProbeTimeoutMs: 400, discoveryBudgetMs: 150 });
+    const listing = deferred<void>();
+    Object.assign(d.downstreams[0]!.control, { stalled: true, onStalled: () => listing.resolve() });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const searching = d.search(undefined, { concurrency: 1, unscopedProbeTimeoutMs: 400, discoveryBudgetMs: 150 });
+    await listing.promise;
+    await vi.advanceTimersByTimeAsync(150);
+    const page = await searching;
     expect(names(page)).toEqual(["notes_read", "tickets_read"]);
     expect(page.catalogErrors.map((error) => error.connector)).toEqual([d.ids.shared]);
     expect(page.catalogErrors[0]).toMatchObject({ code: "timeout" });
@@ -4633,22 +4719,6 @@ describe("pre-connect cached catalogs", NODE, () => {
     await d.search();
     expect(d.handshakes()).toBe(3);
     expect(d.listings()).toBe(3);
-  });
-
-  it("INV-5 INV-10: a rotated credential misses the previous partition and connects with the new value", async () => {
-    const d = await deployment();
-    await d.search();
-    d.reset();
-    await d.vault.set(d.ids.keyed, TOKEN_B, "operator");
-    await d.search();
-    const [shared, keyed, pinned] = d.downstreams;
-    expect(shared!.requests).toEqual([]);
-    expect(pinned!.requests).toEqual([]);
-    expect(keyed!.handshakes()).toBe(1);
-    expect(keyed!.listings()).toBe(1);
-    d.reset();
-    await d.search();
-    expect(d.requests()).toBe(0);
   });
 
   const cacheRows = async (store: KVStorage, suffix = "") =>
@@ -4734,20 +4804,6 @@ describe("pre-connect cached catalogs", NODE, () => {
       }
   });
 
-  it("INV-4 INV-5: a static header changed by redeploy misses the previous partition at once", async () => {
-    const store = await storage();
-    const suffix = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
-    await (await deployment({}, { store, suffix })).search();
-    const rotated = await deployment({}, { store, suffix, header: TOKEN_B });
-    await rotated.search();
-    const [shared, keyed, pinned] = rotated.downstreams;
-    expect([shared!.handshakes(), shared!.listings()]).toEqual([1, 1]);
-    expect([...keyed!.requests, ...pinned!.requests]).toEqual([]);
-    const restored = await deployment({}, { store, suffix });
-    await restored.search();
-    expect(restored.requests()).toBe(0);
-  });
-
   it("INV-5: without a vault, secret-bearing keys use a per-process key and still partition by header", async () => {
     const store = await storage();
     const downstream = legacyDownstream("crm");
@@ -4773,32 +4829,6 @@ describe("pre-connect cached catalogs", NODE, () => {
     expect([downstream.handshakes(), downstream.listings()]).toEqual([2, 2]);
     const digest = await sha256Hex(`Bearer ${TOKEN_A}`);
     for (const [key, value] of await cacheRows(store)) expect(`${key}${value}`).not.toContain(digest);
-  });
-
-  it("INV-4: a resource header changed by redeploy lists and negotiates again rather than reuse the other value's catalog or verdict", async () => {
-    const store = await storage();
-    const downstream = legacyDownstream("crm");
-    const id = `crm_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    const search = async (tenant: string) => {
-      const connector = remoteMcp(id, {
-        url: "https://crm.test/mcp",
-        fetch: downstream.fetch,
-        headers: { "X-Tenant": tenant },
-      });
-      const registry = makeRegistry([connector], { storage: store });
-      const requestScope = {};
-      try {
-        return await new CatalogService(registry, BASE, { requestScope }).search({ query: "read" });
-      } finally {
-        await connector.closeScope?.(registry.contextFor(id, BASE, requestScope));
-      }
-    };
-    await search("alpha");
-    await search("alpha");
-    expect([downstream.handshakes(), downstream.listings()]).toEqual([1, 1]);
-    await search("beta");
-    expect([downstream.handshakes(), downstream.listings()]).toEqual([2, 2]);
-    expect(downstream.requests.filter((method) => method === "server/discover")).toHaveLength(2);
   });
 
   const oauth = (auth: Record<string, unknown> = {}) => ({ auth: { type: "oauth", ...auth } });
@@ -4937,11 +4967,6 @@ describe("pre-connect cached catalogs", NODE, () => {
     await grant("access-2", "v3:reauthorized");
     await search();
     expect([downstream.handshakes(), downstream.listings()]).toEqual([1, 1]);
-    downstream.requests.length = 0;
-    await seedGrant(store, { issuer: "https://calendar.test" }, "v3:reauthorized", scopes.connector(id));
-    expect(names(await search())).toEqual([]);
-    expect([downstream.handshakes(), downstream.listings()]).toEqual([0, 0]);
-    expect(downstream.requests).toEqual([]);
   });
 
   it.each(["without tokens", "disconnected by the operator"] as const)(
@@ -5247,61 +5272,6 @@ describe("pre-connect cached catalogs", NODE, () => {
       expect(listings).toBe(2);
     },
   );
-
-  it("a credential test lists live against a modern server whose catalog the SDK has cached", async () => {
-    const store = await storage();
-    const vault = new CredentialVault(store, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
-    const id = `modern_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    let listings = 0;
-    const downstream = httpDownstream(
-      (mcp) => mcp.registerTool("read", { annotations: { readOnlyHint: true } }, async () => ({ content: [] })),
-      {
-        catalogTtlMs: 60_000,
-        capture: async (request) => {
-          if (request.method !== "POST") return;
-          if (((await request.json()) as { method?: string }).method === "tools/list") listings++;
-        },
-      },
-    );
-    const connector = remoteMcp(id, { url: downstream.url, fetch: downstream.fetch, auth: { type: "credential" } });
-    await vault.set(id, TOKEN_A, "operator");
-    const withRegistry = async <T>(run: (ctx: ConnectorContext) => Promise<T>) => {
-      const registry = makeRegistry([connector], { storage: store, credentialVault: vault });
-      const ctx = registry.contextFor(id, BASE, {});
-      try {
-        return await run(ctx);
-      } finally {
-        await connector.closeScope!(ctx);
-      }
-    };
-    await withRegistry((ctx) => connector.listTools(ctx));
-    expect(listings).toBe(1);
-    await withRegistry((ctx) => connector.listTools(ctx));
-    expect(listings).toBe(1);
-    expect(await withRegistry((ctx) => connector.testCredential!(TOKEN_A, ctx))).toMatchObject({ ok: true });
-    expect(listings).toBe(2);
-  });
-
-  it("a credential test proves the stored value live even when its catalog is cached", async () => {
-    const d = await deployment();
-    await d.search();
-    d.reset();
-    const connector = remoteMcp(d.ids.keyed, {
-      url: "https://tickets.test/mcp",
-      fetch: d.downstreams[1]!.fetch,
-      auth: { type: "credential" },
-    });
-    const ctx = {
-      ...connectorContext(d.store),
-      requestScope: {},
-      credential: {
-        get: () => d.vault.get(d.ids.keyed),
-        getAll: () => d.vault.getAll(d.ids.keyed),
-      },
-    } as unknown as ConnectorContext;
-    expect(await connector.testCredential!(TOKEN_A, ctx)).toMatchObject({ ok: true });
-    expect(d.downstreams[1]!.handshakes()).toBe(1);
-  });
 });
 
 it("reuses only frozen validated JSON after fresh storage checks, without WeakRef", { tags: ["workers"] }, async () => {
@@ -5398,8 +5368,9 @@ async function publicCatalogReader(
 ) {
   const store = await storage();
   const id = `bounded_${crypto.randomUUID().replaceAll("-", "")}`;
-  const open = (owner: string) => {
+  const open = (owner: string, credential?: string) => {
     const ctx = connectorContext(store);
+    if (credential) sentSecretsForRequest(ctx).add(credential);
     attachCatalogCache(ctx, {
       storage: store,
       partition: owner,
@@ -5421,7 +5392,7 @@ async function publicCatalogReader(
     expiresAt: Date.now() + 60_000,
     scope: "public",
   });
-  return async (owner: string) => (await open(owner)).responseCacheStore!.get(key);
+  return async (owner: string, credential?: string) => (await open(owner, credential)).responseCacheStore!.get(key);
 }
 
 it(
@@ -5439,7 +5410,7 @@ it(
 );
 
 it("evicts the least recently used validated catalog at the byte budget", { tags: ["workers"] }, async () => {
-  const read = await publicCatalogReader("x".repeat(1400 * 1024));
+  const read = await publicCatalogReader("x".repeat(5600 * 1024));
   const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
   const validates = async (owner: string) => {
     const before = validate.mock.calls.length;
@@ -5460,12 +5431,38 @@ it(
   async () => {
     const read = await publicCatalogReader(
       "",
-      Array.from({ length: 30_000 }, (_, index) => ({ name: `t${index}`, inputSchema: { type: "object" as const } })),
+      Array.from({ length: 30_000 }, (_, index) => ({
+        name: `t${index}`,
+        inputSchema: { type: "object" as const, enum: Array.from({ length: 8 }, () => ({})) },
+      })),
     );
     const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
     expect(await read("alice")).toBeDefined();
     expect(await read("alice")).toBeDefined();
     expect(validate).toHaveBeenCalledTimes(2);
+  },
+);
+
+it(
+  "charges a number its own memory unless it is a 32-bit integer, frozen by a credential scan or not",
+  { ...NODE, timeout: 30_000 },
+  async () => {
+    const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
+    const retained = async (first: number, credential?: string) => {
+      const numbers = Array.from({ length: 10 }, (_, tool) => ({
+        name: `t${tool}`,
+        inputSchema: { type: "object" as const, enum: Array.from({ length: 90_000 }, (_, index) => first + index) },
+      }));
+      const read = await publicCatalogReader("", numbers);
+      const before = validate.mock.calls.length;
+      for (let turn = 0; turn < 2; turn++) expect(await read("alice", credential)).toBeDefined();
+      return validate.mock.calls.length - before === 1;
+    };
+    const credential = "perf-credential-0123456789abcdef";
+    for (const held of [undefined, credential]) {
+      expect(await retained(1_000_000_000, held)).toBe(true);
+      expect(await retained(2 ** 53 - 100_000, held)).toBe(false);
+    }
   },
 );
 

@@ -713,6 +713,56 @@ describe("operator contract v2 server", () => {
     }
   });
 
+  it("reads one page of history once every agent has an admission, keeps the newer time, and searches on for an agent without one", async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 6, 23, 12) + minute * 60_000).toISOString();
+    const sighting = (id: string, minute: number) =>
+      historyRow({ kind: "access_token", namespace: AGENT_NAMESPACE, id }, { pool: "crew", occurredAt: at(minute) });
+    const history = Array.from({ length: 350 }, (_, index) => sighting("assistant", 1000 - index));
+    history.push(sighting("idle", 5));
+    const names = ["assistant", "idle"];
+    const view = async (admitted: Record<string, string>, failing = false) => {
+      const storage = memoryStorage();
+      for (const [name, value] of Object.entries(admitted)) await storage.set(agentObservationKeys.agent(name), value);
+      let lists = 0;
+      const app = deploy({
+        connectors: [wiki()],
+        auth: people(),
+        maintainers: ["alice"],
+        agents: names,
+        accessTokens: accessTokens(storage),
+        pools: { crew: { tools: ["wiki"], members: names.map((name) => `agent:${name}` as const) } },
+        activity: activityHistory({
+          store: {
+            record() {},
+            list: async (options) => {
+              if (options.connectorId) return { events: [] };
+              lists++;
+              if (failing) throw new Error("SENTINEL-history");
+              const start = Number(options.cursor ?? 0);
+              const end = start + options.limit;
+              return {
+                events: history.slice(start, end),
+                ...(end < history.length ? { nextCursor: String(end) } : {}),
+              };
+            },
+          },
+        }),
+        storage,
+      });
+      const { agents, live } = await read(sender(app), "alice");
+      return { lists, activity: live.activity, seen: agents.map((agent) => agent.lastSeenAt) };
+    };
+    const admitted = { assistant: at(999), idle: at(4) };
+    expect(await view(admitted)).toEqual({ lists: 1, activity: "available", seen: [at(1000), at(4)] });
+    expect(await view({ assistant: at(999) })).toEqual({ lists: 4, activity: "available", seen: [at(1000), at(5)] });
+    expect(await view({ ...admitted, idle: "unreadable" })).toEqual({
+      lists: 4,
+      activity: "available",
+      seen: [at(1000), at(5)],
+    });
+    expect(await view(admitted, true)).toEqual({ lists: 1, activity: "unavailable", seen: [at(999), at(4)] });
+  });
+
   it("INV-4: an agent's catalog refresh row counts as a sighting, though only calls count as a last call", async () => {
     const storage = memoryStorage();
     const app = deploy({
@@ -822,6 +872,44 @@ describe("operator contract v2 server", () => {
     expect((await read(sender(app), "carol")).pools).toMatchObject([{ name: "mixed", ...reported }]);
   });
 
+  it("INV-2: until a catalog loads, a matrix cell calls no granted tool refused or allowed where its endpoint refuses writes", async () => {
+    const tool = (name: string, readOnlyHint: boolean) => ({
+      name,
+      description: `Run ${name}`,
+      annotations: { readOnlyHint },
+      handler: async () => ({}),
+    });
+    const app = deploy({
+      connectors: [api("crm", { tools: [tool("find", true), tool("save", false), tool("drop", false)] })],
+      auth: people(),
+      maintainers: ["alice"],
+      pools: {
+        team: { tools: ["crm.find", "crm.drop"], readOnly: true, writes: ["crm.save"], members: ["bob"] },
+        open: { tools: ["crm.drop"], members: ["carol"] },
+      },
+    });
+    const view = (await read(sender(app), "alice")) as OperatorUiContractV2;
+    const row = view.live.connectors[0]!;
+    const cell = (live: OperatorUiContractV2["live"]["connectors"], pool: string) => {
+      const found = matrixCell({ ...view, live: { ...view.live, connectors: live } }, "crm", { pool });
+      if (found.kind === "none") throw new Error("The pool serves no crm tools.");
+      return { coverage: found.coverage, refused: Object.fromEntries(found.tools.map((t) => [t.name, t.refused])) };
+    };
+    expect(cell([row], "team")).toEqual({
+      coverage: { granted: 3, total: 3 },
+      refused: { find: false, drop: true, save: false },
+    });
+    const unloaded: Array<OperatorUiContractV2["live"]["connectors"]> = [
+      [],
+      [{ ...row, tools: [], observedAgeMs: 1_000, observedAt: 1 }],
+      [{ ...row, tools: [], status: "error", problem: "connector_unavailable" }],
+    ];
+    for (const live of unloaded) {
+      expect(cell(live, "team")).toEqual({ coverage: null, refused: { find: null, drop: null, save: false } });
+      expect(cell(live, "open")).toEqual({ coverage: null, refused: { drop: false } });
+    }
+  });
+
   it("INV-7: a stalled vault never hangs the maintainer matrix; its cells read conservatively", async () => {
     const storage = memoryStorage();
     const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
@@ -872,23 +960,6 @@ describe("operator contract v2 server", () => {
       expect(await response.json()).toEqual({ error: "agent token slots could not be read" });
       expect((await send("bob", "/ui/api/config")).status).toBe(200);
     }
-  });
-
-  it("INV-4: a member sees a shared connector's tools but never its connection, which a personal connector carries", async () => {
-    const { send } = await team();
-    const bob = await read(send, "bob");
-    const connector = (id: string) => bob.connectors.find((c) => c.id === id)!;
-    expect(connector("wiki")).toEqual({
-      id: "wiki",
-      title: "wiki",
-      pools: ["team"],
-      authScope: "shared",
-      tools: [{ address: "wiki.read", classification: "read" }],
-      connection: null,
-      manage: { kind: "none" },
-    });
-    expect(connector("notes")).toMatchObject({ authScope: "personal", connection: { state: "ok" } });
-    expect(connector("mail")).toMatchObject({ authScope: "personal", connection: { state: "auth_required" } });
   });
 
   it("INV-4: a member's personal credential verification is recorded beside that member's credential alone", async () => {

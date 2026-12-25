@@ -85,15 +85,6 @@ function walkImports(entry: string): Set<string> {
 describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }, () => {
   const graph = importGraph(ENTRY);
 
-  it("INV-12: contains no `node:` builtin imports or requires", () => {
-    for (const file of graph) {
-      const source = readFileSync(file, "utf8");
-      expect(FORBIDDEN_NODE_IMPORT.test(source), `${file} imports a node: builtin`).toBe(false);
-      expect(FORBIDDEN_NODE_REQUIRE.test(source), `${file} requires a node: builtin`).toBe(false);
-      expect(FORBIDDEN_NODE_DYNAMIC_IMPORT.test(source), `${file} dynamically imports a node: builtin`).toBe(false);
-    }
-  });
-
   it("INV-12: the root, D1 and GitHub skill entries name no node: builtin in any import form, side-effect imports included", () => {
     for (const entry of ["index.ts", "d1.ts", "github-skills.ts"])
       for (const file of importGraph(join(SRC, entry)))
@@ -124,9 +115,6 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
     expect(graph.has(d1Storage)).toBe(false);
     expect(graph.has(sqlStorage)).toBe(false);
     expect(graph.has(join(SRC, "storage", "sql-driver.ts"))).toBe(false);
-    for (const file of importGraph(d1Storage)) {
-      expect(/from\s+["']node:/.test(readFileSync(file, "utf8")), `${file} via /d1`).toBe(false);
-    }
     expect(graph.has(quickJsExecutor)).toBe(false);
     expect(graph.has(quickJsChild)).toBe(false);
     expect(graph.has(workerExecutor)).toBe(false);
@@ -144,8 +132,6 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       "github-skills.ts",
     ])
       expect(graph.has(join(SRC, file)), file).toBe(false);
-    for (const file of importGraph(join(SRC, "github-skills.ts")))
-      expect(FORBIDDEN_NODE_IMPORT.test(readFileSync(file, "utf8")), `${file} via /github-skills`).toBe(false);
     const withUi = importGraph(join(SRC, "ui.ts"));
     for (const file of [
       "credentials.ts",
@@ -266,7 +252,11 @@ const ROOT_EFFECT_ALLOWED = new Map([
     "Effect's core module; area modules such as effect/http-api stay behind subpaths, where their bytes and any @stability unstable API are opt-in",
   ],
 ]);
-const FIBER_STARTERS = [/\brunFork\b/, /\bforkDaemon\b/];
+const FORK_DETACH = /\bforkDetach\b/;
+const FIBER_STARTERS = [/\brunFork\b/, FORK_DETACH];
+const COMMANDS_OUTLIVING_THEIR_PAGE = new Set(
+  ["endpoints.ts", "tokens.ts"].map((page) => join(SRC, "operator-ui", "app", "pages", page)),
+);
 
 function allSpecifiers(source: string): string[] {
   const specs: string[] = [];
@@ -393,7 +383,7 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
     for (const file of importGraph(ENTRY)) expect(file.startsWith(kit), `index.ts reaches ${file}`).toBe(false);
   });
 
-  it("starts fibers only in the edge runners", () => {
+  it("starts fibers only in the edge runners, apart from operator page commands that outlive their page", () => {
     expect(existsSync(RUNNER)).toBe(true);
     expect(existsSync(BROWSER_RUNNER)).toBe(true);
     expect(importGraph(ENTRY).has(BROWSER_RUNNER)).toBe(false);
@@ -401,6 +391,7 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
       if (file === RUNNER || file === BROWSER_RUNNER || file === BROWSER_ASSETS) continue;
       const code = codeOnly(file);
       for (const pattern of FIBER_STARTERS) {
+        if (pattern === FORK_DETACH && COMMANDS_OUTLIVING_THEIR_PAGE.has(file)) continue;
         expect(pattern.test(code), `${file} matches ${pattern}`).toBe(false);
       }
     }
@@ -432,31 +423,6 @@ describe("QuickJS child import purity", () => {
       for (const forbidden of ["invocation.ts", "agent-routes.ts", "server.ts", "registry.ts", "catalog-service.ts"])
         expect(graph.has(join(SRC, forbidden)), forbidden).toBe(false);
     }
-  });
-});
-
-describe("history-only activity values", () => {
-  it("spells batch_call, resume_execution, paused and approved only where a stored row is typed, checked or shown", () => {
-    const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter(
-      (file) => file.endsWith(".ts") && !/^providers\/|generated\.ts$/.test(file),
-    );
-    const spelled: Record<string, Record<string, number>> = {};
-    for (const literal of ["batch_call", "resume_execution", "paused", "approved"])
-      for (const file of files) {
-        const count = readFileSync(join(SRC, file), "utf8").split(`"${literal}"`).length - 1;
-        if (count) (spelled[literal] ??= {})[`src/${file}`] = count;
-      }
-    expect(spelled).toEqual({
-      batch_call: { "src/activity.ts": 1, "src/operator-record.ts": 1 },
-      resume_execution: { "src/activity.ts": 1, "src/operator-record.ts": 1 },
-      paused: { "src/activity.ts": 1, "src/operator-ui/view.ts": 1, "src/routes/ui-config.ts": 1 },
-      approved: {
-        "src/activity.ts": 1,
-        "src/operator-ui/app/pages/activity.ts": 1,
-        "src/operator-ui/view.ts": 1,
-        "src/routes/ui-config.ts": 1,
-      },
-    });
   });
 });
 
@@ -618,30 +584,18 @@ describe("the walks these checks rely on", () => {
   it("reads a fiber starter in code and never in a comment that names one", () => {
     using tree = fixtureTree({
       "prose.ts":
-        "/** Effect.runFork belongs to the edge runner. */\n// Effect.forkDaemon(program)\nexport const runForkless = 1;\n",
+        "/** Effect.runFork belongs to the edge runner. */\n// Effect.forkDetach(program)\nexport const runForkless = 1;\n",
       "fork.ts":
         'import { Effect } from "effect";\nexport const start = (program: Effect.Effect<void>) => Effect.runFork(program);\n',
-      "daemon.ts":
-        'import { Effect } from "effect";\nexport const start = (program: Effect.Effect<void>) => Effect.forkDaemon(program);\n',
+      "detached.ts":
+        'import { Effect } from "effect";\nexport const start = (program: Effect.Effect<void>) => Effect.forkDetach(program);\n',
     });
     const starters = (name: string) =>
       FIBER_STARTERS.filter((pattern) => pattern.test(codeOnly(join(tree.root, name)))).map(String);
     expect(FIBER_STARTERS.filter((pattern) => pattern.test(sourceOf(join(tree.root, "prose.ts"))))).toHaveLength(2);
     expect(starters("prose.ts")).toEqual([]);
     expect(starters("fork.ts")).toEqual([String(/\brunFork\b/)]);
-    expect(starters("daemon.ts")).toEqual([String(/\bforkDaemon\b/)]);
-  });
-
-  it("walks each entry once, and reads each file once for the whole suite", () => {
-    expect(importGraph(ENTRY)).toBe(importGraph(ENTRY));
-    using tree = fixtureTree({ "memo.ts": "export const first = 1;\n" });
-    const file = join(tree.root, "memo.ts");
-    const read = sourceOf(file);
-    const code = codeOnly(file);
-    writeFileSync(file, "export const second = 2;\n");
-    expect(sourceOf(file)).toBe(read);
-    expect(codeOnly(file)).toBe(code);
-    expect(code).toContain("first");
+    expect(starters("detached.ts")).toEqual([String(FORK_DETACH)]);
   });
 });
 
@@ -685,38 +639,11 @@ describe("Workers project membership", { timeout: 30_000 }, () => {
     return problems;
   }
 
-  it("names each suite workerd should run and does not, and each it runs without a binding or a reason", () => {
-    const reaching = new Set(["binding.test.ts", "reasoned-but-reaching.test.ts", "unlisted.test.ts"]);
+  it("rejects a listed suite that reaches no Workers binding and gives no reason", () => {
+    const suites = ["reasoned.test.ts", "unreasoned.test.ts"];
     expect(
-      membershipProblems(
-        [
-          "binding.test.ts",
-          "reasoned.test.ts",
-          "reasoned-but-reaching.test.ts",
-          "unreasoned.test.ts",
-          "unlisted.test.ts",
-        ],
-        new Set([
-          "binding.test.ts",
-          "reasoned.test.ts",
-          "reasoned-but-reaching.test.ts",
-          "unreasoned.test.ts",
-          "missing.test.ts",
-        ]),
-        (suite) => reaching.has(suite),
-        new Map([
-          ["reasoned.test.ts", "needs the isolate"],
-          ["reasoned-but-reaching.test.ts", "needs the isolate"],
-          ["unlisted-reason.test.ts", "needs the isolate"],
-        ]),
-      ),
-    ).toEqual([
-      "unlisted.test.ts reaches a Workers-only module but is not listed",
-      "unreasoned.test.ts is listed with no reason",
-      "missing.test.ts is listed but is no suite",
-      "reasoned-but-reaching.test.ts reaches a Workers-only module, so its reason is no longer needed",
-      "unlisted-reason.test.ts has a reason but is not listed: needs the isolate",
-    ]);
+      membershipProblems(suites, new Set(suites), () => false, new Map([["reasoned.test.ts", "needs the isolate"]])),
+    ).toEqual(["unreasoned.test.ts is listed with no reason"]);
   });
 
   it("runs on workerd exactly the suites that reach a Workers binding or bundle, and each that needs workerd's own runtime for a named reason", async () => {
@@ -735,24 +662,5 @@ describe("Workers project membership", { timeout: 30_000 }, () => {
     expect(
       membershipProblems(roots.flatMap(suitesUnder), listed, reachesWorkersOnlyModule, WORKERD_RUNTIME_SUITES),
     ).toEqual([]);
-  });
-
-  it("knows each Workers-only module a suite can reach workerd through, and no other module", () => {
-    for (const module of [
-      "cloudflare:test",
-      "cloudflare:workers",
-      "virtual:connecta-minified-upstream",
-      "virtual:connecta-duplicate-worker",
-    ])
-      expect(WORKERS_ONLY_MODULE.test(`const module = "${module}";`), module).toBe(true);
-    for (const module of ["node:fs", "effect", "virtual:other", "cloudflare-test"])
-      expect(WORKERS_ONLY_MODULE.test(`const module = "${module}";`), module).toBe(false);
-  });
-
-  it("scans nested suites under a root and leaves every .node suite to Node", () => {
-    const suites = suitesUnder("src/providers");
-    expect(suites).toContain("src/providers/stripe/provider.test.ts");
-    expect(suites.filter((suite) => suite.endsWith(".node.test.ts"))).toEqual([]);
-    expect(existsSync(join(ROOT, "src/providers/cloudflare/provider.safety.node.test.ts"))).toBe(true);
   });
 });

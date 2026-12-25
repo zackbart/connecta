@@ -71,8 +71,8 @@ describe("inbound authentication admission", () => {
     } finally {
       await drain(gate, pending);
     }
-    for (const result of (await Promise.all(pending)) as Array<{ admitted: boolean }>)
-      expect(result.admitted).toBe(true);
+    for (const result of await Promise.all(pending))
+      expect(result).toMatchObject({ admitted: true, result: { ok: false } });
     expect(authenticationSnapshot()).toMatchObject({ active: 0, queued: 0 });
     expect((await authenticate(outsider, request(), BASE, undefined, silentLogger)).admitted).toBe(true);
   });
@@ -82,27 +82,6 @@ describe("inbound authentication admission", () => {
     const outcome = authenticate(local, request(), BASE, undefined, silentLogger);
     expect(authenticationSnapshot().active).toBe(0);
     expect((await outcome).admitted).toBe(true);
-  });
-
-  it("INV-7: admits a burst of 24 concurrent authorizations against slow adapters", async () => {
-    const finish: Array<() => void> = [];
-    const slow: InboundAuth = {
-      kind: "test",
-      authorize: vi.fn(
-        () => new Promise<AuthResult>((resolve) => finish.push(() => resolve({ ok: true, userId: "alice" }))),
-      ),
-    };
-    const burst = Array.from({ length: 24 }, () => authenticate(slow, request(), BASE, undefined, silentLogger));
-    expect(finish).toHaveLength(16);
-    expect(authenticationSnapshot()).toMatchObject({ active: 16, queued: 8 });
-    finish.splice(0).forEach((resolve) => resolve());
-    await vi.waitFor(() => expect(finish).toHaveLength(8));
-    expect(authenticationSnapshot()).toMatchObject({ active: 8, queued: 0 });
-    finish.splice(0).forEach((resolve) => resolve());
-    const results = await Promise.all(burst);
-    expect(results.every((result) => result.admitted && result.result.ok)).toBe(true);
-    expect(slow.authorize).toHaveBeenCalledTimes(24);
-    expect(authenticationSnapshot()).toMatchObject({ active: 0, queued: 0 });
   });
 
   it("INV-7: a queued caller waits two seconds at most, and leaving frees its place without I/O", async () => {

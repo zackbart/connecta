@@ -189,23 +189,6 @@ test("service tokens are refused unless allowed, then a distinct identity", asyn
   assert.equal(reason(await allowing.verify(await sign(keyA, userClaims({ email: undefined })))), "no_email");
 });
 
-test("an empty audience or team domain refuses every token without fetching keys", async () => {
-  const { server, time, token } = await setup();
-  const good = await token();
-  for (const options of [
-    { audience: "" },
-    { audience: [] },
-    { audience: ["  "] },
-    { teamDomain: "" },
-    { teamDomain: "https://" },
-    { teamDomain: "evil.com/path" },
-  ]) {
-    const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, ...options });
-    assert.equal(reason(await verifier.verify(good)), "not_configured", JSON.stringify(options));
-  }
-  assert.equal(server.fetches(), 0);
-});
-
 test("a keys fetch past its deadline is keys_unavailable, even when the fetch ignores the abort", async () => {
   const { server, verifier, token } = await setup();
   server.behavior = "hang";
@@ -322,7 +305,7 @@ test("accessTokenFromRequest reads the header, and the CF_Authorization cookie o
   assert.equal(accessTokenFromRequest(new Request(url)), undefined);
 });
 
-test("missing configuration or a clock skew that is not a finite non-negative number refuses every token without fetching keys", async () => {
+test("a missing or empty audience, a missing or malformed team domain, or a clock skew that is not a finite non-negative number refuses every token without fetching keys", async () => {
   const { server, time, token } = await setup();
   const good = await token();
   const env: { ACCESS_TEAM_DOMAIN?: string; ACCESS_AUD?: string } = {};
@@ -333,6 +316,12 @@ test("missing configuration or a clock skew that is not a finite non-negative nu
     { teamDomain: null },
     { audience: null },
     { audience: [undefined, 1, ""] as unknown as ReadonlyArray<string> },
+    { audience: "" },
+    { audience: [] },
+    { audience: ["  "] },
+    { teamDomain: "" },
+    { teamDomain: "https://" },
+    { teamDomain: "evil.com/path" },
     { clockSkewSeconds: Number.NaN },
     { clockSkewSeconds: Number.POSITIVE_INFINITY },
     { clockSkewSeconds: -1 },

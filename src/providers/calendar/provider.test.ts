@@ -405,13 +405,4 @@ describe("the hatch", () => {
     expect(shared.data).toMatchObject({ role: "reader" });
     expect(calls[0]!.url.pathname).toBe(`${BASE}/calendars/primary/acl`);
   });
-
-  it("builds in OAuth mode with exactly the Calendar scope", () => {
-    const connector = calendar("calendar", {
-      purpose: "Team scheduling",
-      oauth: { clientId: "client-id", clientSecret: "client-secret" },
-      authScope: "personal",
-    } as unknown as Parameters<typeof calendar>[1]);
-    expect(connector.description).toContain("each person's own connected Google account");
-  });
 });

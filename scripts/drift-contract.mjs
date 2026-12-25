@@ -1,5 +1,34 @@
 import { createHash } from "node:crypto";
 const PROSE_KEYS = new Set(["description", "summary", "example", "examples", "externalDocs", "title", "deprecated"]);
+const NAME_KEYED = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+  "dependentRequired",
+  "dependencies",
+  "encoding",
+  "mapping",
+]);
+const LITERAL = new Set(["const", "default", "enum"]);
+
+function members(value, kind) {
+  return Object.entries(value)
+    .filter(
+      ([key, item]) => item !== undefined && (kind !== "schema" || !(PROSE_KEYS.has(key) || key.startsWith("x-"))),
+    )
+    .map(([key, item]) => [key, item, kind === "schema" ? kindOf(key) : kind === "names" ? "schema" : kind]);
+}
+
+function kindOf(key) {
+  return NAME_KEYED.has(key) ? "names" : LITERAL.has(key) ? "literal" : "schema";
+}
+
+function refOf(value, kind) {
+  return kind === "schema" && typeof value.$ref === "string" ? value.$ref : undefined;
+}
+
 function pointer(document, ref) {
   if (!ref.startsWith("#/")) return undefined;
   let node = document;
@@ -11,13 +40,13 @@ function pointer(document, ref) {
   return node;
 }
 
-function inline(document, value, stack = []) {
+function inline(document, value, stack = [], kind = "schema") {
   if (Array.isArray(value)) {
-    return value.map((item) => inline(document, item, stack));
+    return value.map((item) => inline(document, item, stack, kind));
   }
   if (value === null || typeof value !== "object") return value;
-  const ref = value.$ref;
-  if (typeof ref === "string") {
+  const ref = refOf(value, kind);
+  if (ref !== undefined) {
     if (stack.includes(ref)) return { $ref: ref };
     const target = pointer(document, ref);
     if (target === undefined) return { $ref: ref };
@@ -28,13 +57,9 @@ function inline(document, value, stack = []) {
       ...inline(document, rest, stack),
     };
   }
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (PROSE_KEYS.has(key) || key.startsWith("x-")) continue;
-    if (item === undefined) continue;
-    out[key] = inline(document, item, stack);
-  }
-  return out;
+  return Object.fromEntries(
+    members(value, kind).map(([key, item, itemKind]) => [key, inline(document, item, stack, itemKind)]),
+  );
 }
 
 function canonicalize(value) {
@@ -69,20 +94,18 @@ export function contractDigest(document, operation, algorithm) {
 
 const graphs = new WeakMap();
 const sha = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const entries = (value) =>
-  Object.entries(value)
-    .filter(([key, item]) => item !== undefined && !PROSE_KEYS.has(key) && !key.startsWith("x-"))
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+const entries = (value, kind = "schema") => members(value, kind).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
 function referenceGraph(document) {
   const previous = graphs.get(document);
   if (previous) return previous;
   const edges = new Map();
-  const refsIn = (value, found = new Set()) => {
-    if (Array.isArray(value)) value.forEach((item) => refsIn(item, found));
+  const refsIn = (value, found = new Set(), kind = "schema") => {
+    if (Array.isArray(value)) value.forEach((item) => refsIn(item, found, kind));
     else if (value && typeof value === "object") {
-      if (typeof value.$ref === "string" && pointer(document, value.$ref) !== undefined) found.add(value.$ref);
-      entries(value).forEach(([, item]) => refsIn(item, found));
+      const ref = refOf(value, kind);
+      if (ref !== undefined && pointer(document, ref) !== undefined) found.add(ref);
+      entries(value, kind).forEach(([, item, itemKind]) => refsIn(item, found, itemKind));
     }
     return found;
   };
@@ -161,22 +184,26 @@ function referenceGraph(document) {
     return member;
   };
   const nodeHashes = new WeakMap();
-  const hashValue = (value, inside) => {
+  const hashValue = (value, inside, kind = "schema") => {
     if (value === null || typeof value !== "object") return sha(["value", value]);
     if (inside === undefined && nodeHashes.has(value)) return nodeHashes.get(value);
     let digest;
-    if (Array.isArray(value)) digest = sha(["array", value.map((item) => hashValue(item, inside))]);
+    if (Array.isArray(value)) digest = sha(["array", value.map((item) => hashValue(item, inside, kind))]);
     else {
-      const ref = value.$ref;
-      const rest = entries(value).filter(([key]) => key !== "$ref");
-      if (typeof ref === "string" && componentOf.has(ref)) {
+      const ref = refOf(value, kind);
+      const rest = entries(value, kind).filter(([key]) => key !== "$ref");
+      if (ref !== undefined && componentOf.has(ref)) {
         digest =
           rest.length === 0
             ? hashRef(ref, inside)
             : isCyclic(ref)
               ? sha(["ref-siblings", hashRef(ref, inside), hashValue(Object.fromEntries(rest), inside)])
               : hashValue({ ...shallow(pointer(document, ref)), ...Object.fromEntries(rest) }, inside);
-      } else digest = sha(["object", entries(value).map(([key, item]) => [key, hashValue(item, inside)])]);
+      } else
+        digest = sha([
+          "object",
+          entries(value, kind).map(([key, item, itemKind]) => [key, hashValue(item, inside, itemKind)]),
+        ]);
     }
     if (inside === undefined) nodeHashes.set(value, digest);
     return digest;
