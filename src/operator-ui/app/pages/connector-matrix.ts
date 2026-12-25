@@ -208,12 +208,14 @@ const Popover = (h: H, shown: Shown, inline: boolean, side: Placement | null) =>
                   h.code.children(tool.name),
                   tool.classification
                     ? h.span.class("tool-kind", tool.classification).children(tool.classification)
-                    : null,
+                    : cell.coverage
+                      ? null
+                      : h.span.class("meta").children("not known yet"),
                   tool.refused ? h.span.class("visually-hidden").children(" (refused by read-only policy)") : null,
                 ),
             ),
           )
-        : h.p.class("meta").children("No tools yet"),
+        : h.p.class("meta").children(cell.coverage ? "No tools yet" : "Tools not known yet"),
       h.p
         .class("matrix-popover-runs")
         .children(h.span.class("matrix-popover-label").children("Runs as"), " ", RunsAs(h, runsAsLabel(cell.runsAs))),

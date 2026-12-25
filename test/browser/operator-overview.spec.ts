@@ -361,6 +361,38 @@ test("a matrix cell opens its tools beside it and hands focus back when it close
   await checks(page);
 });
 
+test("a read-only endpoint's cell says its tools are not known yet until the catalog loads, then shows what they do", async ({
+  page,
+}) => {
+  const contract = maintainer();
+  const { viewerKey } = contract.you;
+  const github = { ...data.connectors.find((c) => c.id === "github")!, viewerKey };
+  const live = contract.live.connectors.find((c) => c.id === "github")!;
+  let answer!: () => void;
+  const catalog = new Promise<void>((resolve) => (answer = resolve));
+  await install(page, contract);
+  await page.route(`${VISUAL_ORIGIN}/ui/connectors/github**`, async (route) => {
+    if (new URL(route.request().url()).searchParams.get("observation") === "stored") {
+      const stored = { tools: [], observedAgeMs: 1_000 };
+      return route.fulfill({ json: { ...github, ...stored, overlay: { ...live, ...stored } } });
+    }
+    await catalog;
+    return route.fulfill({ json: { ...github, overlay: live } });
+  });
+  await page.goto(VISUAL_ORIGIN + "/connectors?view=matrix");
+  const chip = page.getByRole("button", { name: /^GitHub on support:/ });
+  await expect(chip).toHaveAccessibleName(/unknown live tool coverage/);
+  await chip.click();
+  const popover = page.locator(".matrix-popover");
+  const tool = popover.locator(".matrix-popover-tools li");
+  await expect(tool).toHaveText(["readnot known yet"]);
+  await expect(tool).not.toHaveClass(/refused/);
+  answer();
+  await expect(chip).not.toHaveAccessibleName(/unknown/);
+  await expect(tool).toHaveText(["readread"]);
+  await checks(page);
+});
+
 test("the map lights a node's paths, moves focus by arrow key and follows a node's link", async ({ page }) => {
   await install(page, maintainer());
   await page.goto(VISUAL_ORIGIN + "/");
