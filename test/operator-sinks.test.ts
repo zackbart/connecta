@@ -514,6 +514,10 @@ describe("the operator record", () => {
     ]);
   });
 
+  it.each(["batch_call", "resume_execution"])("INV-6: keeps the %s source that older activity rows carry", (source) => {
+    expect({ ...failureRecord({ source }) }).toEqual({ source });
+  });
+
   it("INV-6: labels a downstream tool's isError answer apart from a transport failure", async () => {
     const tool = (name: string, call: Connector["callTool"]) =>
       connectorWith({ id: name, kind: "mcp", tools: [{ name: "read", annotations: { readOnlyHint: true } }], call });

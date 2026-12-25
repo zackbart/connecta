@@ -1308,6 +1308,38 @@ describe("activity and settings pages", () => {
       }),
     ));
 
+  it("keeps an older approved row, with the successful ones, under the Succeeded filter", () =>
+    story(
+      Effect.gen(function* () {
+        const activityEvents = ["success", "approved", "paused", "error"].map((outcome): UiActivityEvent => ({
+          id: outcome,
+          requestId: outcome,
+          occurredAt: "2026-10-15T12:34:56.000Z",
+          connectorId: "github",
+          toolName: "read",
+          address: "github.read",
+          source: "call_tool",
+          outcome,
+          durationMs: 5,
+          attempts: 1,
+        }));
+        const s = yield* HtmlScene.make(ActivityViewNoDeps, {
+          route: activityRoute({ outcome: "succeeded" }),
+          activity: readyActivity(activityState({ activityEvents })),
+          connectorId: null,
+        });
+        const request = (outcome: string) => HtmlLocator.role("region", { name: `Request ${outcome}` });
+        s.expect(request("success"))
+          .toExist()
+          .expect(request("approved"))
+          .toExist()
+          .expect(request("paused"))
+          .toBeAbsent()
+          .expect(request("error"))
+          .toBeAbsent();
+      }),
+    ));
+
   it("gives connector detail's Activity tab the same view, scoped to its connector and its route", () =>
     story(
       Effect.gen(function* () {

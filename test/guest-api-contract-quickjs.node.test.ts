@@ -115,7 +115,7 @@ describe("guest API contract (QuickJS executor)", () => {
   it("[L6] INV-9: reclaims finished reads and keeps a failed run's write output", async () => {
     await checkTransferReclaim(executor);
   });
-  it("[L6] reclaims at most three reads per run, and stalled storage costs the reclaim within a second, never the answer", async () => {
+  it("[L6] reclaims at most three reads per run", async () => {
     await checkReclaimLimits(executor);
   }, 60_000);
   it("[L6] a program's page stays within the bridge's page size when its connector raises the result cap", async () => {

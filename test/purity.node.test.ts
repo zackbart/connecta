@@ -634,6 +634,13 @@ describe("Workers project membership", { timeout: 30_000 }, () => {
     return problems;
   }
 
+  it("rejects a listed suite that reaches no Workers binding and gives no reason", () => {
+    const suites = ["reasoned.test.ts", "unreasoned.test.ts"];
+    expect(
+      membershipProblems(suites, new Set(suites), () => false, new Map([["reasoned.test.ts", "needs the isolate"]])),
+    ).toEqual(["unreasoned.test.ts is listed with no reason"]);
+  });
+
   it("runs on workerd exactly the suites that reach a Workers binding or bundle, and each that needs workerd's own runtime for a named reason", async () => {
     const v8Flags = process.env.MINIFLARE_WORKERD_V8_FLAGS;
     const configModule = new URL("../vitest.config.ts", import.meta.url).href;
