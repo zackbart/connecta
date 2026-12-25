@@ -410,7 +410,11 @@ export function cloudflareTools({
             };
           }),
       });
-      (tool.inputSchema as { properties: Record<string, { minimum?: number }> }).properties["limit"]!.minimum = 5;
+      const { properties } = tool.inputSchema as { properties: Record<string, object> };
+      tool.inputSchema = {
+        ...tool.inputSchema,
+        properties: { ...properties, limit: { ...properties["limit"], minimum: 5 } },
+      };
       return tool;
     }),
     ...declarations.map((declaration) => {

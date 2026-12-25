@@ -660,13 +660,12 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
       );
     }
     const matrix = yield* matrixFor(context, visible, rows, ownersVisible);
+    const sources = opts.configValueSources?.();
     const contract: OperatorUiContractV2 = {
       schemaVersion: 2,
       role: "maintainer",
       config,
-      configSources: Object.fromEntries(
-        configValuePaths(config).map((path) => [path, opts.configValueSources?.[path] ?? "config"]),
-      ),
+      configSources: Object.fromEntries(configValuePaths(config).map((path) => [path, sources?.[path] ?? "config"])),
       live: { connectors: rows, activity },
       root: { path: "/mcp", readOnly: opts.config.readOnly, maintainers: opts.maintainers.map(human) },
       pools,

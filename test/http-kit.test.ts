@@ -782,6 +782,23 @@ describe("catalog JSON Schema dialect", NODE, () => {
     expect(approximate(Schema.Array(Schema.String).check(Schema.isMaxLength(2)))).not.toThrow();
   });
 
+  it("INV-1: shares one frozen rendering per schema and direction", () => {
+    const schema = Schema.Struct({ id: Schema.optionalKey(Schema.String) });
+    const input = catalogSchema(schema, "input");
+    const output = catalogSchema(schema, "output");
+    expect(input).toEqual({
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: [],
+      additionalProperties: false,
+    });
+    expect(output).not.toEqual(input);
+    expect(catalogSchema(schema, "input")).toBe(input);
+    expect(catalogSchema(schema, "output")).toBe(output);
+    expect(() => Object.assign((input["properties"] as { id: object }).id, { type: "number" })).toThrow(TypeError);
+    expect(catalogSchema(Schema.Struct({ id: Schema.optionalKey(Schema.String) }), "input")).toEqual(input);
+  });
+
   it("INV-1: merges anyOf branches only where keywords cannot collide, and spells an array's items last", () => {
     const v = (schema: Schema.Top) =>
       (catalogSchema(Schema.Struct({ v: schema }), "input").properties as Record<string, unknown>)["v"];
