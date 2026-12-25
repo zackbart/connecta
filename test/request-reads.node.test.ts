@@ -30,6 +30,7 @@ import { d1ActivityStore, d1Storage, type D1DatabaseBinding } from "../src/d1.js
 import { agentAdmissionFixture, issueAgentToken } from "./helpers/agent-tokens.js";
 import { AccessTokenManager, accessTokens } from "../src/access-tokens.js";
 import { activityHistory } from "../src/activity.js";
+import { AGENT_NAMESPACE } from "../src/agent-identity.js";
 import { cloudflareAccessAuth } from "../src/auth/cloudflare-access.js";
 import { quickJsExecutor } from "../src/executors/quickjs.js";
 import { createConnecta, type Connecta } from "../src/index.js";
@@ -43,7 +44,7 @@ import type { SecretSource } from "../src/secret-source.js";
 import { runEdge } from "../src/runtime/run.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ConnectorContext, KVStorage } from "../src/types.js";
-import { oauthGrantKeys, responseCacheKeys, resultKeys, scopes } from "../src/storage/keys.js";
+import { agentObservationKeys, oauthGrantKeys, responseCacheKeys, resultKeys, scopes } from "../src/storage/keys.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
@@ -2466,6 +2467,71 @@ it("pins warm agent admission and observation to one D1 read, without a catalog"
     expect((await ping(token)).status).toBe(401);
   } finally {
     await app.close();
+  }
+});
+
+it("finds when five admitted agents were last seen in two D1 trips, however long one has been idle", async () => {
+  const d1 = counted();
+  const storage = d1.storage();
+  const names = ["assistant", "builder", "reviewer", "tester", "idle"];
+  const at = (index: number) => new Date(Date.UTC(2026, 9, 8) + index * 1000).toISOString();
+  const store = d1ActivityStore(d1.binding());
+  for (let index = 0; index < 1200; index++)
+    await store.record({
+      schemaVersion: 1,
+      id: randomUUID(),
+      occurredAt: at(index),
+      requestId: `request-${index}`,
+      actor: { kind: "access_token", namespace: AGENT_NAMESPACE, id: names[index % 4]! },
+      connectorId: "notes",
+      toolName: "read",
+      address: "notes.read",
+      pool: "crew",
+      source: "call_tool",
+      outcome: "success",
+      durationMs: 1,
+      attempts: 1,
+      serverName: "connecta",
+      serverVersion: "1.0.0",
+    });
+  for (const name of names) await storage.set(agentObservationKeys.agent(name), at(0));
+  const app = createTestConnecta({
+    storage,
+    connectors: [api("notes", { tools: [] })],
+    auth: fakeClerkAuth(CLERK_OPTIONS),
+    ui: operatorUi(),
+    publicUrl: BASE,
+    logger: "silent",
+    agents: names,
+    accessTokens: accessTokens(storage),
+    pools: { crew: { tools: ["notes"], members: names.map((name) => `agent:${name}` as const) } },
+    activity: activityHistory({ store }),
+  });
+  try {
+    const read = async () => {
+      const response = await app.fetch(
+        new Request(`${BASE}/ui/api/config`, { headers: { Authorization: `Bearer ${CLERK_OPTIONS.token}` } }),
+      );
+      expect(response.status).toBe(200);
+      return (await response.json()) as { agents: { lastSeenAt: string | null }[] };
+    };
+    await read();
+    d1.reset();
+    expect((await read()).agents.map((agent) => agent.lastSeenAt)).toEqual([
+      at(1196),
+      at(1197),
+      at(1198),
+      at(1199),
+      at(0),
+    ]);
+    report("five agents last seen", d1.count);
+    const historyPages = d1.count.log.filter((line) => /^all \[(?!.*notes).*101\]$/.test(line));
+    const admissions = d1.count.log.filter((line) => line.includes(agentObservationKeys.agent("idle")));
+    expect([historyPages.length, admissions.length]).toEqual([1, 1]);
+    expect(d1.count.roundTrips).toBe(8);
+  } finally {
+    await app.close();
+    d1.db.close();
   }
 });
 
