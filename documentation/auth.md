@@ -1953,19 +1953,22 @@ of its sent value, subject to the length floor.
 - Credentials and private values of eight or more units match whole and by
   every run of eight consecutive UTF-16 units. Text read only up to a bound, or
   cut, loses any unfinished prefix of a registered form, however short, at
-  every JSON decoding layer. This can suppress a legitimate tail that shares a
-  secret's prefix. A value that embeds ordinary text, such as a password
-  holding a word or a credential that is a URL, also redacts that text where it
-  recurs in the request.
+  every JSON decoding layer. This can suppress a legitimate tail sharing a
+  secret's prefix. A value embedding ordinary text, such as a password holding a
+  word or a URL credential, also redacts that text where it recurs in the
+  request.
 - Identifiers sent beside a credential match whole only: a confidential OAuth
   client's id, a Basic username beside a password of at least eight characters,
   credential-slot fields named as identifiers (ending in `id`, `user`,
   `username`, `login`, or `email`, or starting with `public`), and the vendor
   headers Cloudflare's `X-Auth-Email` and Overflow's `x-client-id`. Such a value
-  holding whitespace counts as a credential, and so does a Basic username beside
-  a shorter or empty password. `remoteMcp()` and `api()` auth headers under any
+  holding whitespace is a credential, as is a Basic username beside a shorter or
+  empty password. `remoteMcp()` and `api()` auth headers under any
   name are credentials. The `Bearer ` and `token ` framings are public: no
   fragment starts inside them, and an echo carrying one is replaced with it.
+  Basic is decoded, also behind one other scheme, except in a `ctx.fetch` header
+  named for a secret or password. Credentials that are not valid UTF-8 match in
+  byte form only.
 - **Credentials shorter than 8 characters are not redacted from echoes or
   structural checks; use longer secrets.** Remote connectors warn
   `short_secret_not_redacted` at construction, without the value, for a short
@@ -2056,9 +2059,7 @@ The guarantee is K = 8 UTF-16 units, with exactly these limits:
   survives; a piece of eight or more is matched in either place.
 - Private values of one to three units match whole field values only; four to
   seven also as substrings; eight and more also by every eight-unit run.
-- Every output-bound string goes through the same checks: leaves, keys,
-  scalars, binary fields, cursor claims, Connecta's own encodings, provider
-  output, bounded reads and structural refusals.
+- Structural refusals use the same checks as every output-bound string.
 - A `Proxy` (only in-process code builds one) or code on an error class's
   prototype can answer a later read differently; the guarantee covers what
   redaction read. An array with a `toJSON` accessor is withheld unrun.

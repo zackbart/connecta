@@ -1,3 +1,4 @@
+import { byteStringReadings, trimHttpWhitespace } from "./bytes.js";
 import { isRecord } from "./json-record.js";
 import { authCall, authMethod } from "./auth/native.js";
 import { Effect } from "effect";
@@ -212,6 +213,14 @@ function decodeBase64(text: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+export function basicPayload(value: string): string | undefined {
+  return /^(?:[^\t ]+[\t ]+)?Basic\s+(.+)$/is.exec(value)?.[1];
+}
+
+export function basicCredentials(payload: string): string {
+  return orAbsent(() => atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) ?? "";
 }
 
 function unpadded(text: string): string {
@@ -1150,46 +1159,58 @@ export class SentSecrets {
   }
 
   header(value: string): void {
-    const framed = /^(?:Bearer|token|Basic)\s+(.+)$/i.exec(value);
-    this.add(value, framed ? value.length - framed[1]!.length : 0);
-    if (!framed) return;
-    this.add(framed[1]!);
-    if (/^Basic\s/i.test(value)) {
-      try {
-        const decoded = atob(framed[1]!.replace(/-/g, "+").replace(/_/g, "/"));
-        const colon = decoded.indexOf(":");
-        const paired = colon !== -1 && decoded.length - colon - 1 >= MIN_SECRET_LENGTH;
-        this.add(decoded, paired ? colon + 1 : 0);
-        if (colon !== -1) {
-          if (paired) this.identifier(decoded.slice(0, colon));
-          else this.add(decoded.slice(0, colon));
-          this.secret(decoded.slice(colon + 1));
-        }
-      } catch {}
-    } else this.secret(framed[1]!);
+    for (const reading of byteStringReadings(trimHttpWhitespace(value))) this.headerReading(reading);
+  }
+
+  private headerReading(value: string): void {
+    const framed = /^(?:Bearer|token|Basic)[\t ]+(.+)$/is.exec(value)?.[1];
+    const trimmed = /^(?:Bearer|token|Basic)\s+(.+)$/is.exec(value)?.[1];
+    const payload = basicPayload(value);
+    this.add(value, framed ? value.length - framed.length : 0);
+    for (const credential of new Set([framed, trimmed, payload])) if (credential) this.add(credential);
+    const basic = payload && basicCredentials(payload);
+    if (!basic) return;
+    const colon = basic.indexOf(":");
+    if (colon === -1) {
+      for (const reading of byteStringReadings(basic)) this.add(reading);
+      return;
+    }
+    const usernames = byteStringReadings(basic.slice(0, colon));
+    const passwords = byteStringReadings(basic.slice(colon + 1));
+    for (let at = 0; at < Math.max(usernames.length, passwords.length); at++) {
+      const [username, password] = [usernames[at] ?? usernames[0]!, passwords[at] ?? passwords[0]!];
+      const paired = password.length >= MIN_SECRET_LENGTH;
+      this.add(`${username}:${password}`, paired ? username.length + 1 : 0);
+      if (paired) this.identifier(username);
+      else this.add(username);
+      this.secret(password);
+    }
   }
 
   /** A header maintained provider code declares a public identifier: matched whole only. A name
    * alone never establishes this. Whitespace means an auth scheme or other framing, so that value
    * is a credential whatever its header, and the answer is false. */
   publicIdentifierHeader(value: string): boolean {
-    if (/\s/.test(value)) {
-      this.header(value);
+    const sent = trimHttpWhitespace(value);
+    if (/\s/.test(sent)) {
+      this.header(sent);
       return false;
     }
-    this.identifier(value);
+    for (const reading of byteStringReadings(sent)) this.identifier(reading);
     return true;
   }
 
   request(input: RequestInfo | URL, init?: RequestInit): void {
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     for (const [name, value] of headers) {
-      if (explicitSecretName.test(name)) this.secret(value);
+      if (explicitSecretName.test(name)) byteStringReadings(value).forEach((reading) => this.secret(reading));
       else if (name === "cookie" || sensitiveName.test(name)) this.header(value);
       if (name === "cookie") {
         for (const cookie of value.split(";")) {
           const equals = cookie.indexOf("=");
-          if (equals !== -1) this.add(cookie.slice(equals + 1).trim());
+          if (equals !== -1)
+            for (const reading of byteStringReadings(trimHttpWhitespace(cookie.slice(equals + 1))))
+              for (const credential of new Set([reading, reading.trim()])) this.add(credential);
         }
       }
     }
@@ -1444,10 +1465,16 @@ export class SentSecrets {
     return this.views.whole;
   }
 
+  private fragmentForms(): (readonly [form: string, frame: number])[] {
+    const whole = (form: string) => (this.forms.get(form) ?? 0) >= PRIVATE && !this.frames.has(form);
+    return [...this.forms]
+      .filter(([, kind]) => kind >= PRIVATE)
+      .map(([form]) => [form, this.frames.get(form) ?? 0] as const)
+      .filter(([form, frame]) => !frame || !whole(form.slice(frame)));
+  }
+
   private fragments(): Fragments {
-    return (this.views.fragments ??= new Fragments(
-      [...this.forms].filter(([, kind]) => kind >= PRIVATE).map(([form]) => [form, this.frames.get(form) ?? 0]),
-    ));
+    return (this.views.fragments ??= new Fragments(this.fragmentForms()));
   }
 
   private credentials(): SentSecrets {
