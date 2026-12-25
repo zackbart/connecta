@@ -426,8 +426,7 @@ describe("personal registry eviction", () => {
     active.release();
   });
 
-  it("keeps a personal registry with catalog work in flight, so its refresh cannot outlive an invalidation", async () => {
-    const storage = memoryStorage();
+  it("keeps a catalog listed before an invalidation out of the cache, even when its personal registry was evicted mid-listing", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -437,6 +436,7 @@ describe("personal registry eviction", () => {
       id: "mine",
       kind: "mcp",
       authScope: "personal",
+      callAdmission: { rules: [{ maxConcurrency: 4 }] },
       tools: async () => {
         calls++;
         if (calls === 1) {
@@ -447,22 +447,28 @@ describe("personal registry eviction", () => {
       },
       call: async () => null,
     });
-    const root = new Registry([connector], { storage, logger: silentLogger });
-    const refreshing = root.scoped({ connectorIds: "all", principalKey: "0" }).getTools("mine", BASE);
+    const root = new Registry([connector], { storage: memoryStorage(), logger: silentLogger });
+    const caller = {
+      authenticated: true,
+      identity: { actor: { kind: "human", id: "0", namespace: "test" }, interactive: true },
+      pool: "one",
+    };
+    const view = () => root.scoped({ connectorIds: "all", principalKey: "0", caller });
+    const retained = view();
+    const refreshing = retained.getTools("mine", BASE, {});
     await vi.waitFor(() => expect(calls).toBe(1));
 
-    for (let i = 1; i <= 1_024; i++) {
-      root.scoped({ connectorIds: "all", principalKey: String(i) });
-    }
-    await root.scoped({ connectorIds: "all", principalKey: "0" }).invalidateStored("mine");
+    for (let i = 1; i <= 1_024; i++) root.scoped({ connectorIds: "all", principalKey: String(i) });
+    await expect(retained.admitCall("mine", { toolName: "read", args: {} })).rejects.toMatchObject({
+      admissionKind: "closed",
+    });
+    await view().invalidateStored("mine");
     release();
 
     await expect(refreshing).resolves.toMatchObject([{ name: "before_reauthorization" }]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(await storage.get("principal:0:catalog:mine")).toBeNull();
-    await expect(root.scoped({ connectorIds: "all", principalKey: "0" }).getTools("mine", BASE)).resolves.toMatchObject(
-      [{ name: "after_reauthorization" }],
-    );
+    expect(await view().peekCatalog("mine", BASE, {})).toBeUndefined();
+    await expect(view().getTools("mine", BASE, {})).resolves.toMatchObject([{ name: "after_reauthorization" }]);
+    expect((await view().peekCatalog("mine", BASE, {}))?.tools()).toMatchObject([{ name: "after_reauthorization" }]);
   });
 });
 

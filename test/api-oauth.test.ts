@@ -2309,6 +2309,14 @@ describe("api() oauth replay is for reads only", () => {
       },
     },
     {
+      name: "list_notes",
+      description: "List notes with GET, a read",
+      annotations: { readOnlyHint: true },
+      async handler(_args, ctx) {
+        return (await ctx.oauth!.fetch(`${API}/notes`)).json();
+      },
+    },
+    {
       name: "purge",
       description: "Hints that contradict each other, which classify as a write",
       annotations: { readOnlyHint: true, destructiveHint: true },
@@ -2830,22 +2838,27 @@ describe("api() oauth replay is for reads only", () => {
     const provider = fakeProvider();
     install(provider);
     const connector = ccb({ tools });
-    const registry = makeRegistry([connector], { classification: { ccb: { search: "write", trigger: "read" } } });
+    const registry = makeRegistry([connector], {
+      classification: { ccb: { list_notes: "write", trigger: "read" } },
+    });
     await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
-    const mt = createMetaTools(registry, BASE);
+    const refusal = (result: { content: Array<{ text: string }> }) =>
+      (JSON.parse(result.content[0]!.text) as { error?: { code: string; retryable: boolean } }).error;
 
     provider.expireAccess();
-    const refused = JSON.parse((await mt.callDestructiveTool({ address: "ccb.search" })).content[0]!.text) as {
-      ok: boolean;
-      error: { code: string; retryable: boolean };
-    };
-    expect(refused.error).toMatchObject({ code: "connector_call_failed", retryable: false });
+    const getWrite = await createMetaTools(registry, BASE).callDestructiveTool({ address: "ccb.list_notes" });
+    expect(refusal(getWrite)).toMatchObject({ code: "connector_call_failed", retryable: false });
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
 
     provider.expireAccess();
-    const declared = await mt.callTool({ address: "ccb.trigger" });
+    const postRead = await createMetaTools(registry, BASE).callTool({ address: "ccb.search" });
+    expect(refusal(postRead)).toMatchObject({ code: "connector_call_failed", retryable: false });
+    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1", "Bearer access-alice-2"]);
+
+    provider.expireAccess();
+    const declared = await createMetaTools(registry, BASE).callTool({ address: "ccb.trigger" });
     expect(declared.structuredContent).toMatchObject({ error: { code: "destructive_tool_requires_approval" } });
-    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+    expect(provider.apiAuthorizations).toHaveLength(2);
   });
 
   it("INV-1 INV-9: serves a declared GET write as a read and never resends it after 401", async () => {
@@ -3786,8 +3799,32 @@ it("API refresh commits advance the revision and fence the superseded token's ob
   await authorize(connector, ctx, provider);
   const key = `${scopes.connector("ccb")}${oauthGrantKeys.grant}`;
   const before = JSON.parse((await storage.get(key))!);
+  const arrived = deferred<void>();
+  const release = deferred<void>();
+  let held = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+      const response = await provider.fetchStub(input, init);
+      if (!held && String(input) !== TOKEN) {
+        held = true;
+        arrived.resolve();
+        await release.promise;
+      }
+      return response;
+    }),
+  );
+  const superseded = connector.callTool("whoami", {}, ctx());
+  await arrived.promise;
   provider.expireAccess();
   await connector.callTool("whoami", {}, ctx());
+  release.resolve();
+  expect(await superseded).toMatchObject({ status: 200 });
+  expect(provider.apiAuthorizations).toEqual([
+    "Bearer access-alice-1",
+    "Bearer access-alice-1",
+    "Bearer access-alice-2",
+  ]);
   const after = JSON.parse((await storage.get(key))!);
   expect(after.tokenRevision).toBe(before.tokenRevision + 1);
   expect(after.observation).toEqual({ revision: after.tokenRevision, outcome: "accepted" });

@@ -1543,6 +1543,8 @@ describe("program arguments matching a credential this request sent", () => {
     );
     expect(result.error).toBeUndefined();
     expect(flow.sent("list_items")).toHaveLength(2);
+    expect(flow.sentArgs().at(-1)).toEqual({ note: expect.stringMatching(/^copied .*\[redacted\]$/) });
+    expect(JSON.stringify(flow.sentArgs())).not.toContain("HEADER_CREDENTIAL");
   });
 });
 

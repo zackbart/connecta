@@ -1096,9 +1096,10 @@ describe("OAuth identity and signature boundaries", () => {
 
   it("binds signatures to payload bytes, deployment origin, and vault key", async () => {
     const flow = setup("clerk", "personal");
-    const { authorizationUrl } = await flow.authorize();
+    const { authorizationUrl } = await operatorLink(flow);
     const original = new URL(authorizationUrl);
     const [version, payload, signature] = original.searchParams.get("h")!.split(".");
+    expect(version).toBe("v3");
     const altered = new URL(original);
     altered.searchParams.set("h", `${version}.${payload}x.${signature}`);
     expect((await flow.browser(altered.href, "alice")).status).toBe(400);
@@ -1124,5 +1125,6 @@ describe("OAuth identity and signature boundaries", () => {
     deployments.push(wrongKey);
     expect((await wrongKey.fetch(new Request(original, { headers: { Cookie: "__session=alice" } }))).status).toBe(400);
     expect(flow.startAuth).not.toHaveBeenCalled();
+    expect((await flow.browser(original.href, "alice")).status).toBe(302);
   });
 });

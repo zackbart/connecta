@@ -1205,7 +1205,10 @@ describe("execute_code registration (code mode)", () => {
     expect(pageBytes(over.content)).toBe(24_000);
     expect(JSON.stringify(over.content.result).length).toBeLessThanOrEqual(150_000);
 
-    expect((await run({ maxResultChars: 150_000 }, 10, 30_000)).content.isError).not.toBe(true);
+    expect((await run({ maxResultChars: 150_000 }, 10, 30_000)).content).toMatchObject({
+      result: { rows: "x".repeat(10) },
+      emitted: 1,
+    });
     expect((await run(undefined, 10, 30_000)).content.error).toMatchObject({
       code: "result_too_large",
       message: expect.stringContaining("24,000-character program result limit"),

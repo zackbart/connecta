@@ -266,7 +266,11 @@ const ROOT_EFFECT_ALLOWED = new Map([
     "Effect's core module; area modules such as effect/http-api stay behind subpaths, where their bytes and any @stability unstable API are opt-in",
   ],
 ]);
-const FIBER_STARTERS = [/\brunFork\b/, /\bforkDaemon\b/];
+const FORK_DETACH = /\bforkDetach\b/;
+const FIBER_STARTERS = [/\brunFork\b/, FORK_DETACH];
+const COMMANDS_OUTLIVING_THEIR_PAGE = new Set(
+  ["endpoints.ts", "tokens.ts"].map((page) => join(SRC, "operator-ui", "app", "pages", page)),
+);
 
 function allSpecifiers(source: string): string[] {
   const specs: string[] = [];
@@ -393,7 +397,7 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
     for (const file of importGraph(ENTRY)) expect(file.startsWith(kit), `index.ts reaches ${file}`).toBe(false);
   });
 
-  it("starts fibers only in the edge runners", () => {
+  it("starts fibers only in the edge runners, apart from operator page commands that outlive their page", () => {
     expect(existsSync(RUNNER)).toBe(true);
     expect(existsSync(BROWSER_RUNNER)).toBe(true);
     expect(importGraph(ENTRY).has(BROWSER_RUNNER)).toBe(false);
@@ -401,6 +405,7 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
       if (file === RUNNER || file === BROWSER_RUNNER || file === BROWSER_ASSETS) continue;
       const code = codeOnly(file);
       for (const pattern of FIBER_STARTERS) {
+        if (pattern === FORK_DETACH && COMMANDS_OUTLIVING_THEIR_PAGE.has(file)) continue;
         expect(pattern.test(code), `${file} matches ${pattern}`).toBe(false);
       }
     }
@@ -618,18 +623,18 @@ describe("the walks these checks rely on", () => {
   it("reads a fiber starter in code and never in a comment that names one", () => {
     using tree = fixtureTree({
       "prose.ts":
-        "/** Effect.runFork belongs to the edge runner. */\n// Effect.forkDaemon(program)\nexport const runForkless = 1;\n",
+        "/** Effect.runFork belongs to the edge runner. */\n// Effect.forkDetach(program)\nexport const runForkless = 1;\n",
       "fork.ts":
         'import { Effect } from "effect";\nexport const start = (program: Effect.Effect<void>) => Effect.runFork(program);\n',
-      "daemon.ts":
-        'import { Effect } from "effect";\nexport const start = (program: Effect.Effect<void>) => Effect.forkDaemon(program);\n',
+      "detached.ts":
+        'import { Effect } from "effect";\nexport const start = (program: Effect.Effect<void>) => Effect.forkDetach(program);\n',
     });
     const starters = (name: string) =>
       FIBER_STARTERS.filter((pattern) => pattern.test(codeOnly(join(tree.root, name)))).map(String);
     expect(FIBER_STARTERS.filter((pattern) => pattern.test(sourceOf(join(tree.root, "prose.ts"))))).toHaveLength(2);
     expect(starters("prose.ts")).toEqual([]);
     expect(starters("fork.ts")).toEqual([String(/\brunFork\b/)]);
-    expect(starters("daemon.ts")).toEqual([String(/\bforkDaemon\b/)]);
+    expect(starters("detached.ts")).toEqual([String(FORK_DETACH)]);
   });
 
   it("walks each entry once, and reads each file once for the whole suite", () => {

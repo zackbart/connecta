@@ -719,10 +719,11 @@ describe("operator admission gate", () => {
 
 describe("managed token secret lifetime", () => {
   it("drops an issued secret when the requesting identity changes", async () => {
-    const { store, fetchMock, changeSession } = await loadStore({
-      id: "a",
-      getToken: async () => "a",
-    });
+    const { store, fetchMock, changeSession } = await loadStore(
+      { id: "a", getToken: async () => "a" },
+      undefined,
+      "tokens",
+    );
     fetchMock.mockResolvedValueOnce(Response.json(uiData("a")));
     await store.boot();
     fetchMock.mockResolvedValueOnce(
@@ -1657,7 +1658,7 @@ describe("one generation fence per agent slot", () => {
 
   it("a late mutation success must not replace a newer list revision", async () => {
     const loaded = await loadStore({ id: "session", getToken: async () => "token" });
-    const { store, fetchMock, window } = loaded;
+    const { store, fetchMock } = loaded;
     await bootMaintainer(loaded);
     fetchMock.mockResolvedValueOnce(Response.json({ agents: [triageNone("r0")] }));
     await store.loadAccessTokens();
@@ -1672,13 +1673,12 @@ describe("one generation fence per agent slot", () => {
     await pending;
     const snapshot = store.getState();
     expect.soft(snapshot.unresolvedSlots.includes("triage") || snapshot.tokens[0]?.revision === "r2").toBe(true);
-    window.confirm = vi.fn(() => true);
     fetchMock.mockResolvedValueOnce(
       Response.json({ agent: { name: "triage", state: "revoked", revokedAt: NOW, revision: "r3" } }),
     );
     await store.revokeAgentToken("triage");
-    const last = writes(fetchMock).at(-1)!;
-    expect(last[1]?.body).not.toBe(JSON.stringify({ expect: "r1" }));
+    await store.confirmTokenAction();
+    expect(writes(fetchMock)).toHaveLength(1);
   });
 
   it.each([
@@ -1704,7 +1704,7 @@ describe("stale identities and superseded secrets stay bound to the request that
     mock.mock.calls.filter(([, init]) => ["POST", "DELETE"].includes((init as RequestInit | undefined)?.method ?? ""));
 
   it("an abandoned identity's completion must not leave a fresh identity's row silently actionable", async () => {
-    const loaded = await loadStore({ id: "a", getToken: async () => "a" });
+    const loaded = await loadStore({ id: "a", getToken: async () => "a" }, undefined, "tokens");
     const { store, fetchMock, changeSession } = loaded;
     await bootMaintainer(loaded);
     fetchMock.mockResolvedValueOnce(Response.json({ agents: [none] }));
@@ -2385,14 +2385,21 @@ describe("cached admission and scoped observations (#1113)", () => {
     await vi.advanceTimersByTimeAsync(16_000);
     expect(store.getState()).toMatchObject({ admissionValid: true, contractPhase: "ready" });
     expect(store.getState().data?.connectors.find((r) => r.id === "crm")?.status).toBe("auth_required");
-    pending.resolve(Response.json(row("notes")));
     await full;
-    await vi.advanceTimersByTimeAsync(0);
-    expect(store.getState().contract?.live.connectors.find((r) => r.id === "notes")?.status).toBe("ok");
+    const notesStatus = () => store.getState().contract?.live.connectors.find((r) => r.id === "notes")?.status;
+    expect(notesStatus()).toBe("ok");
+    fetchMock.mockImplementation(async (path: string) => Response.json(row(path.split("/").at(-1)!, "auth_required")));
     paths.length = 0;
-    await store.saveCredential("crm", { value: "secret" });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(paths).toEqual(["/ui/credentials/crm", "/ui/connectors/crm"]);
+    await store.saveCredential("notes", { value: "secret" });
+    await vi.waitFor(() => expect(notesStatus()).toBe("auth_required"));
+    expect(paths).toEqual(["/ui/credentials/notes", "/ui/connectors/notes"]);
+    let sweepSettled = false;
+    store.subscribe(() => {
+      sweepSettled = true;
+    });
+    pending.resolve(Response.json(row("notes", "error")));
+    await vi.waitFor(() => expect(sweepSettled).toBe(true));
+    expect(notesStatus()).toBe("auth_required");
   });
 
   it("polls concurrent OAuth returns independently and never reads config or healthy siblings", async () => {

@@ -1466,7 +1466,7 @@ describe("cloudflare() over a key", () => {
             ],
           },
         });
-      await connector.callTool(
+      const rendered = (await connector.callTool(
         "cloudflare_api_write",
         {
           method: "POST",
@@ -1474,7 +1474,18 @@ describe("cloudflare() over a key", () => {
           body: { url: "https://example.com" },
         },
         token(),
-      );
+      )) as any;
+      expect(rendered.data.meta).toEqual({
+        headers: { "content-type": "text/html", "set-cookie": "[redacted]", Authorization: "[redacted]" },
+        redirectChain: [
+          {
+            headers: [
+              { name: "Authorization", value: "[redacted]" },
+              { name: "Server", value: "nginx" },
+            ],
+          },
+        ],
+      });
       respond = () =>
         envelope([
           {

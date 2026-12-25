@@ -502,7 +502,7 @@ describe("live call services (B.1)", () => {
         });
         const scope = {};
         await view.getTools("crm", BASE, scope);
-        await view.statusFor("crm", BASE, scope);
+        await expect(view.statusFor("crm", BASE, scope)).resolves.toMatchObject({ state: "ok" });
         await connector.startAuth(view.contextFor("crm", BASE, scope));
       }
       expect(seen).toEqual([

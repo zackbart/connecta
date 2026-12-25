@@ -1358,6 +1358,10 @@ describe("the in-memory token cache", () => {
     expect(tokenCalls).toHaveLength(1);
     await labels(second, context(identity("bob")));
     expect(tokenCalls).toHaveLength(2);
+    const files = drive("files", { purpose: "Files", serviceAccount: owner, subject: "alice@org.example" });
+    apiReplies.push(() => Response.json({ files: [] }));
+    await files.callTool("search_files", {}, context(identity("alice")));
+    expect(tokenCalls).toHaveLength(3);
   });
 
   it("sends concurrent callers through one mint", WORKERS, async () => {
@@ -1695,7 +1699,7 @@ describe("Workspace served classification on unauthorized requests", () => {
       });
       expect(result.structuredContent).toMatchObject({
         ok: false,
-        error: { code: "connector_call_failed", retryable: false },
+        error: { code: "connector_call_failed", retryable: false, writeOutcome: "unknown" },
       });
       expect(apiCalls).toHaveLength(1);
       const paired = createMetaTools(

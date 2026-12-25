@@ -1410,7 +1410,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
     const f = await fixture({
       ttl: 60_000,
       scope: "public",
-      sharedCredential: true,
+      operatorShared: true,
       nextPage: { ttl, scope: "private" },
     });
     f.mode("paged");
@@ -1419,7 +1419,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
     await f.read(f.registry());
     await f.read(f.registry());
     expect(f.listings()).toBe(ttl === 0 ? 4 : 2);
-    await f.read(f.registry(), "b", "two");
+    await f.read(f.registry(), "b");
     expect(f.listings()).toBe(ttl === 0 ? 6 : 4);
     now += 1_001;
     await f.read(f.registry());

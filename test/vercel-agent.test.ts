@@ -637,7 +637,8 @@ describe("Vercel agent configuration and endpoint isolation", () => {
         agents: [{ name: "assistant", token: { state: "none" }, lastSeenAt: events[0]!.occurredAt }],
       });
       const recorded = JSON.stringify({ events, logs: Object.values(logger).flatMap((method) => method.mock.calls) });
-      for (const secret of [value, "team_assistant", "prj_assistant", "owner:assistant", "private upstream error"]) {
+      const { iss, aud } = claims();
+      for (const secret of [value, "team_assistant", "prj_assistant", "owner:assistant", iss, aud]) {
         expect(recorded).not.toContain(secret);
       }
     } finally {
