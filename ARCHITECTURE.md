@@ -166,7 +166,7 @@ response enters a stored key only through HMAC under the vault's
 `storageDigestKey()`. Without a vault the key is process-random: partitions
 stay exact, but no isolate reuses another's catalogs, verdicts or health
 records. A warm isolate also keeps validated catalogs as deeply frozen JSON
-under an 8 MiB budget, and per-slot revision hints so a warm read takes
+under a 16 MiB budget, and per-slot revision hints so a warm read takes
 manifest and chunks in one statement. Both hold no request context and are
 accepted only through the same fences as a cold read.
 

@@ -623,26 +623,44 @@ interface Manifest {
 const catalogStores = new WeakMap<KVStorage, string>();
 const validatedCatalogs = new Map<string, { value: CatalogResult; bytes: number }>();
 let validatedBytes = 0;
-const VALIDATED_BYTES = 8 * 1024 * 1024;
-function rememberValidated(key: string, value: CatalogResult, bytes: number): void {
+const VALIDATED_BYTES = 16 * 1024 * 1024;
+const [SLOT_BYTES, CONTAINER_BYTES, STRING_BYTES, NUMBER_BYTES, KEY_SHAPE_BYTES] = [8, 48, 32, 16, 120];
+const INTERNED_UNITS = 10;
+const twoByteText = /[\u0100-\uffff]/;
+function rememberValidated(key: string, value: CatalogResult, text: string): void {
   const retained = validatedCatalogs.get(key);
   if (retained) {
     validatedCatalogs.delete(key);
     validatedCatalogs.set(key, retained);
     return;
   }
-  bytes = bytes * 2 + key.length * 2 + 128;
-  if (bytes > VALIDATED_BYTES) return;
+  const unitBytes = twoByteText.test(text) ? 2 : 1;
+  const stringBytes = (item: string) => STRING_BYTES + item.length * unitBytes;
+  const interned = new Set<string>();
+  let bytes = key.length * 2 + 128;
   const pending: unknown[] = [value];
   while (pending.length) {
     const item = pending.pop();
-    if (!item || typeof item !== "object" || Object.isFrozen(item)) continue;
-    Object.freeze(item);
-    for (const child of Object.values(item)) {
-      bytes += 64;
-      if (bytes > VALIDATED_BYTES) return;
-      pending.push(child);
+    bytes += SLOT_BYTES;
+    if (typeof item === "string") {
+      if (item.length > INTERNED_UNITS) bytes += stringBytes(item);
+      else if (!interned.has(item)) {
+        interned.add(item);
+        bytes += stringBytes(item);
+      }
+    } else if (typeof item === "number") {
+      if (!Number.isInteger(item)) bytes += NUMBER_BYTES;
+    } else if (item && typeof item === "object") {
+      bytes += CONTAINER_BYTES;
+      Object.freeze(item);
+      for (const name of Array.isArray(item) ? [] : Object.keys(item))
+        if (!interned.has(name)) {
+          interned.add(name);
+          bytes += stringBytes(name) + KEY_SHAPE_BYTES;
+        }
+      for (const child of Object.values(item)) pending.push(child);
     }
+    if (bytes > VALIDATED_BYTES) return;
   }
   for (const [oldest, entry] of validatedCatalogs) {
     if (validatedBytes + bytes <= VALIDATED_BYTES) break;
@@ -1365,7 +1383,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             const clean = intake(ctx, method, accepted, true);
             trace?.record("catalog.intake");
             trace?.record("catalog.chunks", 0, fingerprint.byteLength, 0, 0, m.chunkCount);
-            rememberValidated(reuseKey, accepted, fingerprint.byteLength);
+            rememberValidated(reuseKey, accepted, value);
             if (m.expiresAt <= Date.now()) {
               trace?.record("catalog.cache.expired");
               if (method === "tools/list" && (!staleTools || staleTools.manifest.fetchedAt < m.fetchedAt))

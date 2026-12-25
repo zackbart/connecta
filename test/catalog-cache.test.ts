@@ -5438,7 +5438,7 @@ it(
 );
 
 it("evicts the least recently used validated catalog at the byte budget", { tags: ["workers"] }, async () => {
-  const read = await publicCatalogReader("x".repeat(1400 * 1024));
+  const read = await publicCatalogReader("x".repeat(5600 * 1024));
   const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
   const validates = async (owner: string) => {
     const before = validate.mock.calls.length;
@@ -5459,7 +5459,10 @@ it(
   async () => {
     const read = await publicCatalogReader(
       "",
-      Array.from({ length: 30_000 }, (_, index) => ({ name: `t${index}`, inputSchema: { type: "object" as const } })),
+      Array.from({ length: 30_000 }, (_, index) => ({
+        name: `t${index}`,
+        inputSchema: { type: "object" as const, enum: Array.from({ length: 8 }, () => ({})) },
+      })),
     );
     const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
     expect(await read("alice")).toBeDefined();
