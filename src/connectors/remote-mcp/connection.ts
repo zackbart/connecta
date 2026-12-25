@@ -61,7 +61,7 @@ export interface ConnectionState {
   scope: Scope.Closeable;
   closing: Promise<void> | null;
   readonly cleanup: Set<Promise<void>>;
-  readonly defer: ConnectorContext["defer"];
+  defer: ConnectorContext["defer"];
   lease: Scope.Closeable | null;
   client: Client | null;
   transport: Transport | null;
@@ -211,7 +211,7 @@ export function remoteMcpConnection(
         scope: Scope.makeUnsafe(),
         closing: null,
         cleanup: new Set(),
-        defer: ctx.defer,
+        defer: undefined,
         lease: null,
         client: null,
         transport: null,
@@ -232,6 +232,7 @@ export function remoteMcpConnection(
         retire(owned);
       });
     }
+    state.defer ??= ctx.defer;
     return state;
   };
 

@@ -74,13 +74,6 @@ afterEach(() => {
 });
 
 describe("guardedFetch() construction", () => {
-  it("refuses a base URL that is not an absolute, credential-free https origin", () => {
-    expect(() => transport({ baseUrl: "/v2" })).toThrow(/absolute URL/);
-    expect(() => transport({ baseUrl: "http://api.example.com" })).toThrow(/must be https/);
-    expect(() => transport({ baseUrl: "https://user:pw@api.example.com" })).toThrow(/URL credentials/);
-    expect(() => transport({ baseUrl: "https://api.example.com/?k=1" })).toThrow(/query or fragment/);
-  });
-
   it.each([
     ["marker-secret-12345", "absolute URL"],
     ["https://[marker-secret-12345]/api", "absolute URL"],

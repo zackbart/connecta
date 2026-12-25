@@ -5,17 +5,11 @@ import type {
   OperatorConnectorPoolCell,
   OperatorMember,
   OperatorMemberConnector,
-  OperatorMemberManage,
   OperatorPoolV2,
   OperatorRootEndpoint,
   OperatorUiContractV2,
 } from "../../src/operator-ui/contract.js";
 import type { ConnectaConfigDescription, DescribedConnector, DescribedLimit } from "../../src/describe-config.js";
-import {
-  memberViewExpectation,
-  type MemberPartition,
-  type MemberViewSource,
-} from "../helpers/operator-member-view.js";
 
 const NOW = "2026-10-08T12:00:00.000Z";
 const EARLIER = "2026-10-01T09:30:00.000Z";
@@ -371,48 +365,3 @@ export const OPERATOR_V2_MEMBER = {
   connectors: memberConnectors,
   you: { interactive: true, viewerKey: "opaque-viewer" },
 } satisfies OperatorUiContractV2;
-
-const notesSlot = config.connectors.find((c) => c.id === "notes")!.credential!;
-
-const manage = {
-  slack: { kind: "oauth", actions: ["connect", "restart", "disconnect"] },
-  calendar: { kind: "oauth", actions: ["disconnect"] },
-} satisfies Record<string, OperatorMemberManage>;
-const notesManage = (stored: boolean): OperatorMemberManage => ({
-  kind: "credential",
-  label: notesSlot.label,
-  fields: notesSlot.fields!,
-  actions: stored ? ["save", "test", "clear"] : ["save"],
-});
-
-export const OPERATOR_V2_PARTITIONS = {
-  user_lin: {
-    slack: { state: "ok" },
-    notes: { state: "credential_required", problem: "credential_required" },
-    calendar: { state: "ok" },
-  },
-  user_ines: {
-    slack: { state: "auth_required", problem: "oauth_required" },
-    notes: { state: "ok" },
-    calendar: { state: "ok" },
-  },
-} satisfies Record<string, Record<"slack" | "notes" | "calendar", MemberPartition["connection"]>>;
-
-export function operatorV2MemberSource(id: keyof typeof OPERATOR_V2_PARTITIONS): MemberViewSource {
-  const connections: Record<"slack" | "notes" | "calendar", MemberPartition["connection"]> =
-    OPERATOR_V2_PARTITIONS[id];
-  const manages = { ...manage, notes: notesManage(connections.notes.state === "ok") };
-  const partition = (connector: keyof typeof manages): MemberPartition => ({
-    connection: { ...connections[connector] },
-    manage: structuredClone(manages[connector]),
-  });
-  return {
-    member: { namespace: CLERK, id },
-    pools: structuredClone(pools),
-    connectors: structuredClone(config.connectors),
-    catalog: OPERATOR_V2_MAINTAINER.live.connectors.flatMap((connector) => connector.tools),
-    personal: { slack: partition("slack"), notes: partition("notes"), calendar: partition("calendar") },
-  };
-}
-
-export const OPERATOR_V2_MEMBER_EXPECTED = memberViewExpectation(operatorV2MemberSource("user_lin"));

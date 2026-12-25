@@ -1822,13 +1822,21 @@ it(
         return inner.set(key, value, opts);
       },
     };
-    const { connecta } = await deployment(connector, { logger, storage, auth: signedPeople() });
+    const { connecta } = await deployment(connector, {
+      logger,
+      storage,
+      auth: signedPeople(),
+      executor: scriptedExecutor(async (fns) => fns.call!("notes.whoami", { mode: "echo" })),
+    });
     try {
       const results = [];
       for (const mode of ["echo", "reject", "fail"]) {
         results.push(await callOver(connecta, "alice", "call_tool", { address: "notes.whoami", args: { mode } }));
       }
+      const sentBeforeProgram = downstream.calls().length;
       results.push(await callOver(connecta, "alice", "execute_code", { code: "return 1" }));
+      expect(results[3].isError).toBeFalsy();
+      expect(downstream.calls().length).toBeGreaterThan(sentBeforeProgram);
       expect(results[0].isError).toBeFalsy();
       expect(results[1].isError).toBe(true);
       expect(JSON.stringify(results[1])).toContain("rejected the credential forwarded for this caller");

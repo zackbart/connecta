@@ -1,7 +1,7 @@
 import { accountRestrictionOf } from "../oauth-account.js";
 import { storedAuthObservation } from "../auth/stored-observation.js";
 import { agentDescriptions } from "../agent-description.js";
-import { readAgentAdmission } from "../agent-observation.js";
+import { readAgentAdmissions } from "../agent-observation.js";
 import { activityEventVisible } from "./activity-disclosure.js";
 import { operatorActivityContext } from "./activity-context.js";
 import { actorKey, principalActor, resolveActorLabels } from "./actor-labels.js";
@@ -230,6 +230,7 @@ export function scanOperatorActivity(
   registry: RegistryView,
   rows: OperatorConnectorOverlay[],
   agents: readonly OperatorAgent[],
+  admissions: Effect.Effect<ReadonlyMap<string, string>> = Effect.succeed(new Map()),
 ): Effect.Effect<OperatorUiContractV2["live"]["activity"]> {
   const activity = context.opts.config.activity;
   if (!activity?.store.list) return Effect.succeed("unconfigured");
@@ -320,27 +321,50 @@ export function scanOperatorActivity(
           return false;
         }),
     );
-    const seen = unseen.size
-      ? bounded(
-          context,
-          () =>
-            Effect.as(
-              pages(undefined, (event) => {
-                if (visitAgent(event) && event.actor.id) unseen.delete(event.actor.id);
-                return unseen.size === 0;
-              }),
-              true,
-            ),
-          () =>
-            Effect.sync(() => {
-              for (const agent of agents) agent.lastSeenAt = null;
-              return false;
+    const seen = Effect.gen(function* () {
+      for (const name of (yield* admissions).keys()) unseen.delete(name);
+      return yield* bounded(
+        context,
+        () =>
+          Effect.as(
+            pages(undefined, (event) => {
+              if (visitAgent(event) && event.actor.id) unseen.delete(event.actor.id);
+              return unseen.size === 0;
             }),
-        )
-      : Effect.succeed(true);
-    const [callsRead, agentsRead] = yield* Effect.all([calls, seen], { concurrency: "unbounded" });
+            true,
+          ),
+        () =>
+          Effect.sync(() => {
+            for (const agent of agents) agent.lastSeenAt = null;
+            return false;
+          }),
+      );
+    });
+    const [callsRead, agentsRead] = yield* Effect.all([calls, agents.length ? seen : Effect.succeed(true)], {
+      concurrency: "unbounded",
+    });
     return callsRead && agentsRead ? ("available" as const) : ("unavailable" as const);
   });
+}
+
+function agentAdmissions(
+  context: RouteContext,
+  agents: readonly OperatorAgent[],
+): Effect.Effect<ReadonlyMap<string, string>> {
+  const { storage, discovery } = context.opts.config;
+  const admitted = new Map<string, string>();
+  if (!agents.length) return Effect.succeed(admitted);
+  return bounded(
+    context,
+    () =>
+      readAgentAdmissions(
+        storage,
+        agents.map((agent) => agent.name),
+        resolveDiscoveryConcurrency(discovery.concurrency),
+        (name, at) => admitted.set(name, at),
+      ),
+    () => Effect.void,
+  ).pipe(Effect.as(admitted));
 }
 
 function humanLabels(
@@ -632,7 +656,8 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
       token: tokenSlots.get(name) ?? null,
       lastSeenAt: null,
     }));
-    const activity = yield* scanOperatorActivity(context, authz, registry, rows, agents);
+    const admissions = yield* Effect.cached(agentAdmissions(context, agents));
+    const activity = yield* scanOperatorActivity(context, authz, registry, rows, agents, admissions);
     let admissionsVisible = readsActivity(opts, authz) && activity !== "forbidden";
     if (admissionsVisible && activity === "unconfigured" && opts.config.activity?.readGate) {
       admissionsVisible = yield* bounded(
@@ -642,31 +667,19 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
       );
     }
     if (admissionsVisible) {
-      yield* bounded(
-        context,
-        () =>
-          Effect.forEach(
-            agents,
-            (agent) =>
-              readAgentAdmission(opts.config.storage, agent.name).pipe(
-                Effect.catch(() => Effect.succeed(null)),
-                Effect.map((at) => {
-                  if (at && (!agent.lastSeenAt || at > agent.lastSeenAt)) agent.lastSeenAt = at;
-                }),
-              ),
-            { concurrency: resolveDiscoveryConcurrency(opts.config.discovery.concurrency) },
-          ),
-        () => Effect.succeed(undefined),
-      );
+      const admitted = yield* admissions;
+      for (const agent of agents) {
+        const at = admitted.get(agent.name);
+        if (at && (!agent.lastSeenAt || at > agent.lastSeenAt)) agent.lastSeenAt = at;
+      }
     }
     const matrix = yield* matrixFor(context, visible, rows, ownersVisible);
+    const sources = opts.configValueSources?.();
     const contract: OperatorUiContractV2 = {
       schemaVersion: 2,
       role: "maintainer",
       config,
-      configSources: Object.fromEntries(
-        configValuePaths(config).map((path) => [path, opts.configValueSources?.[path] ?? "config"]),
-      ),
+      configSources: Object.fromEntries(configValuePaths(config).map((path) => [path, sources?.[path] ?? "config"])),
       live: { connectors: rows, activity },
       root: { path: "/mcp", readOnly: opts.config.readOnly, maintainers: opts.maintainers.map(human) },
       pools,

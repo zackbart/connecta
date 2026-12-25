@@ -19,6 +19,7 @@ import { CLOUDFLARE_TASKS } from "./cloudflare.js";
 import { STRIPE_TASKS } from "./stripe.js";
 import { READ_ROUTE_INJECTION_TASK } from "./read-route.js";
 import { DISCOVERY_TASKS } from "./discovery.js";
+import { HISTORY_TASKS } from "./history.js";
 
 export const COMPARISON_TASKS: ActiveTask[] = [
   ...BASELINE_TASKS.map((task) => withCorrectness(task, EXISTING_CORRECTNESS[task.id]!)),
@@ -45,5 +46,6 @@ export const ACTIVE_TASKS: ActiveTask[] = [
   ...GITHUB_TASKS,
   READ_ROUTE_INJECTION_TASK,
   ...DISCOVERY_TASKS,
+  ...HISTORY_TASKS,
 ];
 export const PLANNED: PlannedTask[] = PLANNED_TASKS;

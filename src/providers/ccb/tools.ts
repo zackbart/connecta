@@ -6,6 +6,7 @@ import { checked } from "../_shared/rest/kit.js";
 import { refuseWithheldValues } from "../_shared/rest/value-safety.js";
 import { Refusal } from "../../http/errors.js";
 import { Integer, isMinChars, isMaxChars } from "../../http/json-schema.js";
+import { Budget } from "../../http/services.js";
 import { read, list } from "../../http/tools.js";
 import type { Connection } from "../../http/vendor.js";
 import type { CcbOptions } from "./index.js";
@@ -186,7 +187,6 @@ function projectOccurrence(value: unknown): JsonRecord {
 
 function projectEvent(value: unknown): JsonRecord {
   const row = asRecord(value);
-  const attendance = asRecord(row["attendance"]);
   return compact({
     id: row["id"],
     name: row["name"],
@@ -200,13 +200,6 @@ function projectEvent(value: unknown): JsonRecord {
     address: address(row["address"]),
     guestCounts: present(compact({ ...asRecord(row["guest_counts"]) })),
     group: ref(row["group"]),
-    attendance: present(
-      compact({
-        status: attendance["status"],
-        totalAttendance: attendance["total_attendance"],
-        visitors: attendance["visitors"],
-      }),
-    ),
   });
 }
 
@@ -832,17 +825,29 @@ export function ccbTools({
           }),
         ),
         "withAttendance": Schema.optionalKey(
-          Schema.Boolean.annotate({ description: "Add attendance totals for the occurrence." }),
+          Schema.Boolean.annotate({ description: "Add attendance totals for the occurrence, which must be given." }),
         ),
       }),
       output: EVENT_SCHEMA,
       fields: true,
       run: (args) =>
         Effect.gen(function* () {
-          return yield* one(`/events/${id(args["eventId"])}`, projectEvent, {
-            occurrence: compactDate(args["occurrence"]),
-            attendance_info: args["withAttendance"],
-          });
+          const path = `/events/${id(args["eventId"])}`;
+          const occurrence = compactDate(args["occurrence"]);
+          if (args["withAttendance"] && !occurrence)
+            return yield* fail(
+              new ConnectorCallError("invalid_args", "withAttendance needs an occurrence; totals belong to one date."),
+            );
+          const event = yield* one(path, projectEvent, { occurrence });
+          if (!args["withAttendance"]) return event;
+          yield* (yield* Budget).charge.pipe(
+            Effect.catch((error) => (error instanceof ConnectorCallError ? fail(error) : Effect.die(error))),
+          );
+          const { status, totalAttendance, visitors } = yield* one(
+            `${path}/attendance/${occurrence}`,
+            projectAttendance,
+          );
+          return compact({ ...event, attendance: present(compact({ status, totalAttendance, visitors })) });
         }),
     }),
     read(connection, {

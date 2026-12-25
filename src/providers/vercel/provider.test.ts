@@ -87,9 +87,9 @@ describe("vercel() over an access token", () => {
     expect((await call(connector, "get_runtime_logs", { projectId: "web", deploymentId: "dpl_1" })).logs[0].text).toBe(
       expected,
     );
-    respond = () => Response.json([{ type: "stdout", payload: { text: "x".repeat(3900) + input } }]);
+    respond = () => Response.json([{ type: "stdout", payload: { text: "x".repeat(3908) + input } }]);
     const long = await call(connector, "get_deployment_build_logs", { deploymentId: "dpl_1" });
-    expect(JSON.stringify(long)).not.toMatch(/PRIVATE_SIG|PRIVATE_CREDENTIAL/);
+    expect(long.events[0].text).toBe(("x".repeat(3908) + expected).slice(0, 4000));
   });
 
   it("INV-1 INV-5: redacts arbitrary daemon probe header values and internal endpoint ciphertext before fields (#890)", async () => {
@@ -909,7 +909,14 @@ describe("vercel() with a deployment team pin", () => {
       ["get_deployment_build_logs", { deploymentId: "dpl_web", teamId: null }],
       ["get_runtime_logs", { projectId: "web", deploymentId: "dpl_web", teamId: "team_bob" }],
       ["vercel_api_upload", { method: "POST", path: "/v2/files", query: { teamId: "team_bob" }, textBody: "hello" }],
-      ["vercel_api_write", { method: "PUT", path: "/v1/bulk-redirects", body: { teamId: "team_bob", redirects: [] } }],
+      [
+        "vercel_api_write",
+        {
+          method: "PUT",
+          path: "/v1/bulk-redirects",
+          body: { projectId: "web", teamId: "team_bob", redirects: [] },
+        },
+      ],
     ];
     for (const [name, args] of cases) {
       await expect(call(name, args)).rejects.toMatchObject({
@@ -920,19 +927,21 @@ describe("vercel() with a deployment team pin", () => {
   });
 
   it("INV-2: refuses global/account escapes and unprovable ownership before an affected write", async () => {
-    for (const [method, path] of [
+    const escapes: Array<[string, string, Record<string, unknown>?]> = [
       ["GET", "/v2/user"],
-      ["POST", "/v1/teams"],
-      ["GET", "/storage/stores/blob"],
-      ["POST", "/v2/observability/query"],
-    ]) {
+      ["POST", "/v1/teams", { slug: "x" }],
+      ["GET", "/storage/stores/store_x"],
+      ["POST", "/v2/observability/query", { metric: "requests", scope: {} }],
+    ];
+    for (const [method, path, body] of escapes) {
       await expect(
         call(method === "GET" || path === "/v2/observability/query" ? "vercel_api_read" : "vercel_api_write", {
           method,
           path,
-          body: method === "POST" ? {} : undefined,
+          ...(body ? { body } : {}),
         }),
-      ).rejects.toBeDefined();
+        path,
+      ).rejects.toMatchObject({ code: "provider_permission_denied" });
     }
     expect(sent).toEqual([]);
     for (const project of [{ id: "prj_bob", accountId: "team_bob" }, { accountId: "team_bob" }]) {

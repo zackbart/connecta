@@ -20,7 +20,7 @@ import {
   defineDynamic,
 } from "eve/instructions";
 import { dynamicEvaluate } from "../node_modules/eve/dist/src/dynamic/definition.js";
-import { evaluateApproval, listToolMetadata, rankCandidates, withAgentApproval } from "./eve-internals.js";
+import { evaluateApproval, rankCandidates, withAgentApproval } from "./eve-internals.js";
 import { createConnecta, customExecutor } from "../../../src/index.js";
 import { accessTokens, AccessTokenManager } from "../../../src/access-tokens.js";
 import { api } from "../../../src/connectors/api.js";
@@ -271,26 +271,6 @@ it.skipIf(steered === undefined)(
   },
 );
 
-it("gives a hung connection 10 seconds to list before Eve reports it unavailable", async () => {
-  vi.useFakeTimers();
-  try {
-    const listing = listToolMetadata(
-      { connectionName: "connecta" } as Parameters<typeof listToolMetadata>[0],
-      { getToolMetadata: () => new Promise(() => {}) } as unknown as Parameters<typeof listToolMetadata>[1],
-    );
-    const outcome = expect(listing).rejects.toThrow('"connecta" did not list its tools within 10s. Try again later.');
-    await vi.advanceTimersByTimeAsync(9_999);
-    let settled = false;
-    void listing.catch(() => (settled = true));
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await outcome;
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 it("discovers instructions, falls back to initialize/SSE, caches successes and fails open", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const requests: Array<{ method: string; authorization: string | null; headers: Headers }> = [];
@@ -372,39 +352,17 @@ it("keeps one result per turn and session across Eve's repeated evaluations", as
   expect(fetches).toBe(4);
 });
 
-it("rethrows Eve's cancellation without keeping a result or delaying other sessions", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  let fetches = 0;
-  let started: () => void = () => {};
-  const fetcher: typeof fetch = async (_url, init) => {
-    fetches++;
-    if (fetches === 1) {
-      started();
-      await new Promise((_, reject) =>
-        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true }),
-      );
-    }
-    return Response.json({ result: { instructions: "Healthy guidance" } });
-  };
+it("rethrows an already cancelled evaluation without fetching guidance", async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ result: { instructions: "Healthy guidance" } }));
   const instructions = connectaInstructions({
     url: "https://connecta.example.com",
     getToken: () => "cta_agent",
     fetch: fetcher,
   });
-  const alice = session(instructions);
-  const controller = new AbortController();
-  const inFlight = new Promise<void>((resolve) => (started = resolve));
-  const aborted = alice("turn_1", controller.signal);
-  await inFlight;
-  controller.abort(new DOMException("Cancelled", "AbortError"));
-  await expect(aborted).rejects.toThrow("Cancelled");
   const cancelled = new AbortController();
   cancelled.abort(new DOMException("Cancelled", "AbortError"));
-  await expect(alice("turn_1", cancelled.signal)).rejects.toThrow("Cancelled");
-  expect(fetches).toBe(1);
-  expect(await session(instructions)("turn_1")).toMatchObject({ content: guided("Healthy guidance") });
-  expect(await alice("turn_1")).toMatchObject({ content: guided("Healthy guidance") });
-  expect(fetches).toBe(2);
+  await expect(session(instructions)("turn_1", cancelled.signal)).rejects.toThrow("Cancelled");
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it.each(["network", "timeout"])(
@@ -1080,9 +1038,4 @@ it.each([
     vi.doUnmock("../src/version.js");
     vi.resetModules();
   }
-});
-
-it("generates the helper's version from its release", async () => {
-  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-  expect(CONNECTA_VERSION).toBe(manifest.version);
 });

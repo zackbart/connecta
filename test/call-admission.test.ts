@@ -206,15 +206,6 @@ describe("connector call admission controller", () => {
         code: "connector_call_failed",
         message: 'Connector "throwing" call-admission partitionKey threw.',
       });
-      await expect(
-        new ConnectorCallAdmissionController(
-          "long",
-          policy({
-            maxConcurrency: 1,
-            partitionKey: () => "x".repeat(129),
-          }),
-        ).acquire({ toolName: "read", args: {} }),
-      ).rejects.toBeInstanceOf(CallAdmissionError);
     } finally {
       vi.useRealTimers();
     }

@@ -477,6 +477,7 @@ describe("repairing error envelopes", () => {
       expect(outcome.ok).toBe(false);
       if (!outcome.ok) {
         expect(outcome.error.nextAction).toMatchObject({ action: "contact_operator" });
+        expect(JSON.stringify(outcome.error.nextAction)).not.toContain("raw-downstream-marker");
       }
       const search = await new CatalogService(registry, BASE).search({ connector: "notes" });
       expect(JSON.stringify(search)).not.toContain("raw-downstream-marker");

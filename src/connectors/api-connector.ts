@@ -512,7 +512,13 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
     id,
     ...defined({ title: opts.title }),
     kind: "api",
-    describe: () => ({ source: { kind: "api" }, auth, tools: describedTools(defs) }),
+    describe: () => ({
+      source: { kind: "api" },
+      auth,
+      get tools() {
+        return describedTools(defs);
+      },
+    }),
     ...defined({
       description: opts.description,
       authScope: opts.authScope,

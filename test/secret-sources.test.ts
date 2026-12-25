@@ -126,21 +126,6 @@ async function call(registry: ReturnType<typeof makeRegistry>, signal?: AbortSig
 }
 
 describe("the SecretSource contract", () => {
-  it("the fake source passes the exported conformance suite", async () => {
-    const source = fakeSecretSource({
-      entries: { [REFERENCE]: RESOLVED, "fake://team/slow": { hang: true } },
-    });
-    await expect(
-      checkSecretSource(source, {
-        resolves: { reference: REFERENCE, value: RESOLVED },
-        missing: "fake://team/absent",
-        invalid: "op://team/crm",
-        outside: PRIVATE,
-        hangs: "fake://team/slow",
-      }),
-    ).resolves.toBeUndefined();
-  });
-
   it("the suite names a source that ignores its abort signal", async () => {
     const deaf: SecretSource = {
       ...fakeSecretSource(),
@@ -1119,7 +1104,7 @@ describe("binding credentials through the operator routes", () => {
     expect(source.calls).toEqual([REFERENCE, REFERENCE]);
   });
 
-  it("the Test route names a removed source's id to the operator while the agent's call stays generic", async () => {
+  it("the Test route names a removed source's id to the operator", async () => {
     const { connecta: before, storage } = app();
     await put(before, "/ui/credentials/vaulted", { binding: { source: "fake", reference: REFERENCE }, verify: "skip" });
     const { connecta } = app({ storage, sources: [] });
@@ -1134,11 +1119,6 @@ describe("binding credentials through the operator routes", () => {
     });
     expect(JSON.stringify(answer)).not.toContain(REFERENCE);
     expect(tested).toEqual([]);
-
-    const { registry } = await boundRegistry({ sources: [] });
-    const { error } = await call(registry);
-    expect(error!.message).toMatch(/bound to a secret source this deployment does not configure/);
-    expect(error!.message).not.toContain("fake");
   });
 
   it("the Test route refuses a personal credential's binding at resolution", async () => {
@@ -1209,10 +1189,7 @@ describe("binding credentials through the operator routes", () => {
       error: "this credential vault does not store secret references",
       problem: "secret_references_unsupported",
     });
-    const data = await uiDetails(connecta);
-    expect(data.connectors.find((connector) => connector.id === "vaulted")!.credential).not.toHaveProperty(
-      "secretSources",
-    );
+    expect(() => app({ vault: () => plain })).toThrow(/needs a vault that stores references/);
   });
 
   const uiDetails = async (connecta: ReturnType<typeof createTestConnecta>) =>

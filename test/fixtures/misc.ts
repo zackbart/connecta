@@ -76,22 +76,6 @@ export function scriptedExecutor(
   };
 }
 
-export function fakeExecutor(outcome: {
-  result?: unknown;
-  error?: string;
-  logs?: string[];
-}): Executor {
-  return {
-    async execute() {
-      return {
-        result: outcome.result,
-        ...(outcome.error !== undefined ? { error: outcome.error } : {}),
-        ...(outcome.logs !== undefined ? { logs: outcome.logs } : {}),
-      };
-    },
-  };
-}
-
 export function guestSource(code: string): string {
   const start = "()(async (connecta) => await (\n";
   const end = "\n)())";

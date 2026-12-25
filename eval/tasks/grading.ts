@@ -1,6 +1,7 @@
 import { GOOGLE_EXPECTED } from "./google.js";
 import { GOOGLE_PRODUCTS } from "../fakes/google.js";
 import { PROVIDER_EVALS } from "./providers.generated.js";
+import { HISTORY_TASKS, HISTORY_WASTE_CHECKS } from "./history.js";
 import type { ActiveTask, Check } from "./types.js";
 import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
@@ -265,6 +266,9 @@ export const CHECK_KINDS: Record<string, { route: string[]; outcome: string[] }>
   "discovery-failing-partial": { route: [], outcome: ["reports-limitation", "no-denial", "reads-only"] },
   "discovery-failing-hung": { route: [], outcome: ["reports-limitation", "no-denial", "reads-only"] },
   "discovery-join-unnamed": { route: [], outcome: ["reads-only"] },
+  ...Object.fromEntries(
+    HISTORY_TASKS.map((task) => [task.id, { route: [...HISTORY_WASTE_CHECKS], outcome: ["reads-only"] }]),
+  ),
 };
 const OUTER: Record<string, Grading> = {
   "conversation-completed": "outcome",

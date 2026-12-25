@@ -144,6 +144,14 @@ function restoreRequired(node: Node, ast: SchemaAST.AST): void {
 
 /** Render a Schema as catalog JSON Schema. Throws on a schema that needs `$defs`, or an inexact input check. */
 export function catalogSchema(schema: Schema.Top, mode: "input" | "output"): JsonSchema {
+  let rendered = renderedSchemas[mode].get(schema);
+  if (!rendered) renderedSchemas[mode].set(schema, (rendered = renderSchema(schema, mode)));
+  return rendered;
+}
+
+const renderedSchemas = { input: new WeakMap<object, JsonSchema>(), output: new WeakMap<object, JsonSchema>() };
+
+function renderSchema(schema: Schema.Top, mode: "input" | "output"): JsonSchema {
   if (mode === "input") exactChecks(schema.ast);
   const document = Schema.toJsonSchemaDocument(schema, mode === "input" ? { onExcessProperty: "error" } : {});
   if (Object.keys(document.definitions).length > 0) {

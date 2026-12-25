@@ -3,51 +3,6 @@ import type { JsonSchema } from "../../src/types.js";
 
 const DRAFT = "https://json-schema.org/draft/2020-12/schema";
 
-export const LINEAR_LIST_ISSUES: JsonSchema = {
-  type: "object",
-  properties: {
-    limit: { default: 50, description: "Max results (default 50, max 250)", type: "number", maximum: 250 },
-    cursor: { description: "Next page cursor", type: "string" },
-    orderBy: { default: "updatedAt", description: "Sort: createdAt | updatedAt", type: "string", enum: ["createdAt", "updatedAt"] },
-    query: { description: "Search issue title or description. Cannot be combined with customView", type: "string" },
-    customView: { description: "Saved view ID, URL, slug, or exact name.", type: "string", minLength: 1 },
-    team: { description: "Team name or ID", type: "string" },
-    state: { description: "State type, name, or ID", type: "string" },
-    cycle: { description: "Cycle name, number, or ID", type: "string" },
-    label: { description: "Label name or ID", type: "string" },
-    assignee: { description: "User ID, name, email, or \"me\"", type: ["string", "null"] },
-    creator: { description: "User ID, name, email, or \"me\"", type: "string" },
-    delegate: { description: "Agent name or ID.", type: "string" },
-    project: { description: "Project name, ID, identifier (e.g., P-ENG-123), or slug", type: "string" },
-    release: { description: "Release ID or slug", type: "string" },
-    priority: { description: "0=None, 1=Urgent, 2=High, 3=Medium, 4=Low", type: "number" },
-    parentId: { description: "Parent issue ID or identifier (e.g., LIN-123)", type: "string" },
-    fields: {
-      description: "Fields to include in each result. `id` is always included.",
-      type: "array",
-      items: {
-        type: "string",
-        enum: [
-          "id", "uuid", "title", "description", "projectMilestone", "priority",
-          "estimate", "url", "gitBranchName", "createdAt", "updatedAt",
-          "archivedAt", "completedAt", "startedAt", "canceledAt",
-          "startedTriageAt", "triagedAt", "dueDate", "slaStartedAt",
-          "slaMediumRiskAt", "slaHighRiskAt", "slaBreachesAt", "slaType",
-          "status", "statusType", "labels", "triageIntel", "createdBy",
-          "createdById", "assignee", "assigneeId", "delegate", "delegateId",
-          "project", "projectId", "parentId", "team", "teamId", "cycleId",
-        ],
-      },
-    },
-    createdAt: { description: "Created after: ISO-8601 date/duration (e.g., -P1D)", type: "string" },
-    updatedAt: { description: "Updated after: ISO-8601 date/duration (e.g., -P1D)", type: "string" },
-    triagedAt: { description: "Left triage after: ISO-8601 date/duration (e.g., -P1D).", type: "string" },
-    includeArchived: { default: false, description: "Include archived items", type: "boolean" },
-  },
-  $schema: DRAFT,
-  additionalProperties: false,
-};
-
 export const LINEAR_LIST_ISSUE_STATUSES: JsonSchema = {
   type: "object",
   properties: { team: { type: "string", description: "Team name or ID" } },
@@ -152,60 +107,6 @@ export const STRIPE_LIST_ACCOUNTS_OUTPUT: JsonSchema = {
   },
   required: ["accounts"],
 };
-
-export const STRIPE_IMPLEMENTATION_PLANNER: JsonSchema = {
-  type: "object",
-  properties: {
-    guide_id: { description: "ONLY pass a guide_id that was returned by a previous call to this tool.", type: "string" },
-    message: { description: "For new guides: describe the use case or business requirements.", type: "string" },
-    accept: { description: "Set to true when returning the completed decision trees.", type: "boolean" },
-    selected_leaf_nodes: { type: "array", items: { type: "string" }, description: "The IDs of all terminal leaves reached." },
-    stripe_context: { type: "string", description: "The account to target for this request." },
-    livemode: { type: "boolean", description: "Whether to operate in livemode (true) or test mode/ sandbox (false)." },
-  },
-  required: ["stripe_context", "livemode"],
-};
-
-export const REVENUECAT_LIST_SUBSCRIPTIONS: JsonSchema = {
-  type: "object",
-  properties: {
-    project_id: { type: "string", maxLength: 255, description: "ID of the project" },
-    customer_id: { type: "string", minLength: 1, maxLength: 1500, description: "ID of the customer" },
-    environment: { type: "string", enum: ["sandbox", "production"], description: "Filter by environment, omit to include both." },
-    starting_after: { type: "string", description: "Pagination cursor." },
-    limit: { default: 20, type: "integer", minimum: -9007199254740991, maximum: 9007199254740991, description: "Maximum number of items to return per page." },
-    expand: {
-      type: "array",
-      items: { type: "string", enum: ["items.redemption"] },
-      description: "Specifies which fields in the response should be expanded.\n Accepted values are: `items.redemption`.",
-    },
-  },
-  required: ["project_id", "customer_id"],
-  $schema: DRAFT,
-};
-
-export const PROVIDER_CORPUS: ReadonlyArray<{
-  address: string;
-  input: JsonSchema;
-  output?: JsonSchema;
-}> = [
-  { address: "linear.list_issues", input: LINEAR_LIST_ISSUES },
-  { address: "linear.list_issue_statuses", input: LINEAR_LIST_ISSUE_STATUSES },
-  { address: "linear.save_issue", input: LINEAR_SAVE_ISSUE },
-  {
-    address: "stripe.list_available_accounts_or_orgs",
-    input: STRIPE_LIST_ACCOUNTS_INPUT,
-    output: STRIPE_LIST_ACCOUNTS_OUTPUT,
-  },
-  {
-    address: "stripe.stripe_implementation_planner",
-    input: STRIPE_IMPLEMENTATION_PLANNER,
-  },
-  {
-    address: "revenuecat.list-subscriptions",
-    input: REVENUECAT_LIST_SUBSCRIPTIONS,
-  },
-];
 
 function nested(depth: number): JsonSchema {
   let schema: JsonSchema = { type: "string" };

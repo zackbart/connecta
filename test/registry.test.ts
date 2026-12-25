@@ -10,6 +10,7 @@ import { Registry, resolveMaxResultBytes, splitAddress } from "../src/registry.j
 import { memoryStorage } from "../src/storage/memory.js";
 import type { AuthenticatedIdentity, Connector, ConnectorStatus, KVStorage, Logger, ToolDef } from "../src/types.js";
 import { tagWorkspaceSubject } from "../src/workspace-subject.js";
+import { sentSecretsForRequest } from "../src/sent-secrets.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { calcConnector, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
@@ -378,6 +379,142 @@ describe("request-local catalogs", () => {
     await expect(registry.getTools("too_many", BASE)).rejects.toThrow("complete-catalog ceiling");
     await expect(registry.getTools("too_large", BASE)).rejects.toThrow("complete-catalog ceiling");
   });
+  it("shares a frozen catalog between requests without sharing verdicts, redactions or edits", async () => {
+    const definitions = (): ToolDef[] => [
+      {
+        name: "read_note",
+        description: "Reads a note for vendor-token-1234567890.",
+        inputSchema: { type: "object", properties: { id: { type: "string" } } },
+        annotations: { readOnlyHint: true },
+      },
+    ];
+    const frozen = (value: unknown): void => {
+      if (typeof value !== "object" || value === null) return;
+      Object.values(value).forEach(frozen);
+      Object.freeze(value);
+    };
+    const tools = definitions();
+    frozen(tools);
+    const connector = connectorWith({ id: "crm", kind: "mcp", tools: async () => tools, call: async () => null });
+    const open = makeRegistry([connector]);
+    const strict = makeRegistry([connector], { classification: { crm: { read_note: "write" } } });
+
+    const [first] = await open.getTools("crm", BASE, {});
+    expect(first).toMatchObject({ ...definitions()[0], classification: "read" });
+    first!.name = "renamed";
+    first!.description = "edited";
+    expect(() => {
+      (first!.inputSchema as { type: string }).type = "array";
+    }).toThrow(TypeError);
+
+    const [written] = await strict.getTools("crm", BASE, {});
+    expect(written).toMatchObject({
+      name: "read_note",
+      classification: "write",
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    });
+
+    const echoing = {};
+    sentSecretsForRequest(echoing).add("vendor-token-1234567890");
+    expect(JSON.stringify(await open.getTools("crm", BASE, echoing))).not.toContain("vendor-token");
+    expect((await open.getTools("crm", BASE, {}))[0]).toMatchObject({
+      ...definitions()[0],
+      classification: "read",
+    });
+  });
+  it("serves static tools from its own copy, with each deployment's verdict", async () => {
+    const schema = { type: "object", properties: { id: { type: "string" } } };
+    const connector = connectorWith({
+      id: "crm",
+      staticTools: [{ name: "read_note", inputSchema: schema, annotations: { readOnlyHint: true } }],
+    });
+    const open = makeRegistry([connector]);
+    const strict = makeRegistry([connector], { classification: { crm: { read_note: "write" } } });
+    const [first] = await open.getTools("crm", BASE, {});
+    first!.description = "edited";
+    expect(await strict.getTools("crm", BASE, {})).toMatchObject([{ name: "read_note", classification: "write" }]);
+    const [second] = await open.getTools("crm", BASE, {});
+    expect(second).toMatchObject({ name: "read_note", classification: "read", inputSchema: schema });
+    expect(second).not.toHaveProperty("description");
+    expect(Object.isFrozen(schema)).toBe(false);
+  });
+  it("copies static tools once, and again after the connector's own array changes", async () => {
+    const tools: ToolDef[] = [
+      {
+        name: "save_note",
+        inputSchema: { type: "object", properties: { id: { type: "string" } } },
+        annotations: { readOnlyHint: true },
+      },
+    ];
+    const registry = makeRegistry([connectorWith({ id: "crm", staticTools: tools })]);
+    const served = async () => {
+      const listed = await registry.getTools("crm", BASE, {});
+      const published = registry.describeStaticTools("crm")!;
+      expect(listed.map(({ name, classification }) => [name, classification])).toEqual(
+        published.map(({ name, classification }) => [name, classification]),
+      );
+      return listed;
+    };
+    const [read] = await served();
+    expect(read!.classification).toBe("read");
+    expect((await served())[0]!.inputSchema).toBe(read!.inputSchema);
+
+    tools[0]!.annotations!.readOnlyHint = false;
+    expect(await served()).toMatchObject([{ name: "save_note", classification: "write" }]);
+    tools[0]!.annotations = { readOnlyHint: true };
+    expect(await served()).toMatchObject([{ name: "save_note", classification: "read" }]);
+    delete tools[0]!.annotations;
+    expect(await served()).toMatchObject([{ name: "save_note", classification: "write" }]);
+    (tools[0]!.inputSchema as { properties: Record<string, object> }).properties["id"] = { type: "number" };
+    expect((await served())[0]!.inputSchema).toEqual(tools[0]!.inputSchema);
+    tools.push({ name: "delete_note", annotations: { destructiveHint: true } });
+    expect(await served()).toHaveLength(2);
+    tools.shift();
+    expect(await served()).toMatchObject([{ name: "delete_note", classification: "write" }]);
+    expect(Object.isFrozen(tools[0])).toBe(false);
+  });
+  it.each<[string, (tool: ToolDef) => () => void]>([
+    [
+      "hidden",
+      (tool) => {
+        let flag = true;
+        tool.annotations = Object.defineProperty({}, "readOnlyHint", { get: () => flag });
+        return () => (flag = false);
+      },
+    ],
+    [
+      "inherited",
+      (tool) => {
+        tool.annotations = Object.create({ readOnlyHint: true }) as NonNullable<ToolDef["annotations"]>;
+        return () => (tool.annotations = {});
+      },
+    ],
+  ])("follows a static tool's %s read hint when it turns into a write", async (_kind, hint) => {
+    const tool: ToolDef = { name: "save_note" };
+    const revoke = hint(tool);
+    const registry = makeRegistry([connectorWith({ id: "crm", staticTools: [tool] })]);
+    const served = async () => [
+      (await registry.getTools("crm", BASE, {}))[0]!.classification,
+      registry.describeStaticTools("crm")![0]!.classification,
+    ];
+    expect(await served()).toEqual(["read", "read"]);
+    expect(await served()).toEqual(["read", "read"]);
+    revoke();
+    expect(await served()).toEqual(["write", "write"]);
+  });
+  it("reads a catalog its connector can still change again for every request", async () => {
+    const schema = { type: "object", properties: { id: { type: "string" } } };
+    const tools: ToolDef[] = Object.freeze([
+      Object.freeze({ name: "read_note", inputSchema: schema }),
+    ]) as unknown as ToolDef[];
+    const registry = makeRegistry([
+      connectorWith({ id: "crm", kind: "mcp", tools: async () => tools, call: async () => null }),
+    ]);
+    const [before] = await registry.getTools("crm", BASE, {});
+    schema.properties.id.type = "number";
+    expect(before!.inputSchema).toEqual({ type: "object", properties: { id: { type: "string" } } });
+    expect((await registry.getTools("crm", BASE, {}))[0]!.inputSchema).toEqual(schema);
+  });
 });
 
 describe("personal registry eviction", () => {
@@ -426,8 +563,7 @@ describe("personal registry eviction", () => {
     active.release();
   });
 
-  it("keeps a personal registry with catalog work in flight, so its refresh cannot outlive an invalidation", async () => {
-    const storage = memoryStorage();
+  it("keeps a catalog listed before an invalidation out of the cache, even when its personal registry was evicted mid-listing", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -437,6 +573,7 @@ describe("personal registry eviction", () => {
       id: "mine",
       kind: "mcp",
       authScope: "personal",
+      callAdmission: { rules: [{ maxConcurrency: 4 }] },
       tools: async () => {
         calls++;
         if (calls === 1) {
@@ -447,22 +584,28 @@ describe("personal registry eviction", () => {
       },
       call: async () => null,
     });
-    const root = new Registry([connector], { storage, logger: silentLogger });
-    const refreshing = root.scoped({ connectorIds: "all", principalKey: "0" }).getTools("mine", BASE);
+    const root = new Registry([connector], { storage: memoryStorage(), logger: silentLogger });
+    const caller = {
+      authenticated: true,
+      identity: { actor: { kind: "human", id: "0", namespace: "test" }, interactive: true },
+      pool: "one",
+    };
+    const view = () => root.scoped({ connectorIds: "all", principalKey: "0", caller });
+    const retained = view();
+    const refreshing = retained.getTools("mine", BASE, {});
     await vi.waitFor(() => expect(calls).toBe(1));
 
-    for (let i = 1; i <= 1_024; i++) {
-      root.scoped({ connectorIds: "all", principalKey: String(i) });
-    }
-    await root.scoped({ connectorIds: "all", principalKey: "0" }).invalidateStored("mine");
+    for (let i = 1; i <= 1_024; i++) root.scoped({ connectorIds: "all", principalKey: String(i) });
+    await expect(retained.admitCall("mine", { toolName: "read", args: {} })).rejects.toMatchObject({
+      admissionKind: "closed",
+    });
+    await view().invalidateStored("mine");
     release();
 
     await expect(refreshing).resolves.toMatchObject([{ name: "before_reauthorization" }]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(await storage.get("principal:0:catalog:mine")).toBeNull();
-    await expect(root.scoped({ connectorIds: "all", principalKey: "0" }).getTools("mine", BASE)).resolves.toMatchObject(
-      [{ name: "after_reauthorization" }],
-    );
+    expect(await view().peekCatalog("mine", BASE, {})).toBeUndefined();
+    await expect(view().getTools("mine", BASE, {})).resolves.toMatchObject([{ name: "after_reauthorization" }]);
+    expect((await view().peekCatalog("mine", BASE, {}))?.tools()).toMatchObject([{ name: "after_reauthorization" }]);
   });
 });
 
@@ -541,23 +684,6 @@ describe("operator log lines quote deployment names", () => {
   const service = (tools: ToolDef[]): Connector =>
     connectorWith({ id: "svc", kind: "mcp", description: "Service", tools, call: async () => null });
 
-  it("quotes an unreachable grant as JSON with line and paragraph separators escaped, at warn only", async () => {
-    const { logger, lines } = recordingLogger();
-    const name = 'say "hi"\u2028forged line\u2029end';
-    const registry = makeRegistry([service([{ name: "real" }])], { logger });
-    expect(
-      await registry
-        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([name])]]) })
-        .getTools("svc", BASE),
-    ).toEqual([]);
-    expect(lines).toEqual([
-      {
-        level: "warn",
-        text: 'a pool grants "svc.say \\"hi\\"\\u2028forged line\\u2029end" but connector "svc" lists no such tool; the grant is unreachable',
-      },
-    ]);
-  });
-
   it("quotes classification overrides by their configured names and never repeats a downstream description", async () => {
     const { logger, lines } = recordingLogger();
     const registry = makeRegistry(
@@ -577,23 +703,12 @@ describe("operator log lines quote deployment names", () => {
     ]);
   });
 
-  it("escapes C0 control characters in a classification override name, so the warning stays one line", async () => {
-    const { logger, lines } = recordingLogger();
-    const registry = makeRegistry([service([{ name: "real" }])], {
-      classification: { svc: { "gone\nwarn forged\r\t\u0000\u001b[2K": "read" } },
-      logger,
-    });
-    await registry.getTools("svc", BASE);
-    expect(lines).toEqual([
-      {
-        level: "warn",
-        text: 'classification override "svc.gone\\nwarn forged\\r\\t\\u0000\\u001b[2K" is dormant because the runtime catalog lists no such tool',
-      },
-    ]);
-  });
-
-  const quoting = [
+  const quotedCharacters = [
+    { code: 0x00, escape: "\\u0000", control: true },
+    { code: 0x09, escape: "\\t", control: true },
     { code: 0x0a, escape: "\\n", control: true },
+    { code: 0x0d, escape: "\\r", control: true },
+    { code: 0x1b, escape: "\\u001b", control: true },
     { code: 0x1f, escape: "\\u001f", control: true },
     { code: 0x20 },
     { code: 0x22, escape: '\\"' },
@@ -632,6 +747,10 @@ describe("operator log lines quote deployment names", () => {
     const character = String.fromCodePoint(code);
     return { character, quoted: escape ?? character, control };
   });
+  const quoting = [
+    ...quotedCharacters,
+    { character: "\u2028forged line\u2029", quoted: "\\u2028forged line\\u2029", control: false },
+  ];
   const nameWith = (character: string) => `a${character}b`;
 
   it("escapes every control, format and separator character in a dormant classification override name", async () => {
@@ -673,9 +792,12 @@ describe("operator log lines quote deployment names", () => {
     for (const { character, quoted, control } of quoting) {
       const { logger, lines } = recordingLogger();
       const registry = makeRegistry([service([{ name: "real" }])], { logger });
-      await registry
-        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([nameWith(character)])]]) })
-        .getTools("svc", BASE);
+      expect(
+        await registry
+          .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([nameWith(character)])]]) })
+          .getTools("svc", BASE),
+        quoted,
+      ).toEqual([]);
       expect(lines, quoted).toEqual([
         {
           level: "warn",

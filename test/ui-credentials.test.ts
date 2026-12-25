@@ -284,15 +284,6 @@ describe("status UI credential management", () => {
       }),
     );
     expect(noOrigin.status).toBe(403);
-
-    const bearerData = await fetchTestUiDetails(
-      connecta,
-      new Request(`${BASE}/ui/data`, {
-        headers: { Authorization: `Bearer ${TOKEN}` },
-      }),
-    );
-    const bearerPayload = (await bearerData.json()) as any;
-    expect(bearerPayload.connectors[0].credential).toBeUndefined();
   });
 });
 

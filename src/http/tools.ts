@@ -451,8 +451,8 @@ function build<I extends Input, O extends Schema.Top>(
   const tool: ApiTool = {
     name: spec.name,
     description: spec.description,
-    inputSchema: catalogSchema(spec.input, "input"),
-    outputSchema: rendered ?? catalogSchema(spec.output, "output"),
+    inputSchema: structuredClone(catalogSchema(spec.input, "input")),
+    outputSchema: structuredClone(rendered ?? catalogSchema(spec.output, "output")),
     annotations,
     handler: (args, ctx) => runEdge(program(args, ctx), { signal: ctx.signal }),
   };

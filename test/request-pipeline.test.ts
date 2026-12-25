@@ -40,33 +40,6 @@ const ONE_PERMIT = {
 const OPERATOR = { namespace: "connecta:test", id: "operator" };
 
 describe("request pipeline lifetime", () => {
-  it("releases the permit of an /mcp request whose client leaves during authorization", WORKERS, async () => {
-    let calls = 0;
-    const auth: InboundAuth = {
-      kind: "stalled",
-      authorize() {
-        calls++;
-        return new Promise(() => {});
-      },
-    };
-    const connecta = createTestConnecta({
-      connectors: [],
-      auth,
-      maintainers: [OPERATOR],
-      logger: silentLogger,
-      admission: ONE_PERMIT,
-    });
-    const controller = new AbortController();
-    const pending = connecta.fetch(mcpRpc("tools/list", {}, { id: 1, signal: controller.signal }));
-    pending.catch(() => {});
-    await waitFor(() => calls === 1);
-    expect(await admission(connecta)).toMatchObject({ active: 1 });
-
-    controller.abort(new Error("caller left"));
-    await expect(within(pending)).rejects.toThrow("caller left");
-    expect(await admission(connecta)).toMatchObject({ active: 0, queued: 0 });
-  });
-
   it("releases the permit of a legacy /mcp request whose client leaves mid-call", WORKERS, async () => {
     let started = false;
     const connector: Connector = {

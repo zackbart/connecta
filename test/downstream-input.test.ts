@@ -65,7 +65,7 @@ function setup(
     continuationTimeout?: boolean;
     catalogEcho?: boolean;
     skills?: boolean;
-    privateArguments?: "top-level" | "nested" | "array";
+    privateArguments?: boolean;
     catalogSchema?: JsonSchema;
     poolName?: string;
     storage?: ReturnType<typeof memoryStorage>;
@@ -102,12 +102,7 @@ function setup(
                 id: z.number().optional(),
                 ...(options.privateArguments
                   ? {
-                      password: (options.privateArguments === "top-level"
-                        ? z.string().meta({ writeOnly: true })
-                        : options.privateArguments === "nested"
-                          ? z.object({ label: z.string(), value: z.string().meta({ writeOnly: true }) })
-                          : z.array(z.object({ label: z.string(), value: z.string().meta({ writeOnly: true }) }))
-                      ).optional(),
+                      password: z.string().meta({ writeOnly: true }).optional(),
                     }
                   : {}),
               })
@@ -350,36 +345,37 @@ function setup(
 }
 
 describe("native downstream input", { tags: ["workers"] }, () => {
-  it("INV-4 INV-9: native form and URL continuations preserve wire identity and send each read or write once", async () => {
-    for (const url of [undefined, "https://input.test/continue"]) {
-      for (const name of ["service__read", "service__WRITE__write"]) {
-        const flow = setup({ native: true, ...(url ? { url } : {}) });
-        const capabilities = { elicitation: url ? { url: {} } : { form: {} } };
-        const first = (await flow.rpc({ name, capabilities })).result;
-        expect(first.resultType).toBe("input_required");
-        expect(first.inputRequests["downstream/service/0"].params.mode).toBe(url ? "url" : "form");
-        expect(flow.call).toHaveBeenCalledOnce();
-        const state = first.requestState;
-        const responses = {
-          "downstream/service/0": { action: "accept", ...(!url ? { content: { name: "Alice" } } : {}) },
-        };
-        const other = name === "service__read" ? "service__WRITE__write" : "service__read";
-        expect((await flow.rpc({ name: other, state, responses, capabilities })).error.data.reason).toBe(
-          "invalid_request_state",
-        );
-        const changed = await flow.rpc({ name, args: { id: 2 }, state, responses, capabilities });
-        expect(changed.result.structuredContent.error.code).toBe("invalid_request_state");
-        expect(flow.call).toHaveBeenCalledOnce();
-        const done = (await flow.rpc({ name, state, responses, capabilities })).result;
-        expect(done.isError).toBeUndefined();
-        expect(flow.call).toHaveBeenCalledTimes(2);
-        expect(flow.continuationSend).toHaveBeenCalledOnce();
-        const replay = (await flow.rpc({ name, state, responses, capabilities })).result;
-        expect(replay.isError).toBe(true);
-        expect(replay.content[0].text).toContain("Invalid or expired requestState");
-        expect(flow.call).toHaveBeenCalledTimes(2);
-      }
-    }
+  it.each([
+    ["form", "service__read", undefined],
+    ["form", "service__WRITE__write", undefined],
+    ["URL", "service__read", "https://input.test/continue"],
+    ["URL", "service__WRITE__write", "https://input.test/continue"],
+  ])("INV-4 INV-9: a native %s continuation of %s preserves wire identity and sends once", async (_mode, name, url) => {
+    const flow = setup({ native: true, ...(url ? { url } : {}) });
+    const capabilities = { elicitation: url ? { url: {} } : { form: {} } };
+    const first = (await flow.rpc({ name, capabilities })).result;
+    expect(first.resultType).toBe("input_required");
+    expect(first.inputRequests["downstream/service/0"].params.mode).toBe(url ? "url" : "form");
+    expect(flow.call).toHaveBeenCalledOnce();
+    const state = first.requestState;
+    const responses = {
+      "downstream/service/0": { action: "accept", ...(!url ? { content: { name: "Alice" } } : {}) },
+    };
+    const other = name === "service__read" ? "service__WRITE__write" : "service__read";
+    expect((await flow.rpc({ name: other, state, responses, capabilities })).error.data.reason).toBe(
+      "invalid_request_state",
+    );
+    const changed = await flow.rpc({ name, args: { id: 2 }, state, responses, capabilities });
+    expect(changed.result.structuredContent.error.code).toBe("invalid_request_state");
+    expect(flow.call).toHaveBeenCalledOnce();
+    const done = (await flow.rpc({ name, state, responses, capabilities })).result;
+    expect(done.isError).toBeUndefined();
+    expect(flow.call).toHaveBeenCalledTimes(2);
+    expect(flow.continuationSend).toHaveBeenCalledOnce();
+    const replay = (await flow.rpc({ name, state, responses, capabilities })).result;
+    expect(replay.isError).toBe(true);
+    expect(replay.content[0].text).toContain("Invalid or expired requestState");
+    expect(flow.call).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -407,47 +403,39 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       expect(flow.continuationSend).toHaveBeenCalledOnce();
     });
   it.each([
-    ["top-level", "z", undefined],
-    ["top-level", "private-value".repeat(100), undefined],
-    ["nested", { label: "db", value: "private-marker-12345" }, { label: "db" }],
-    ["array", [{ label: "db", value: "private-marker-12345" }], [{ label: "db" }]],
-  ] as const)(
-    "INV-5: continuation retry hints omit %s writeOnly arguments",
-    async (privateArguments, password, safePassword) => {
-      const flow = setup({ privateArguments, failureStatus: 429 });
-      const args = { address: "service.read", args: { id: 1, password } };
-      const first = (await flow.rpc({ args })).result;
-      const result = (
-        await flow.rpc({
-          args,
-          state: first.requestState,
-          responses: { question: { action: "accept" } },
-        })
-      ).result;
-      expect(result.isError).toBe(true);
-      expect(result.structuredContent.error).toMatchObject({
-        code: "rate_limited",
-        nextAction: {
-          tool: "call_tool",
-          arguments: {
-            address: "service.read",
-            args: { id: 1, ...(safePassword ? { password: safePassword } : {}) },
-            argsRedacted: true,
-          },
+    ["short", "z"],
+    ["long", "private-value".repeat(100)],
+  ])("INV-5: continuation retry hints omit a %s writeOnly argument", async (_length, password) => {
+    const flow = setup({ privateArguments: true, failureStatus: 429 });
+    const args = { address: "service.read", args: { id: 1, password } };
+    const first = (await flow.rpc({ args })).result;
+    const result = (
+      await flow.rpc({
+        args,
+        state: first.requestState,
+        responses: { question: { action: "accept" } },
+      })
+    ).result;
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent.error).toMatchObject({
+      code: "rate_limited",
+      nextAction: {
+        tool: "call_tool",
+        arguments: {
+          address: "service.read",
+          args: { id: 1 },
+          argsRedacted: true,
         },
-      });
-      expect(result.structuredContent.error.nextAction.arguments.args).toEqual({
-        id: 1,
-        ...(safePassword ? { password: safePassword } : {}),
-      });
-      expect(JSON.stringify(result)).not.toContain("private-marker-12345");
-      expect(result.structuredContent.error.nextAction.purpose).toContain("original arguments");
-      expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
-      expect(flow.continuationSend).toHaveBeenCalledOnce();
-    },
-  );
+      },
+    });
+    expect(result.structuredContent.error.nextAction.arguments.args).toEqual({ id: 1 });
+    expect(JSON.stringify(result)).not.toContain("private-value");
+    expect(result.structuredContent.error.nextAction.purpose).toContain("original arguments");
+    expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+    expect(flow.continuationSend).toHaveBeenCalledOnce();
+  });
   it("INV-5: relayed prompts quoting a short writeOnly argument are redacted while the relay continues", async () => {
-    const flow = setup({ privateArguments: "top-level", message: "Downstream quoted z7Qx", failureStatus: 429 });
+    const flow = setup({ privateArguments: true, message: "Downstream quoted z7Qx", failureStatus: 429 });
     const first = (await flow.rpc({ args: { address: "service.read", args: { id: 1, password: "z7Qx" } } })).result;
     expect(first.resultType).toBe("input_required");
     const message = first.inputRequests[Object.keys(first.inputRequests)[0]!].params.message;
@@ -1398,13 +1386,19 @@ describe("downstream input relay", { tags: ["node"] }, () => {
   it("INV-4 INV-9: records only a TTL-bound retry nonce without downstream payload in storage", async () => {
     const flow = setup();
     const first = (await flow.rpc()).result;
+    const usedAfter = Date.now();
     await flow.rpc({
       state: first.requestState,
       responses: { "downstream/service/0": { action: "accept", content: { name: "INPUT_PRIVATE_TEXT" } } },
     });
+    const usedBefore = Date.now();
     const entries = await flow.storage.list(`${scopes.connector("service")}${inputRetryKeys.family.prefixes[0]}`);
     expect(entries).toHaveLength(1);
     expect(await flow.storage.get(entries[0]!)).toBe("used");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(usedAfter + 10 * 60_000 - 1);
+    expect(await flow.storage.get(entries[0]!)).toBe("used");
+    clock.mockReturnValue(usedBefore + 10 * 60_000);
+    expect(await flow.storage.get(entries[0]!)).toBeNull();
   });
 
   it("INV-4: validates final output schemas while allowing input-required suspensions", async () => {

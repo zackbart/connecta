@@ -6,12 +6,6 @@ import { createConnecta } from "../src/index.js";
 const _check: Executor = null as unknown as DynamicWorkerExecutor;
 void _check;
 
-describe("codemode compatibility", () => {
-  it("upstream's Promise provider/result shape remains assignable (enforced by tsc)", () => {
-    expect(true).toBe(true);
-  });
-});
-
 const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
 describe.skipIf(!inWorkerd)("executor construction in workerd", () => {
   it("rejects a real minified upstream bundle and its subclass before loading a Worker", async () => {

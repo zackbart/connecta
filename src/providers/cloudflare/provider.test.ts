@@ -252,12 +252,20 @@ describe("cloudflare() over a key", () => {
     expect(() => cloudflare("cf", { ...TOKEN, purpose: " " })).toThrow("a non-empty purpose");
   });
 
-  it("INV-1: keeps SQL, AI runs, and ordinary POSTs out of the read tool and sends SQL as text", async () => {
+  it("INV-1: keeps SQL, AI runs, and billed, activating, outbound and ordinary POSTs out of the read tool and sends SQL as text", async () => {
     const connector = cloudflare("cf", TOKEN);
     for (const path of [
       `/zones/${ZONE}/purge_cache`,
       `/accounts/${ACCOUNT}/d1/database/db1/query`,
       `/accounts/${ACCOUNT}/ai/run/@cf/meta/llama`.replace("@cf/meta/llama", "%40cf"),
+      `/accounts/${ACCOUNT}/ai-search/namespaces/ns/instances/i1/search`,
+      `/accounts/${ACCOUNT}/ai-search/namespaces/ns/search`,
+      `/accounts/${ACCOUNT}/autorag/rags/r1/search`,
+      `/zones/${ZONE}/monetization`,
+      `/accounts/${ACCOUNT}/monetization`,
+      `/accounts/${ACCOUNT}/flagship/apps/a1/evaluate`,
+      `/zones/${ZONE}/ai-audit/robots/bulk`,
+      `/accounts/${ACCOUNT}/cloudforce-one/v2/brand-protection/logo/search`,
     ]) {
       const error = await refusal(
         connector.callTool("cloudflare_api_read", { method: "POST", path, body: {} }, token()),
@@ -1037,22 +1045,6 @@ describe("cloudflare() over a key", () => {
       }
     });
 
-    it("refuses credential producers before sending in the upload tool", async () => {
-      const connector = cloudflare("cf", TOKEN);
-      const producers: Array<[string, Record<string, unknown>]> = [
-        [
-          "cloudflare_api_upload",
-          { method: "POST", path: `/accounts/${ACCOUNT}/images/v2/direct_upload`, parts: [{ name: "a", text: "b" }] },
-        ],
-      ];
-      for (const [tool, args] of producers) {
-        const error = await refusal(connector.callTool(tool, args, token()));
-        expect(error.code, String(args["path"])).toBe("invalid_args");
-        expect(error.message).toMatch(/Connecta does not|signed URL or bearer token|client secret/);
-      }
-      expect(sent).toEqual([]);
-    });
-
     it("sends signed-token refusals to Cloudflare and only direct uploads to the matching upload", async () => {
       const connector = cloudflare("cf", TOKEN);
       const managed = "This operation returns a signed URL or bearer token. Manage it in Cloudflare.";
@@ -1071,6 +1063,15 @@ describe("cloudflare() over a key", () => {
           expect(error.message, path).toContain(`To upload the file itself, use cloudflare_api_upload with ${upload}.`);
         else expect(error.message, path).not.toContain("cloudflare_api_upload");
       }
+      const uploaded = await refusal(
+        connector.callTool(
+          "cloudflare_api_upload",
+          { method: "POST", path: `/accounts/${ACCOUNT}/images/v2/direct_upload`, parts: [{ name: "a", text: "b" }] },
+          token(),
+        ),
+      );
+      expect(uploaded.code).toBe("invalid_args");
+      expect(uploaded.message).toContain(managed);
       expect(sent).toEqual([]);
     });
   });
@@ -1138,26 +1139,6 @@ describe("cloudflare() over a key", () => {
     );
     expect(error.message).toContain("payment client secret");
     expect(sent).toHaveLength(before);
-  });
-
-  it("keeps billed, activating, and outbound POSTs out of the read tool", async () => {
-    const connector = cloudflare("cf", TOKEN);
-    for (const path of [
-      `/accounts/${ACCOUNT}/ai-search/namespaces/ns/instances/i1/search`,
-      `/accounts/${ACCOUNT}/ai-search/namespaces/ns/search`,
-      `/accounts/${ACCOUNT}/autorag/rags/r1/search`,
-      `/zones/${ZONE}/monetization`,
-      `/accounts/${ACCOUNT}/monetization`,
-      `/accounts/${ACCOUNT}/flagship/apps/a1/evaluate`,
-      `/zones/${ZONE}/ai-audit/robots/bulk`,
-      `/accounts/${ACCOUNT}/cloudforce-one/v2/brand-protection/logo/search`,
-    ]) {
-      const error = await refusal(
-        connector.callTool("cloudflare_api_read", { method: "POST", path, body: {} }, token()),
-      );
-      expect(error.message, path).toContain("cloudflare_api_write");
-    }
-    expect(sent).toEqual([]);
   });
 
   it("reads standard GraphQL variable declarations and defaults as declarations, not filters", async () => {
@@ -1466,7 +1447,7 @@ describe("cloudflare() over a key", () => {
             ],
           },
         });
-      await connector.callTool(
+      const rendered = (await connector.callTool(
         "cloudflare_api_write",
         {
           method: "POST",
@@ -1474,7 +1455,18 @@ describe("cloudflare() over a key", () => {
           body: { url: "https://example.com" },
         },
         token(),
-      );
+      )) as any;
+      expect(rendered.data.meta).toEqual({
+        headers: { "content-type": "text/html", "set-cookie": "[redacted]", Authorization: "[redacted]" },
+        redirectChain: [
+          {
+            headers: [
+              { name: "Authorization", value: "[redacted]" },
+              { name: "Server", value: "nginx" },
+            ],
+          },
+        ],
+      });
       respond = () =>
         envelope([
           {

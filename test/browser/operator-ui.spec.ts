@@ -563,8 +563,17 @@ test("an unread connector holds its place and height, counts in All only, and ne
   await expect(cards.locator("h3")).toHaveText(["Service svc0", "Service svc1", "Service svc2"]);
   const pending = cards.nth(1);
   await expect(pending).toHaveAttribute("aria-busy", "true");
-  const height = async (index: number) => (await cards.nth(index).boundingBox())!.height;
-  expect(await height(1)).toBe(await height(0));
+  const settledUnstretchedHeights = (await page.evaluate(`(async () => {
+    for (let running = document.getAnimations(); running.length; running = document.getAnimations())
+      await Promise.allSettled(running.map((animation) => animation.finished));
+    const grid = document.querySelector(".connector-grid");
+    grid.style.alignItems = "start";
+    const heights = Array.from(grid.children, (card) => card.getBoundingClientRect().height);
+    grid.style.alignItems = "";
+    return heights;
+  })()`)) as number[];
+  expect(settledUnstretchedHeights).toHaveLength(3);
+  expect(settledUnstretchedHeights[1]).toBe(settledUnstretchedHeights[0]);
   const filters = page.getByRole("group", { name: "Show connectors" });
   await expect(filters).toContainText("All3");
   await expect(filters).toContainText("Healthy2");

@@ -52,32 +52,32 @@
         {
           "operation": "GET /v1/people/{peopleId}",
           "specRevision": "20261111",
-          "contract": "sha256:235b3f24677f820331d41e7d611092e6b8a09f131896d10cdd5e98ce112105c6"
+          "contract": "sha256:9b6b371753d3cc47d58d51af97203f7f79651fac1d358e8d96c60d03793998c8"
         },
         {
           "operation": "GET /v1/people/{peopleId}/connections",
           "specRevision": "20261111",
-          "contract": "sha256:0b3469c2f13041d53c9628f9561ea298ef2c4d048c69edb332e2fa442a234c80"
+          "contract": "sha256:28fae68df2be99b6ec7f73873a080d5310bdb27360df5935cbbd4d60d0766f92"
         },
         {
           "operation": "GET /v1/people:batchGet",
           "specRevision": "20261111",
-          "contract": "sha256:ef3c32cfe4c3921157cfb1484e025f9f407c9f9e289b1561f27357e6bed47901"
+          "contract": "sha256:6c5c5511e24223078f57c263d8a4d3c483f4ef073f1b12ce125cf9053954e419"
         },
         {
           "operation": "GET /v1/people:searchContacts",
           "specRevision": "20261111",
-          "contract": "sha256:1458bf6ef905157578b1ea645afc753b88e5200edf6f0123c0d388d3bb4b4747"
+          "contract": "sha256:fd4ee60ab52421326b0f7ddc647eaab8f1f384bc95e932bda9beb252a26e1ab4"
         },
         {
           "operation": "POST /v1/people:createContact",
           "specRevision": "20261111",
-          "contract": "sha256:d74a1aa5bc1cfe6f34d965d636316b9642f237ea2de8a19c5ac275539ef71a68"
+          "contract": "sha256:f9b1a03c60aca2c2ba42f4281267e2521d60e9415d8656bc6f762e835842a170"
         },
         {
           "operation": "PATCH /v1/people/{peopleId}:updateContact",
           "specRevision": "20261111",
-          "contract": "sha256:ce46d0ea064948187e80f19fc9d3f3c63b5276d84341f1478744724848d74b78"
+          "contract": "sha256:6bd52aa37665614dfcb056649a5c4f5128bd28b4e4cd6b25e9b9bbb01c5379a5"
         },
         {
           "operation": "DELETE /v1/people/{peopleId}:deleteContact",
@@ -117,27 +117,27 @@
         {
           "operation": "GET /v1/otherContacts",
           "specRevision": "20261111",
-          "contract": "sha256:02c9077d53affc9ff498e08afb46f0f164b5e72534a9d64043120dfc22601495"
+          "contract": "sha256:9ba96366e25249c85e76679b652cc4cf9682ba028442a6558cd0983b3a3def17"
         },
         {
           "operation": "GET /v1/otherContacts:search",
           "specRevision": "20261111",
-          "contract": "sha256:a7e9c2cd3182af76e9bf13a53ef7511e69150a5255aea726d411dd6ae31cc4e9"
+          "contract": "sha256:72fe09e28cbf1b1fd171ef5b9d31c7e5bca95d9bfdb672291f05f8a36409c58e"
         },
         {
           "operation": "POST /v1/otherContacts/{otherContactsId}:copyOtherContactToMyContactsGroup",
           "specRevision": "20261111",
-          "contract": "sha256:2d638ec1d48cab80b1acd5a50432c9cb903a3243db17a5666d03e7ca642d9892"
+          "contract": "sha256:ca0194eac0a1f2a2b6f42fcd21387bd946ae47b544b44052510c45113171a58f"
         },
         {
           "operation": "GET /v1/people:searchDirectoryPeople",
           "specRevision": "20261111",
-          "contract": "sha256:b4be777dc16abb92aaccc44fe914c11eadd8e868611daf7a75e2d0614c40ad17"
+          "contract": "sha256:9191dbeb8ae93e5f37c93ae76536d6e5bba9bea6888b03d7149f7d0cdede4066"
         },
         {
           "operation": "GET /v1/people:listDirectoryPeople",
           "specRevision": "20261111",
-          "contract": "sha256:7f851ff0bed6d6dc30df855d8e34a607d18155f11cb028f63779c0f6df972955"
+          "contract": "sha256:519eb9baa79c84940530200ab2f9c52aea548c9fb50a5d993c205f8b4fea6936"
         }
       ]
     },

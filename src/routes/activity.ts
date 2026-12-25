@@ -9,11 +9,15 @@ import {
   type ActivityPage,
   type ActivityReadPage,
 } from "../activity.js";
+import { getNativeActivity } from "../runtime/native-storage.js";
 import { failureRecord, logFailure } from "../operator-record.js";
 import type { InboundAuth } from "../types.js";
 import { actorKey, resolveActorLabels } from "./actor-labels.js";
 import { authorized, refuse, serveOperator, type Answer, visibleRegistry } from "./operator.js";
 import { privateJson, readsActivity, type RouteContext } from "./shared.js";
+
+const HIDDEN_ROWS_EXAMINED = 1_000;
+const HIDDEN_ROWS_PER_READ = 100;
 
 function enrichActivityActorLabels(page: ActivityPage, auth: readonly InboundAuth[]): Effect.Effect<ActivityReadPage> {
   return resolveActorLabels(
@@ -88,12 +92,21 @@ function activityRead(context: RouteContext): Effect.Effect<Response, Answer> {
       let page = yield* readPage(cursor, limit);
       const events = page.events.filter(visible);
       const seen = new Set<string>();
-      let boundaryReads = 0;
+      const cursorAfter = getNativeActivity(opts.config.activity!.store)?.cursorAfter;
+      const rowsPerRead = cursorAfter ? HIDDEN_ROWS_PER_READ : 1;
+      let rowsExamined = 0;
       while (page.nextCursor && (!page.events.length || !visible(page.events[page.events.length - 1]!))) {
-        if (boundaryReads++ >= 1000) throw new Error("activity disclosure scan exhausted");
+        if (rowsExamined >= HIDDEN_ROWS_EXAMINED) throw new Error("activity disclosure scan exhausted");
         if (seen.has(page.nextCursor)) throw new Error("activity cursor did not advance");
         seen.add(page.nextCursor);
-        page = yield* readPage(page.nextCursor, 1);
+        rowsExamined += rowsPerRead;
+        page = yield* readPage(page.nextCursor, rowsPerRead);
+        const boundary = cursorAfter ? page.events.findIndex(visible) : -1;
+        if (cursorAfter && boundary >= 0 && boundary < page.events.length - 1)
+          page = {
+            events: page.events.slice(0, boundary + 1),
+            nextCursor: cursorAfter(page.events[boundary]!),
+          };
         events.push(...page.events.filter(visible));
       }
       return { events, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };

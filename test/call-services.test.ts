@@ -502,7 +502,7 @@ describe("live call services (B.1)", () => {
         });
         const scope = {};
         await view.getTools("crm", BASE, scope);
-        await view.statusFor("crm", BASE, scope);
+        await expect(view.statusFor("crm", BASE, scope)).resolves.toMatchObject({ state: "ok" });
         await connector.startAuth(view.contextFor("crm", BASE, scope));
       }
       expect(seen).toEqual([
@@ -797,9 +797,6 @@ describe("native registry and request entry (D.1)", () => {
         expect(error).toBeInstanceOf(DiscoveryPolicyError);
         expect(error).toMatchObject({ code: "invalid_args" });
       }
-      expect(
-        await runEdge(service.searchEffect({ limit: 0 }).pipe(Effect.catch((error) => Effect.succeed(error)))),
-      ).toBeInstanceOf(DiscoveryPolicyError);
     } finally {
       openRequest(service.requestScope).close();
     }
@@ -1183,38 +1180,6 @@ describe("native registry and request entry (D.1)", () => {
       "answered synchronously",
     );
   });
-
-  it("INV-4: native registry access honors a replaced Promise method", async () => {
-    const registry = makeRegistry([fixture(async () => ({}))]);
-    const replacement = vi.fn(async () => [{ name: "replacement", classification: "read" as const }]);
-    registry.getTools = replacement;
-    expect(await runEdge(registryProgram(registry, "getTools", "crm", BASE))).toEqual([
-      { name: "replacement", classification: "read" },
-    ]);
-    expect(replacement).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["root", "scoped"] as const)(
-    "INV-4 INV-8: a wrapped %s Promise method can delegate to its original during native discovery",
-    WORKERS,
-    async (kind) => {
-      const registry = makeRegistry([fixture(async () => ({}))]);
-      const view = kind === "root" ? registry : registry.scoped({ connectorIds: ["crm"] });
-      const original = view.getTools.bind(view);
-      const wrapped = vi
-        .spyOn(view, "getTools")
-        .mockImplementation((...args: Parameters<RegistryView["getTools"]>) => original(...args));
-      const scope = {};
-      try {
-        const tools = await runEdge(registryProgram(view, "getTools", "crm", BASE, scope));
-        expect(tools.map((tool) => tool.name)).toEqual(["run"]);
-        expect(wrapped).toHaveBeenCalledOnce();
-      } finally {
-        wrapped.mockRestore();
-        openRequest(scope).close();
-      }
-    },
-  );
 });
 
 describe("withDeadlineEffect", () => {

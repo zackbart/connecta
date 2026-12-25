@@ -134,7 +134,8 @@ first. Each cell shows how much of the live catalog that endpoint grants (only
 granted names still in the live catalog count)
 ("all", a count, a dash for none, "?" for an unknown catalog; read-only columns
 and a pool's read-only connectors hatched) and opens a list of the cell's tools with read or write pills, a write
-struck through where the endpoint refuses it, and its runs-as.
+struck through where the endpoint refuses it, "not known yet" for a tool whose
+catalog has not loaded, and its runs-as.
 
 ### Connector detail
 
@@ -378,9 +379,10 @@ activity, and 503 for token slots.
   filter by grants, restrict personal connectors to the reader, and copy only a
   timestamp and outcome. A last call reads up to 1,000 of the connector's
   newest rows by `connectorId` (one shared unfiltered 1,000-row read when the
-  store ignores it); last-seen reads up to 1,000 newest rows and stops once
-  every agent is seen. Each times out independently, keeping the other's values
-  and reporting `unavailable`.
+  store ignores it). Last-seen is the later of an agent's admission sample and
+  its newest row among the latest 100; while an agent with no sample is still
+  missing, the search goes on, up to 1,000 rows. Each times out independently,
+  keeping the other's values and reporting `unavailable`.
 
 ### Member view
 

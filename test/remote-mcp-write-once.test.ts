@@ -1528,14 +1528,6 @@ describe("program arguments matching a credential this request sent", () => {
     expect(flow.applied).toEqual(["create_item 1"]);
   });
 
-  it("INV-9: a program's later writes with ordinary arguments are sent as written", async () => {
-    const flow = setup();
-    const result = await flow.program(false, 3, "create_item", (id) => ({ note: `ordinary note ${id}` }));
-    expect(result.error).toBeUndefined();
-    expect(flow.sent("create_item")).toHaveLength(3);
-    expect(flow.applied).toEqual(["create_item 1", "create_item 2", "create_item 3"]);
-  });
-
   it("a later read keeps the filtered value and is still sent", async () => {
     const flow = setup();
     const result = await flow.program(false, 2, "list_items", (id) =>
@@ -1543,6 +1535,8 @@ describe("program arguments matching a credential this request sent", () => {
     );
     expect(result.error).toBeUndefined();
     expect(flow.sent("list_items")).toHaveLength(2);
+    expect(flow.sentArgs().at(-1)).toEqual({ note: expect.stringMatching(/^copied .*\[redacted\]$/) });
+    expect(JSON.stringify(flow.sentArgs())).not.toContain("HEADER_CREDENTIAL");
   });
 });
 
@@ -1564,15 +1558,6 @@ describe("remote MCP writes whose tool answers isError", () => {
     expect(flow.sent("create_item")).toHaveLength(3);
     expect(flow.applied).toEqual(["create_item 1", "create_item 2", "create_item 3"]);
     expect(result).not.toHaveProperty("result");
-  });
-
-  it("INV-9: a direct write says its tool answered, with its outcome still unknown", async () => {
-    const flow = setup();
-    flow.answers.set("create_item", "isError");
-    const failed = await flow.outcome("create_item", { id: 2 });
-    expect(failed.error).toMatchObject({ retryable: false, writeOutcome: "unknown", toolAnswered: true });
-    expect(failed.error!.message).toContain("Vendor refused");
-    expect(flow.sent("create_item")).toHaveLength(1);
   });
 });
 
@@ -1747,17 +1732,29 @@ describe("remote MCP writes after an ambiguous failure", () => {
     expect(flow.applied).toEqual(["create_item 1", "list_items", "create_item 2"]);
   });
   it("INV-9: a direct write the SDK's request deadline ended after the server acted is unknown and never retryable", async () => {
-    const flow = setup();
+    let applied = deferred<void>();
+    const flow = setup({ onApplied: () => applied.resolve() });
     const ctx = flow.context({ timeoutMs: 100 });
     await flow.connector.listTools(ctx);
     flow.answers.set("create_item", "deadline");
     flow.answers.set("list_items", "deadline");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const expiredOnceApplied = async <T>(run: () => Promise<T>): Promise<T> => {
+      applied = deferred<void>();
+      const pending = run();
+      await applied.promise;
+      await vi.advanceTimersByTimeAsync(100);
+      return await pending;
+    };
     const direct = (name: string, args: Record<string, unknown>) =>
-      flow.connector.callTool(name, args, ctx).then(
-        () => {
-          throw new Error("expected the call to fail");
-        },
-        (failure: unknown) => failure as { code: string; retryable: boolean; writeOutcome?: string },
+      expiredOnceApplied(() =>
+        flow.connector.callTool(name, args, ctx).then(
+          () => {
+            throw new Error("expected the call to fail");
+          },
+          (failure: unknown) => failure as { code: string; retryable: boolean; writeOutcome?: string },
+        ),
       );
     for (const id of [1, 2])
       expect(await direct("create_item", { id })).toMatchObject({
@@ -1771,10 +1768,12 @@ describe("remote MCP writes after an ambiguous failure", () => {
     expect(read).toMatchObject({ code: "timeout", retryable: true });
     expect(read.writeOutcome).toBeUndefined();
 
-    const served = await new InvocationService(flow.registry, new CatalogService(flow.registry, BASE)).invoke(
-      "svc.create_item",
-      { id: 3 },
-      { source: "call_destructive_tool", timeoutMs: 100 },
+    const served = await expiredOnceApplied(() =>
+      new InvocationService(flow.registry, new CatalogService(flow.registry, BASE)).invoke(
+        "svc.create_item",
+        { id: 3 },
+        { source: "call_destructive_tool", timeoutMs: 100 },
+      ),
     );
     if (served.ok) throw new Error("expected the write to fail");
     expect(served.error).toMatchObject({

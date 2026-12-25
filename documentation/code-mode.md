@@ -356,9 +356,9 @@ nothing is persisted or sampled in the background.
 UTF-8 bytes, with the downstream URI encoded once and carrying a scheme and no
 control characters. Bare URLs, malformed encoding, routing userinfo, ports and
 extra routing query or fragment fields are `invalid_args`. A remote MCP
-connector first loads its complete, paginated resource and template inventories;
-the decoded URI must exactly match an advertised resource or an
-advertised URI template with its scheme and authority fixed (RFC 6570 scalar
+connector first loads its complete, paginated resource inventory, then, when the
+decoded URI matches none of it exactly, its complete template inventory. The
+URI must exactly match an advertised resource or an advertised URI template with its scheme and authority fixed (RFC 6570 scalar
 and list expansions, prefix modifiers, `{+path}` and `{/p*}`; mixed exploded
 composites are unsupported). Variables cannot supply authority, backslashes, dot
 segments, a scheme change, query delimiters, controls or Unicode format
