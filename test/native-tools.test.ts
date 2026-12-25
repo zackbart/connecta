@@ -1657,6 +1657,44 @@ describe("native tool surface", () => {
     }
   });
 
+  it("INV-1 INV-8: lists an unavailable custom connector's fresh retained catalog fail-closed", async () => {
+    const storage = memoryStorage();
+    let down = false;
+    const app = createTestConnecta({
+      connectors: [
+        {
+          id: "crm",
+          kind: "mcp" as const,
+          listTools: async () => {
+            if (down) throw new ConnectorCallError("unavailable", "Down.");
+            return [{ name: "get", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+          },
+          callTool: async () => ({}),
+        },
+      ],
+      agents: ["assistant"],
+      pools: { native: { tools: ["crm"], members: ["agent:assistant"], surface: "native" } },
+      storage,
+      accessTokens: accessTokens(storage),
+      logger: silentLogger,
+    });
+    try {
+      const token = await issueAgentToken(storage, "assistant");
+      const listed = async (name: string) =>
+        (await rpc(app, token, "native", "tools/list", {})).result.tools.find(
+          (candidate: { name: string }) => candidate.name === name,
+        );
+      expect((await listed("crm__get")).annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+      down = true;
+      const stale = await listed("crm__get");
+      expect(stale.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+      expect(stale._meta["dev.connecta/stale"]).toEqual({ code: "unavailable", ageMs: expect.any(Number) });
+      expect((await listed("skills"))._meta["dev.connecta/surface"].staleCatalogs).toEqual(["crm"]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("INV-1 INV-8: lists a slow connector's stale catalog fail-closed, briefly, and a call never resolves through it", async () => {
     const storage = memoryStorage();
     let hung = false;

@@ -1082,8 +1082,9 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
       );
       const staleAllowed = requestOwnerMethod((operation: CacheOperation) =>
         authFlow<boolean>(function* () {
-          if (operation.stopped() || !((yield authCall(namespace, [operation])) as string | undefined)) return false;
-          const key = (yield authCall(fenceKey, [operation, operation.generation.value!])) as string;
+          const generation = operation.generation.value;
+          if (operation.stopped() || generation === undefined) return false;
+          const key = (yield authCall(fenceKey, [operation, generation])) as string;
           const fence = (yield authCall(operation.io, [
             requestOwnerMethod(() =>
               reads.read(
@@ -1094,7 +1095,9 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               ),
             ),
           ])) as string | null;
-          return fence === null && !operation.stopped();
+          if (fence !== null) return false;
+          const unretired = (yield authCall(namespace, [operation])) as string | undefined;
+          return unretired !== undefined && !operation.stopped();
         }),
       );
       const readListingFence = requestOwnerMethod((operation: CacheOperation) =>
@@ -1782,21 +1785,32 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
       const fallbackTools = requestOwnerMethod((fresh?: CacheEntry) =>
         authFlow<ListToolsResult | undefined>(function* () {
           const operation = capture();
-          if (fresh)
-            return ((yield authCall(staleAllowed, [operation])) as boolean) ? servedListings.get(fresh) : undefined;
+          const freshResult = fresh && servedListings.get(fresh);
+          const retained =
+            freshResult && fresh.expiresAt !== undefined
+              ? {
+                  result: freshResult,
+                  fetchedAt: catalogFetchedAt(operation.ctx) ?? Date.now(),
+                  expiresAt: fresh.expiresAt,
+                }
+              : staleTools && {
+                  result: staleTools.result,
+                  fetchedAt: staleTools.manifest.fetchedAt,
+                  expiresAt: staleTools.manifest.expiresAt,
+                };
           if (
-            !staleTools ||
+            !retained ||
             !((yield authCall(staleAllowed, [operation])) as boolean) ||
-            staleTools.manifest.expiresAt + STALE_FALLBACK_MS <= Date.now()
+            retained.expiresAt + STALE_FALLBACK_MS <= Date.now()
           )
             return;
-          const { result, manifest } = staleTools;
-          observeCatalogFetch(operation.ctx, manifest.fetchedAt);
+          const { result, fetchedAt, expiresAt } = retained;
+          observeCatalogFetch(operation.ctx, fetchedAt);
           observeCatalogExpiry(
             operation.ctx,
             "tools/list",
             typeof result.ttlMs === "number" ? result.ttlMs : 0,
-            manifest.expiresAt,
+            expiresAt,
             true,
           );
           return result;
