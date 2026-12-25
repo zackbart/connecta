@@ -141,6 +141,9 @@ describe("operator data routes", () => {
       accepted.crm = false;
       const disconnect = () => credentialRequest(connecta, "/ui/oauth/crm", { method: "DELETE" });
       const visit = (mode: string) => connectRequest(connecta, `/ui/oauth/crm?mode=${mode}`, { method: "POST" });
+      await visit("restart");
+      expect(await refused()).toEqual([["crm", false]]);
+      expect(await refused()).toEqual([["crm", true]]);
       for (const change of [
         disconnect,
         () => visit("restart"),
