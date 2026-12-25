@@ -178,3 +178,21 @@ test("cached admission keeps the shell usable while one connector stalls; Refres
   expect(reads.slice(before).filter((p) => p.startsWith("/ui/"))).toEqual(["/ui/connectors/oauth"]);
   releaseConnector?.();
 });
+
+test("leaving a connector page while its read is in flight never shows the connector as failed", async ({ page }) => {
+  await page.goto(`${origin}/connectors/slow`);
+  const heading = page.locator("#connectorView .conn-head");
+  await expect(heading).toContainText("Connected");
+  const refresh = page.getByRole("button", { name: "Refresh catalog", exact: true });
+  await expect(refresh).toBeEnabled();
+  stalledConnector = true;
+  await refresh.click();
+  await expect.poll(() => releaseConnector !== undefined).toBe(true);
+  await page.getByRole("link", { name: "All connectors", exact: true }).click();
+  const card = page.locator(".connector-grid > *").filter({ hasText: "Slow service" });
+  await expect(page.getByRole("heading", { name: "Connectors", exact: true, level: 1 })).toBeVisible();
+  await expect(card).toContainText("Connected");
+  await page.getByRole("link", { name: "Slow service", exact: true }).click();
+  await expect(heading).toContainText("Connected");
+  await expect(refresh).toBeEnabled();
+});

@@ -1,6 +1,6 @@
 import { Router } from "@effect/ui";
 import { Effect, Fiber, Layer, ManagedRuntime, Scheduler } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OperatorUiContractV2 } from "../src/operator-ui/contract.js";
 import type { UiData } from "../src/operator-ui/model.js";
 import {
@@ -2393,6 +2393,47 @@ describe("cached admission and scoped observations (#1113)", () => {
     await store.saveCredential("crm", { value: "secret" });
     await vi.advanceTimersByTimeAsync(0);
     expect(paths).toEqual(["/ui/credentials/crm", "/ui/connectors/crm"]);
+  });
+
+  it("leaving a connector mid-read shows no failure, puts its status back and reads it again, while a timed-out read still fails", async () => {
+    const { store, controller, fetchMock, paths } = await ready();
+    const stall = (_path: string, init: RequestInit) =>
+      new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
+    const deadlines: AbortController[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const deadline = new AbortController();
+      deadlines.push(deadline);
+      return deadline.signal;
+    });
+    onTestFinished(() => void timeout.mockRestore());
+    const shown = () => {
+      const { data, contract, connectorFailures } = store.getState();
+      return {
+        detail: data!.connectors.find((c) => c.id === "crm")!.status,
+        live: contract!.live.connectors.find((c) => c.id === "crm")!.status,
+        failure: connectorFailures.crm,
+      };
+    };
+    vi.useFakeTimers();
+    paths.length = 0;
+    fetchMock.mockImplementation(stall);
+    const left = store.refreshConnector("crm");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({ detail: "loading", live: "ok", failure: undefined });
+    Effect.runSync(controller.stopConnectorReads("crm"));
+    await left;
+    expect(shown()).toEqual({ detail: "ok", live: "ok", failure: undefined });
+    fetchMock.mockImplementation(async () => Response.json(row("crm", "auth_required")));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(paths).toEqual(["/ui/connectors/crm", "/ui/connectors/crm"]);
+    expect(shown()).toEqual({ detail: "auth_required", live: "auth_required", failure: undefined });
+
+    fetchMock.mockImplementation(stall);
+    const timedOut = store.refreshConnector("crm");
+    await vi.advanceTimersByTimeAsync(0);
+    deadlines.at(-1)!.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    await timedOut;
+    expect(shown()).toEqual({ detail: "error", live: "error", failure: "network" });
   });
 
   it("polls concurrent OAuth returns independently and never reads config or healthy siblings", async () => {

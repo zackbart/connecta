@@ -574,7 +574,7 @@ export const operatorControllerLayer = Layer.effect(
                 (connectorPublications.get(observationKey(connector.id))?.revision ?? 0) > publication
               )
                 return;
-              if (outcome.kind === "stale") return;
+              if (outcome.kind === "stale") return resumeAbandonedRead(connector.id);
               if (outcome.kind === "detail" && outcome.detail.viewerKey !== viewer) {
                 gate(null, "loading");
                 fork(loadCurrent());
@@ -644,6 +644,24 @@ export const operatorControllerLayer = Layer.effect(
       });
     }
 
+    function resumeAbandonedRead(id: string): void {
+      const { data, contract } = state();
+      if (!data || connectorReads.has(observationKey(id))) return;
+      const shown = contract?.live.connectors.find((row) => row.id === id);
+      if (shown)
+        set({
+          data: {
+            ...data,
+            connectors: data.connectors.map((connector) =>
+              connector.id === id && connector.status === "loading"
+                ? { ...connector, status: shown.status }
+                : connector,
+            ),
+          },
+        });
+      scheduleConnectorRecovery(id);
+    }
+
     function parkConnectorRecovery(id: string): void {
       cancel(connectorRetries.get(id)?.timer);
       connectorRetries.set(id, { attempt: RECOVERY_DELAYS_MS.length, timer: undefined });
@@ -695,7 +713,7 @@ export const operatorControllerLayer = Layer.effect(
           Effect.andThen(body, (outcome) =>
             Effect.sync(() => {
               if (connectorReads.get(key) === read) connectorReads.delete(key);
-              Deferred.doneUnsafe(done, Effect.succeed(outcome));
+              Deferred.doneUnsafe(done, Effect.succeed(combined.aborted ? { kind: "stale" } : outcome));
             }),
           ),
         );
