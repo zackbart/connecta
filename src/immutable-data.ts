@@ -44,3 +44,26 @@ export function deepFreeze<T>(value: T): T {
   }
   return value;
 }
+
+const MAX_COMPARED_DEPTH = 64;
+
+export function sameData(live: unknown, copy: unknown, depth = 0): boolean {
+  if (Object.is(live, copy)) return true;
+  if (!isContainer(live) || !isContainer(copy) || depth > MAX_COMPARED_DEPTH) return false;
+  if (Array.isArray(live)) {
+    if (!Array.isArray(copy) || live.length !== copy.length) return false;
+    for (let index = 0; index < live.length; index++) if (!sameData(live[index], copy[index], depth + 1)) return false;
+    return Object.getPrototypeOf(live) === Array.prototype;
+  }
+  if (Array.isArray(copy) || Object.getPrototypeOf(live) !== Object.prototype) return false;
+  const names = Object.keys(live);
+  const kept = Object.keys(copy);
+  if (names.length !== kept.length) return false;
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index]!;
+    if (name !== kept[index]) return false;
+    if (!sameData((live as Record<string, unknown>)[name], (copy as Record<string, unknown>)[name], depth + 1))
+      return false;
+  }
+  return true;
+}

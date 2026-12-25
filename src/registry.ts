@@ -96,7 +96,7 @@ import {
   stashLedgerKeys,
 } from "./storage/keys.js";
 import { assertStaticToolNames, hasControlCharacters, keyPath, quotedForLogLine } from "./tool-name.js";
-import { deepFreeze, isImmutable } from "./immutable-data.js";
+import { deepFreeze, isImmutable, sameData } from "./immutable-data.js";
 import { assertListedHeaderDeclarations, hasInvalidHeaderDeclaration } from "./header-declarations.js";
 import {
   carryToolClassification,
@@ -200,11 +200,10 @@ export function resolveMaxResultBytes(value: number | undefined, inherited: numb
 const staticCatalogs = new WeakMap<readonly ToolDef[], ToolDef[]>();
 
 function staticFacts(tools: readonly ToolDef[]): ToolDef[] {
-  let facts = staticCatalogs.get(tools);
-  if (!facts) {
-    facts = tools.map((tool) => deepFreeze(snapshotTool(tool)));
-    staticCatalogs.set(tools, markCatalogFreshness(facts, Infinity));
-  }
+  const known = staticCatalogs.get(tools);
+  if (known && (isImmutable(tools) || sameData(tools, known))) return known;
+  const facts = tools.map((tool) => deepFreeze(snapshotTool(tool)));
+  staticCatalogs.set(tools, markCatalogFreshness(facts, Infinity));
   return facts;
 }
 
