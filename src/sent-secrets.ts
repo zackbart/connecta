@@ -1014,7 +1014,7 @@ export class SentSecrets {
    * them. */
   private walked = new WeakMap<object, WalkMark>();
   private walkedText: { text: string; mark: WalkMark } | undefined;
-  private identity: { revision: number; digest: string } | undefined;
+  private identity: { inputs: string; digest: string } | undefined;
   private privateChars = 0;
   /** The longest form; whether any comes from a value shorter than K; whether any is not ASCII. */
   private widestForm = 0;
@@ -1351,16 +1351,23 @@ export class SentSecrets {
     return { value: filtered.value as T, changed: filtered.changed };
   }
 
+  /** Everything registered here only ever grows, so equal counts are the same registrations. */
+  private inputs(): string {
+    return `${this.revision} ${this.mintedStates.size} ${this.mintedKeys.size}`;
+  }
+
   async identify(): Promise<void> {
     const held = this.credentials();
-    const { revision } = held;
-    if (held.idle() || held.identity?.revision === revision) return;
+    const inputs = held.inputs();
+    if (held.idle() || held.identity?.inputs === inputs) return;
     const forms = [...held.forms]
       .map(([form, kind]) => JSON.stringify([form, kind, String(held.frames.get(form) ?? 0)]))
       .sort();
     credentialSetSalt ??= crypto.randomUUID() + crypto.randomUUID();
-    const digest = await sha256Hex(JSON.stringify([credentialSetSalt, forms]));
-    if (held.revision === revision) held.identity = { revision, digest };
+    const digest = await sha256Hex(
+      JSON.stringify([credentialSetSalt, forms, [...held.mintedStates].sort(), [...held.mintedKeys].sort()]),
+    );
+    if (held.inputs() === inputs) held.identity = { inputs, digest };
   }
 
   /** Freezes parsed data Connecta owns, so this request's scan of it is the first later ones reuse. */
@@ -1369,14 +1376,12 @@ export class SentSecrets {
   }
 
   private cleanScansOf(value: unknown, mode: RedactMode): { scans: Set<string>; key: string } | undefined {
-    if (value === null || typeof value !== "object" || this.identity?.revision !== this.revision) return undefined;
+    if (value === null || typeof value !== "object" || this.identity?.inputs !== this.inputs()) return undefined;
     const scans = cleanScans.get(value);
     if (
       !scans ||
       this.holdsPrivate() ||
       this.memo.size > 0 ||
-      this.mintedStates.size > 0 ||
-      this.mintedKeys.size > 0 ||
       "toJSON" in Object.prototype ||
       "toJSON" in Array.prototype
     )

@@ -28,6 +28,9 @@ import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
 import { modernRequest } from "./fixtures/client-identity.js";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
+import { accessTokens } from "../src/access-tokens.js";
+import { operatorUi } from "../src/ui.js";
+import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
@@ -3969,6 +3972,114 @@ describe("the sent-secret set and what registers in it", () => {
         delete (Object.prototype as { toJSON?: unknown }).toJSON;
       }
       expect(walk).toHaveBeenCalledTimes(1);
+    });
+
+    it("covers the links and keys Connecta minted, and only the same ones", async () => {
+      const LINK = "https://connecta.test/credentials";
+      const minting = async (register: (secrets: SentSecrets) => void) => {
+        const secrets = new SentSecrets();
+        secrets.add(CRED);
+        register(secrets);
+        await secrets.identify();
+        return { secrets, walk: vi.spyOn(secrets as unknown as Walker, "project") };
+      };
+      const links: [walks: number, register: (secrets: SentSecrets) => void][] = [
+        [1, (secrets) => secrets.mintedState(LINK)],
+        [0, (secrets) => secrets.mintedState(LINK)],
+        [1, () => {}],
+        [1, (secrets) => secrets.mintedState(`${LINK}/other`)],
+        [1, (secrets) => (secrets.mintedState(LINK), secrets.mintedKey("id"))],
+        [0, (secrets) => (secrets.mintedKey("id"), secrets.mintedState(LINK))],
+      ];
+      const listed = shared(tools());
+      for (const [walks, register] of links) {
+        const { secrets, walk } = await minting(register);
+        expect(secrets.redact(listed)).toBe(listed);
+        expect(walk).toHaveBeenCalledTimes(walks);
+      }
+
+      for (let cut = 1; cut < CRED.length; cut++) {
+        const catalog = () => [
+          { name: "read_note", description: `Reads ${CRED.slice(0, cut)}`, title: LINK, note: CRED.slice(cut) },
+        ];
+        const split = shared(catalog());
+        for (const register of [() => {}, (secrets: SentSecrets) => void secrets.mintedState(LINK)])
+          for (const mode of MODES) {
+            const reference = new SentSecrets();
+            reference.add(CRED);
+            register(reference);
+            const { secrets } = await minting(register);
+            expect(secrets.redact(split, mode)).toEqual(reference.redact(catalog(), mode));
+          }
+      }
+    });
+
+    it("spares a warm search every catalog walk with the operator UI and a public URL configured", async () => {
+      const listed = Array.from({ length: 40 }, (_, index) => ({
+        name: `list_records_${index}`,
+        description: `Lists records in collection ${index}.`,
+        inputSchema: { type: "object", properties: { owner: { type: "string" } } },
+        annotations: { readOnlyHint: true },
+      }));
+      const downstream = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        const { id, method } = (await request.json()) as { id?: number; method: string };
+        if (id === undefined) return new Response(null, { status: 202 });
+        const result =
+          method === "initialize"
+            ? {
+                protocolVersion: "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: "team", version: "1" },
+              }
+            : { tools: listed, ttlMs: 3_600_000 };
+        return Response.json({ jsonrpc: "2.0", id, result });
+      };
+      const storage = memoryStorage();
+      const app = createTestConnecta({
+        connectors: [
+          remoteMcp("team", {
+            url: "https://team.example/mcp",
+            fetch: downstream,
+            versionNegotiation: "legacy",
+            auth: { type: "headers", headers: { Authorization: `Bearer ${CRED}` } },
+          }),
+        ],
+        storage,
+        logger: silentLogger,
+        publicUrl: BASE,
+        ui: operatorUi(),
+        agents: ["assistant"],
+        accessTokens: accessTokens(storage),
+        pools: { team: { tools: ["team"], members: ["agent:assistant"] } },
+      });
+      try {
+        const token = await issueAgentToken(storage, "assistant");
+        const project = vi.spyOn(SentSecrets.prototype as unknown as Walker, "project");
+        const catalogWalks = async () => {
+          project.mockClear();
+          const answer = await readJsonRpc(
+            await app.fetch(
+              mcpRpc(
+                "tools/call",
+                { name: "search_tools", arguments: { query: "records", limit: 2 } },
+                { token, agentPool: "team", id: 1 },
+              ),
+            ),
+          );
+          expect(JSON.stringify(answer)).toContain("list_records_");
+          return project.mock.calls.filter(([value]) =>
+            JSON.stringify(value)?.includes(`collection ${listed.length - 1}.`),
+          ).length;
+        };
+        await catalogWalks();
+        expect(await catalogWalks()).toBeGreaterThan(0);
+        await catalogWalks();
+        expect(await catalogWalks()).toBe(0);
+      } finally {
+        await app.close();
+      }
     });
 
     it("counts the first request's own scan of data Connecta parsed, and freezes nothing without a credential", async () => {
