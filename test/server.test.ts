@@ -975,7 +975,7 @@ describe("execute_read_code registration", () => {
       ).find((tool) => tool.name === "execute_read_code")!.description;
     const standard = await described();
     for (const shape of [
-      "connecta.search({ query, connector? }) returns { tools, catalogErrors }",
+      "connecta.search({ query, connector? }) returns { tools, catalogErrors, absence? }",
       "connecta.describe({ address }) { tools }",
       "connecta.result(id, { all: true }) { data }",
       "connecta.skill(name) { text }",

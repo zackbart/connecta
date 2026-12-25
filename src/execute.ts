@@ -2377,7 +2377,7 @@ function connectorInventory(connectors: readonly InventoryConnector[], maxBytes:
 
 const READ_PROGRAM_DESCRIPTION = (hostLimits: { maxHostCalls: number; maxResultChars: number }, inventory: string) =>
   `Run JavaScript for reads with no write approval; programs that write: ${META_ROUTES.program}.
-${hostLimits.maxHostCalls} host calls. connecta.search({ query, connector? }) returns { tools, catalogErrors }; connecta.describe({ address }) { tools }; connecta.call(address, args), connecta.result(id, { all: true }) { data }; connecta.skill(name) { text }. Describe unseen tools in an earlier program: guessed arguments are refused. Returns over ${hostLimits.maxResultChars.toLocaleString("en-US")} chars become a resultId: reduce, or sample unknown shapes. callable: false is refused. Read-repeatable tools can write at source: check an unknown write's target first; never rerun for output. Check await connecta.budget(); return partials and a cursor.
+${hostLimits.maxHostCalls} host calls. connecta.search({ query, connector? }) returns { tools, catalogErrors, absence? }; connecta.describe({ address }) { tools }; connecta.call(address, args), connecta.result(id, { all: true }) { data }; connecta.skill(name) { text }. Describe unseen tools in an earlier program: guessed args are refused. Returns over ${hostLimits.maxResultChars.toLocaleString("en-US")} chars become a resultId: reduce, or sample new shapes. callable: false is refused. Read-repeatable tools can write at source: check an unknown write's target first; never rerun for output. Check await connecta.budget(); return partials and a cursor.
 ${inventory}`;
 
 function programLead(routes: AgentRouteNames, readOnly: boolean, native: boolean, readRoute: boolean): string {
