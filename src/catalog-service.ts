@@ -19,7 +19,7 @@ import {
 import { retainedCatalogIdentity, STALE_FALLBACK_MS } from "./catalog-cache.js";
 import { cloneTool, snapshotTool } from "./tool-safety.js";
 import { hasControlCharacters } from "./tool-name.js";
-import { Effect, Result, Semaphore } from "effect";
+import { Deferred, Effect, Result, Semaphore } from "effect";
 import {
   prepareLexicalCatalog,
   carryLexicalCatalog,
@@ -68,6 +68,7 @@ import {
 import {
   claimDiscoveryProbe,
   type HealthSlot,
+  needsSignIn,
   readDiscoveryHealth,
   settleDiscoveryHealth,
   type HealthVerdict,
@@ -101,6 +102,7 @@ const staleListingAllowed = (code: string, retryable: boolean) =>
 const lexicalStores = new WeakMap<object, number>();
 let nextLexicalStore = 0;
 const CLAIM_MARGIN_MS = 2_000;
+const PEEK_KEPT_WAITING_FOR_HEALTH_MS = 1_000;
 
 const NOT_ASKED = "not_asked";
 // Upstream: https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections an invocation has at most six connections waiting for headers, so stale refreshes leave storage the rest
@@ -390,7 +392,7 @@ export interface CatalogSearchArgs {
   fullDescriptions?: boolean;
   includeSchemas?: SchemaFormat;
   /** Code-mode helper metadata; never exposed by the public search_tools schema. */
-  includeSchemaKeys?: boolean;
+  includeSchemaKeys?: boolean | "unlessPlain";
   maxTextBytes?: number;
 }
 
@@ -549,6 +551,11 @@ function guideRequiredReasons(
   if (schemaTruncated) reasons.push("schema_truncated");
   return reasons.length > 0 ? reasons : undefined;
 }
+
+const PLAIN_FIELD_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*(?![\s\S])/;
+
+const everyNamePlain = (keys: ReturnType<typeof schemaKeyMetadata>) =>
+  [...(keys.inputKeys ?? []), ...(keys.outputKeys ?? [])].every((name) => PLAIN_FIELD_NAME.test(name));
 
 function schemaKeyMetadata(
   input: JsonSchema,
@@ -1182,6 +1189,13 @@ export class CatalogService {
     return this.catalog(id, callOptions);
   }
 
+  private forgetStoredCatalog(id: string): void {
+    requestReads(this.requestScope).forget(
+      catalogOwnerPartition(this.registry.contextFor(id, this.baseUrl, this.requestScope)).storage,
+      responseCacheKeys.prefix(id),
+    );
+  }
+
   private storedCatalogSince(
     id: string,
     changed: (stored: CatalogPeek | undefined) => boolean,
@@ -1189,10 +1203,7 @@ export class CatalogService {
   ): Effect.Effect<boolean> {
     const signal = callerSignal ?? this.requestSignal;
     return Effect.suspend(() => {
-      requestReads(this.requestScope).forget(
-        catalogOwnerPartition(this.registry.contextFor(id, this.baseUrl, this.requestScope)).storage,
-        responseCacheKeys.prefix(id),
-      );
+      this.forgetStoredCatalog(id);
       return withDeadlineEffect<CatalogPeek | undefined, unknown, never>(
         (peekSignal) =>
           registryProgram(this.registry, "peekCatalog", id, this.baseUrl, this.requestScope, { signal: peekSignal }),
@@ -1513,7 +1524,10 @@ export class CatalogService {
         );
       const unread = ids.filter((id) => {
         const known = this.health.get(id);
-        return !known || (!scoped && known.skip !== undefined && known.skip.retryAt <= Date.now());
+        return (
+          !known ||
+          (!scoped && known.skip !== undefined && (known.skip.retryAt <= Date.now() || needsSignIn(known.skip.code)))
+        );
       });
       const readHealth = Effect.map(
         withinBudget(
@@ -1522,6 +1536,7 @@ export class CatalogService {
         ),
         (read) => unread.forEach((id, index) => this.health.set(id, read[index]!)),
       );
+      const healthRead = yield* Deferred.make<void>();
       const settleOne = (outcome: SearchProbe): Effect.Effect<void> => {
         const slot = this.health.get(outcome.id)?.slot;
         const { result, settle } = outcome;
@@ -1563,10 +1578,21 @@ export class CatalogService {
                 ),
               ),
             };
-          let peek =
+          const peekWithinBudget = Effect.suspend(() =>
             !scoped && connector?.peekCatalog && Date.now() < budgetEnd
-              ? yield* peekSlots.withPermits(1)(this.peek(id, Math.max(shortDeadline, STALE_READ_TIMEOUT_MS)))
-              : undefined;
+              ? peekSlots.withPermits(1)(this.peek(id, Math.max(shortDeadline, STALE_READ_TIMEOUT_MS)))
+              : Effect.succeed(undefined),
+          );
+          let peek = yield* peekWithinBudget;
+          if (!scoped) {
+            const peekedAt = Date.now();
+            yield* Deferred.await(healthRead);
+            if (peek && Date.now() - peekedAt > PEEK_KEPT_WAITING_FOR_HEALTH_MS) {
+              this.peeks.delete(id);
+              this.forgetStoredCatalog(id);
+              peek = yield* peekWithinBudget;
+            }
+          }
           const verdict = scoped ? undefined : this.health.get(id);
           const skip = verdict?.skip;
           const staleAnswer = (failure: Omit<CatalogStaleness, "ageMs">, waited = true) =>
@@ -1718,8 +1744,13 @@ export class CatalogService {
           return { id, result };
         });
       if (!scoped) {
-        yield* readHealth;
-        const probed = yield* Effect.forEach(ids, probeOne, { concurrency: "unbounded" });
+        const [, probed] = yield* Effect.all(
+          [
+            Effect.ensuring(readHealth, Deferred.succeed(healthRead, undefined)),
+            Effect.forEach(ids, probeOne, { concurrency: "unbounded" }),
+          ],
+          { concurrency: 2 },
+        );
         return probed.map((outcome) => outcome.result);
       }
       const [, probed] = yield* Effect.all(
@@ -1913,7 +1944,8 @@ export class CatalogService {
           retryable: true,
           ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
         };
-      if (failure instanceof DiscoverySkipped) {
+      const signInSkip = failure instanceof DiscoverySkipped && needsSignIn(failure.code) ? failure : undefined;
+      if (failure instanceof DiscoverySkipped && !signInSkip) {
         return {
           connector: connector.id,
           code: failure.code,
@@ -1929,11 +1961,16 @@ export class CatalogService {
             : {}),
         };
       }
-      const classified = classifyCallError(failure, "catalog_lookup_failed");
+      const classified: Pick<CallErrorDetails, "code" | "retryable" | "retryAfterMs"> = signInSkip
+        ? { code: signInSkip.code, retryable: false }
+        : classifyCallError(failure, "catalog_lookup_failed");
       const error: CatalogSearchFailure = {
         connector: connector.id,
         code: classified.code,
-        message: catalogFailureText(connector.id, classified.code),
+        message:
+          (signInSkip
+            ? `Connector "${connector.id}" was skipped because it needed sign-in when last asked. Search with connector "${connector.id}" to ask it again. `
+            : "") + catalogFailureText(connector.id, classified.code),
         retryable: classified.retryable,
         ...(classified.retryAfterMs === undefined ? {} : { retryAfterMs: classified.retryAfterMs }),
       };
@@ -2407,7 +2444,9 @@ export class CatalogService {
           : schemaFormat && output.schema
             ? renderSearchSchema(output.schema, schemaFormat)
             : undefined;
-        const schemaKeys = withSchemas && args.includeSchemaKeys ? schemaKeyMetadata(input, output.schema) : undefined;
+        const listedKeys = withSchemas && args.includeSchemaKeys ? schemaKeyMetadata(input, output.schema) : undefined;
+        const schemaKeys =
+          listedKeys && args.includeSchemaKeys === "unlessPlain" && everyNamePlain(listedKeys) ? undefined : listedKeys;
         const summary =
           match.tool.description && args.fullDescriptions !== true && summarized(selected)
             ? discoverySummary(match.tool.description)

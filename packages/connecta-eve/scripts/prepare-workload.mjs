@@ -35,7 +35,7 @@ await writeFile(
       private: true,
       type: "module",
       engines: { node: "24.x" },
-      packageManager: "pnpm@12.4.2",
+      packageManager: "pnpm@12.14.0",
       scripts: { check: "node local-check.mjs" },
       dependencies: {
         ...Object.fromEntries(Object.entries(artifacts).map(([key, file]) => [key, `file:${file}`])),

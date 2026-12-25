@@ -67,7 +67,10 @@ afterEach(async () => {
 async function storage(): Promise<KVStorage> {
   return (await database())();
 }
-async function database(onRead?: (statement: SqlStatement) => void): Promise<() => KVStorage> {
+async function database(
+  onRead?: (statement: SqlStatement) => void | Promise<void>,
+  afterRead?: (statement: SqlStatement) => Promise<void>,
+): Promise<() => KVStorage> {
   try {
     const module = "cloudflare:test";
     const { env } = (await import(/* @vite-ignore */ module)) as { env: { STORAGE_DB: D1Database } };
@@ -79,8 +82,10 @@ async function database(onRead?: (statement: SqlStatement) => void): Promise<() 
     closers.push(() => db.close());
     const driver: SqlDriver = {
       async all<Row>({ sql, params }: SqlStatement) {
-        onRead?.({ sql, params });
-        return db.prepare(sql).all(...params) as Row[];
+        await onRead?.({ sql, params });
+        const rows = db.prepare(sql).all(...params) as Row[];
+        await afterRead?.({ sql, params });
+        return rows;
       },
       async run({ sql, params }) {
         return Number(db.prepare(sql).run(...params).changes);
@@ -3263,6 +3268,119 @@ describe("stale catalog listing", NODE, () => {
       const reader = await instance();
       expect(await reader.cache.peekTools(reader.ctx)).toBeUndefined();
       expect(duringChunkRead).toBeUndefined();
+    });
+
+    describe("over one batched store", () => {
+      const expired = async () => {
+        let duringChunkRead: (() => Promise<void>) | undefined;
+        const open = await database(async ({ params }) => {
+          if (!params.some((key) => String(key).includes(":chunk:"))) return;
+          const hook = duringChunkRead;
+          duringChunkRead = undefined;
+          await hook?.();
+        });
+        const store = open();
+        const id = `expired_${crypto.randomUUID().replaceAll("-", "")}`;
+        await invalidateCatalogCache(store, id);
+        const instance = async (storage: KVStorage) => {
+          const ctx = { ...connectorContext(storage), requestScope: {} };
+          const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+          const key = { method: "tools/list", partition: JSON.stringify(["", cache.cachePartition]) };
+          return { ctx, cache, key, store: cache.responseCacheStore! };
+        };
+        const time = clock();
+        const writer = await instance(store);
+        await writer.cache.withListing(writer.ctx, async () => {
+          await writer.store.get(writer.key);
+          await writer.store.set(writer.key, {
+            value: JSON.stringify({ tools: [{ name: "read", inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+            expiresAt: Date.now() + 60_000,
+          });
+        });
+        time.now += 61_000;
+        return {
+          id,
+          store,
+          instance,
+          otherIsolate: () => instance(open()),
+          rotateElsewhere: () => invalidateCatalogCache(open(), id),
+          onChunkRead: (hook: () => Promise<void>) => {
+            duringChunkRead = hook;
+          },
+          hookRan: () => duringChunkRead === undefined,
+        };
+      };
+
+      it.each(["refusal", "rotation"] as const)(
+        "INV-5 INV-8: a %s in another isolate while an expired catalog is read withholds it",
+        async (change) => {
+          const d = await expired();
+          const untouched = await d.instance(d.store);
+          expect(await untouched.cache.peekTools(untouched.ctx)).toMatchObject({
+            result: { tools: [{ name: "read" }] },
+          });
+          const other = await d.otherIsolate();
+          d.onChunkRead(async () => {
+            if (change === "rotation") await d.rotateElsewhere();
+            else await other.cache.fenceTools(other.ctx, await other.cache.bindListing(other.ctx));
+          });
+          const reader = await d.otherIsolate();
+          expect(await reader.cache.peekTools(reader.ctx)).toBeUndefined();
+          expect(d.hookRan()).toBe(true);
+        },
+      );
+
+      it("INV-8: an expired catalog read before a listing began is never that listing's fallback once its generation is replaced", async () => {
+        const d = await expired();
+        const reader = await d.instance(d.store);
+        await reader.cache.bindListing(reader.ctx);
+        const reading = deferred<void>();
+        const released = deferred<void>();
+        d.onChunkRead(async () => {
+          reading.resolve();
+          await released.promise;
+        });
+        const early = reader.store.get(reader.key);
+        await reading.promise;
+        await invalidateCatalogCache(d.store, d.id);
+        const fallback = await reader.cache.withListing(reader.ctx, async () => {
+          released.resolve();
+          expect(await early).toBeUndefined();
+          return reader.cache.fallbackTools();
+        });
+        expect(fallback).toBeUndefined();
+      });
+    });
+
+    it("INV-8: a publication that loses its manifest compare-and-set reads the manifest again and replaces the winner's chunks", async () => {
+      let publishElsewhere: (() => Promise<void>) | undefined;
+      let fencedReads = 0;
+      const open = await database(undefined, async ({ params }) => {
+        if (params.length !== 2 || !params.some((key) => String(key).endsWith(":generation"))) return;
+        fencedReads++;
+        const race = publishElsewhere;
+        publishElsewhere = undefined;
+        await race?.();
+      });
+      const id = `publish_race_${crypto.randomUUID().replaceAll("-", "")}`;
+      const store = open();
+      await invalidateCatalogCache(store, id);
+      const publish = async (storage: KVStorage, name: string) => {
+        const ctx = { ...connectorContext(storage), requestScope: {} };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["", cache.cachePartition]) };
+        await cache.withListing(ctx, async () =>
+          cache.responseCacheStore!.set(key, {
+            value: JSON.stringify({ tools: [{ name, inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+            expiresAt: Date.now() + 60_000,
+          }),
+        );
+        return (await cache.cachedTools({ ...ctx, requestScope: {} }))?.tools.map((tool) => tool.name);
+      };
+      publishElsewhere = async () => expect(await publish(open(), "winner")).toEqual(["winner"]);
+      expect(await publish(store, "retried")).toEqual(["retried"]);
+      expect(fencedReads).toBe(3);
+      expect((await store.list("response-cache:")).filter((key) => key.includes(":chunk:"))).toHaveLength(1);
     });
 
     const holdNext = (method: string) => {

@@ -473,6 +473,35 @@ describe("request-local catalogs", () => {
     expect(await served()).toMatchObject([{ name: "delete_note", classification: "write" }]);
     expect(Object.isFrozen(tools[0])).toBe(false);
   });
+  it.each<[string, (tool: ToolDef) => () => void]>([
+    [
+      "hidden",
+      (tool) => {
+        let flag = true;
+        tool.annotations = Object.defineProperty({}, "readOnlyHint", { get: () => flag });
+        return () => (flag = false);
+      },
+    ],
+    [
+      "inherited",
+      (tool) => {
+        tool.annotations = Object.create({ readOnlyHint: true }) as NonNullable<ToolDef["annotations"]>;
+        return () => (tool.annotations = {});
+      },
+    ],
+  ])("follows a static tool's %s read hint when it turns into a write", async (_kind, hint) => {
+    const tool: ToolDef = { name: "save_note" };
+    const revoke = hint(tool);
+    const registry = makeRegistry([connectorWith({ id: "crm", staticTools: [tool] })]);
+    const served = async () => [
+      (await registry.getTools("crm", BASE, {}))[0]!.classification,
+      registry.describeStaticTools("crm")![0]!.classification,
+    ];
+    expect(await served()).toEqual(["read", "read"]);
+    expect(await served()).toEqual(["read", "read"]);
+    revoke();
+    expect(await served()).toEqual(["write", "write"]);
+  });
   it("reads a catalog its connector can still change again for every request", async () => {
     const schema = { type: "object", properties: { id: { type: "string" } } };
     const tools: ToolDef[] = Object.freeze([

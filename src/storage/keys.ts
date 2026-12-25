@@ -181,6 +181,7 @@ export const connectorHealthKeys = {
     ttl: { kind: "configured", by: "discovery: retry time plus 60 seconds; status: 120 seconds" },
     durable: false,
   },
+  prefix: (connectorId: string) => validateStorageKey(`connector-health:v1:${connectorId}:`),
   discovery: (connectorId: string, partitionDigest: string) =>
     validateStorageKey(`connector-health:v1:${connectorId}:${partitionDigest}:discovery`),
   status: (connectorId: string, partitionDigest: string) =>

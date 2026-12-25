@@ -2377,7 +2377,7 @@ function connectorInventory(connectors: readonly InventoryConnector[], maxBytes:
 
 const READ_PROGRAM_DESCRIPTION = (hostLimits: { maxHostCalls: number }, inventory: string) =>
   `Run a JavaScript program for reads with no write approval; programs that write: ${META_ROUTES.program}.
-Same API as ${META_ROUTES.program}; ${hostLimits.maxHostCalls} host calls. Search and describe mark refused tools callable: false; refused calls remain unsent if caught. Read-repeatable tools can write at source: check an unknown write's target first; never rerun for output. Check search_tools for the exact address before ${META_ROUTES.write} or ${META_ROUTES.program}. Use async () => { ... }, connecta.search({ query }), connecta.describe({ address }), connecta.call(address, args), connecta.result(resultId, { offset }). Check await connecta.budget(); return partial results and nextOffset or provider cursor.
+Same API as ${META_ROUTES.program}; ${hostLimits.maxHostCalls} host calls. Search and describe mark refused tools callable: false; refused calls remain unsent if caught. Read-repeatable tools can write at source: check an unknown write's target first; never rerun for output. Check search_tools for the exact address before ${META_ROUTES.write} or ${META_ROUTES.program}. Use async () => { ... }, connecta.search({ query, connector? }), connecta.describe({ address }), connecta.call(address, args), connecta.result(id, { offset }). Check await connecta.budget(); return partial results and nextOffset or provider cursor.
 ${inventory}`;
 
 function programLead(routes: AgentRouteNames, readOnly: boolean, native: boolean, readRoute: boolean): string {
