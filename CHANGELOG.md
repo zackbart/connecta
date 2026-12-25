@@ -2,6 +2,53 @@
 
 All notable changes to this package are documented here.
 
+## 1.0.0-rc.5 — 2026-12-25
+
+This fifth release candidate makes a deployment cheaper to run and fixes several bugs. Searches, tool calls and paged results take fewer storage round trips, and an isolate reuses a catalog it has already parsed and scanned while the catalog and its credentials stay the same. The largest saving is for connectors with many tools: a warm search or tool call on a 200-tool connector with a stored credential uses less than a tenth of the CPU it did in 1.0.0-rc.3.
+
+Three things can be noticed on upgrade. `search_tools` rows with `"compact"` or `"typescript"` schemas leave out `inputKeys`, `requiredInputKeys` and `outputKeys` where the schema text already shows the names; `"json"` rows and `connecta.search` keep them. An unscoped search can skip a connector for up to a minute after it was slow to refuse a stored sign-in, and still returns the sign-in step. The CCB provider's `get_event` returns totals for `withAttendance`, which now needs `occurrence`, the `read:event_attendance` scope and a second call from the connector's budget.
+
+Most deployments need no configuration change. A `ccb()` connector whose `scopes` list leaves out `read:event_attendance`, or whose call budget allows a single call, must widen it before using `withAttendance`. An OAuth token whose server sends its lifetime as text now keeps that expiry and is refreshed by it. Core and the Eve helper move together to 1.0.0-rc.5. The edge-auth package stays at 0.2.2.
+
+### Added
+
+- Agent evals cover failures that recur in real sessions: guessed arguments for named tools and whole listings returned past the program result cap, each with a held-out twin.
+
+### Changed
+
+- An activity page that ends in rows its reader may not see reads past them a hundred at a time from the built-in D1 and SQLite stores, instead of one storage query per row. The answer and its cursor are unchanged, and a custom activity reader is still asked for one row at a time.
+- The operator config page finds when each agent was last seen from its admission sample and the latest 100 activity rows, and searches further back only for an agent with no sample. With five agents, one of them idle, the page reads D1 8 times instead of 21.
+- `pnpm run check:static` runs its stages together and reports every failure in one run, and `pnpm run check` runs the tests alongside the build.
+- `connecta.read` lists a remote MCP connector's resource templates only when no advertised resource matches the URI exactly, so an exact read whose listings are not cached sends at least one downstream request less. Such a read also no longer fails when the server's template listing does.
+- Expired and refreshed tool catalogs take fewer storage round trips. An expired catalog's generation, credential and refusal are checked once, in one statement, and publishing a listing reads the stored manifest beside its last check. A warm search over three expired catalogs takes 49 D1 round trips instead of 64, its background refreshes included.
+- Contributors get stable results for fifteen tests that failed on a busy machine, on macOS or by chance. They wait for the step they check, or hold it on a fake clock, instead of racing a short real deadline, a style transition or a random id.
+- An unscoped search reads each connector's health beside its cached catalog instead of before it, so a warm search waits for one storage round trip less.
+- `execute_read_code` describes what `search`, `describe`, `call`, `skill` and `result` return, the characters one return may carry, and when to describe a tool before calling it, so agents loading only that tool stop returning whole listings past the cap.
+- Contributors run a slightly smaller test suite. Most of the removed tests could not fail or repeated a check another test makes. The rest tested a library or the suite's own helpers, looked for features already removed, counted words in the source, or were switched off and out of date. Fixtures nothing used are gone too.
+- Contributors get tests that fail when the behavior in their title breaks. Forty-four checks passed whatever the code did; their fixtures and assertions now reach the case they name.
+- A page of a stored result reads its chunks together from the built-in D1 and SQLite stores: usually in one storage round trip, never more than two. Reading a 600 KB result to its end in 24,000 byte pages takes 26 round trips instead of 61.
+- A stored catalog scanned for credentials and found clean is not scanned again under the same credentials. Every connector with a credential used to scan its whole catalog four or five times per request. With the operator UI and a public URL configured, as in the templates, a warm search or tool call on a 200-tool connector now uses less than a tenth of the CPU it did in 1.0.0-rc.3. The first request on an isolate, and one after the catalog or a credential changes, still scans in full, as does a request that issues a one-time sign-in link.
+- `search_tools` pages with `"compact"` or `"typescript"` schemas are about 15% smaller. A row no longer repeats its field names as `inputKeys`, `requiredInputKeys` and `outputKeys` when its schema text already shows them; a row with a field name that is not a plain identifier keeps the lists, and so do `"json"` rows and `connecta.search`.
+- An isolate that still holds a catalog no longer parses, checks and copies it again on every request, for remote MCP and `api()` connectors. With a 200-tool connector and no stored credential, a search or a tool call uses about 40% of the CPU it did. With a stored credential, most of the saving comes from not repeating the credential scan, described above. Classification and storage checks still run for each request.
+- An unscoped search skips a connector for up to a minute after it took 250 ms or more to refuse a sign-in Connecta stores, instead of waiting on it every time. The skip belongs to one caller and the result still carries the sign-in step. A finished sign-in, a link visit that finds it connected, a disconnect, a saved or deleted credential, or a search or call that names the connector asks it again at once.
+- A deployment with many connectors of one provider starts in less time. Each provider schema is rendered to catalog JSON
+  Schema once per process, and every connector gets its own copy. The setting descriptions behind `describeConfig()` tools
+  and the operator Settings page are built when first read. Configuration errors still fail at construction. Recording
+  operation activity no longer copies every static tool schema on each operation, and a tool whose schema is frozen is
+  validated instead of served without argument checks.
+- Storing a long result for paging takes one storage round trip less. Its final ledger update starts from the ledger its booking wrote and reads it again only when another result was booked in between.
+- An isolate keeps validated catalogs up to 16 MiB, measured by the memory they hold. The old 8 MiB limit was measured inconsistently, and a deployment listing around 1,000 tools passed it and parsed every catalog again on each search.
+
+### Fixed
+
+- `ccb()`'s `get_event` with `withAttendance` returns the occurrence's status, total attendance and visitors, read from CCB's attendance summary. That second request counts against the connector's call budget and needs the `read:event_attendance` scope, which the default scopes include. `withAttendance` now needs `occurrence`, and is refused before any event request without it.
+- Leaving a connector page while its read is in flight no longer shows the connector as failed. The row returns to what it last showed, an earlier "Couldn't load" included, and is read again shortly after; a read that times out or fails still shows as failed. Opening a connector while a page refresh is still reading it no longer leaves its page loading with Refresh catalog disabled.
+- The provider drift check notices a change to an API field named `title`, `description`, `summary`, `example`, `examples`, `externalDocs` or `deprecated`, or one starting with `x-`. It still ignores those words as schema keywords.
+- When a custom connector is unavailable, its listing falls back to the catalog Connecta still holds fresh, marked stale. Before, the fallback worked only once that catalog had expired. Deleting a credential or invalidating a catalog while any fallback is being checked now always retires it.
+- The connector matrix shows a granted tool as "not known yet" until its connector's catalog loads, instead of striking read tools through as refused by read-only policy. A cell whose connector has only a stored status shows "?" until the live catalog arrives.
+- A search that reads a remote MCP connector's cached catalog before listing it now hands the session's closing `DELETE` to the runtime's `waitUntil`. Before, a Worker could end the invocation first and leave the downstream session open until its own timeout.
+- A refreshed OAuth token keeps its expiry when the server sends `expires_in` as text. Sign-in and refresh now read the same lifetimes: a non-negative number, or text holding only digits with an optional decimal part, such as `"3600"` or `"120.5"`, cut down to whole seconds. Any other value the token response is accepted with, such as a negative number, `null`, empty text or `"1e3"`, counts as no expiry, as does a lifetime too large to be a safe integer in milliseconds.
+
 ## 1.0.0-rc.4 — 2026-12-25
 
 This fourth release candidate is a small security update for credential redaction. Connecta now also redacts echoes of header and cookie credentials that hold non-ASCII text, and of Basic credentials sent in less common header forms. Every deployment should update, on any version up to 0.63.0 or 1.0.0-rc.3; 0.63.1 carries the same fix for deployments staying on 0.63.
