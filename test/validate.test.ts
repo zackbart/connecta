@@ -47,18 +47,20 @@ describe("validateToolInput", () => {
     expect(JSON.stringify(err?.validation)).not.toContain("also-secret");
   });
 
-  it("enforces a frozen schema and leaves it as it was", () => {
+  it("enforces a schema that is frozen throughout or only in part, and leaves it as it was", () => {
     const { logger, warnings } = spyLogger();
     const id = Object.freeze({ type: "string" });
-    const schema = Object.freeze({
+    const partly = { type: "object", properties: { id }, required: ["id"] };
+    const throughout = Object.freeze({
       type: "object",
       properties: Object.freeze({ id }),
       required: Object.freeze(["id"]),
     });
-    const frozen = schema as unknown as JsonSchema;
-    expect(validateToolInput(frozen, { id: 5 }, { address: "crm.read_note", logger })?.code).toBe("invalid_args");
-    expect(validateToolInput(frozen, { id: "a" }, { address: "crm.read_note", logger })).toBeNull();
-    expect(schemaExample(frozen).example).toEqual({ id: "<id>" });
+    for (const schema of [partly, throughout] as unknown as JsonSchema[]) {
+      expect(validateToolInput(schema, { id: 5 }, { address: "crm.read_note", logger })?.code).toBe("invalid_args");
+      expect(validateToolInput(schema, { id: "a" }, { address: "crm.read_note", logger })).toBeNull();
+      expect(schemaExample(schema).example).toEqual({ id: "<id>" });
+    }
     expect(warnings()).toEqual([]);
   });
 

@@ -41,7 +41,13 @@ const validators = new WeakMap<JsonSchema, Validator | null>();
 
 function validatorFor(schema: JsonSchema): Validator {
   // Upstream: https://github.com/cfworker/cfworker/blob/main/packages/json-schema/src/dereference.ts dereference writes __absolute_uri__ into the schema it is given
-  return new Validator((Object.isFrozen(schema) ? structuredClone(schema) : schema) as never, "2020-12", false);
+  return new Validator((holdsSealedNode(schema) ? structuredClone(schema) : schema) as never, "2020-12", false);
+}
+
+function holdsSealedNode(value: unknown, seen = new Set<object>()): boolean {
+  if (value === null || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  return !Object.isExtensible(value) || Object.values(value).some((child) => holdsSealedNode(child, seen));
 }
 const evaluationWarnings = new WeakSet<JsonSchema>();
 const REQUIRED_PROPERTY_RE = /^Instance does not have required property "([^"]+)"\.$/;
