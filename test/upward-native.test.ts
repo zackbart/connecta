@@ -397,29 +397,13 @@ it.each([false, true])(
   },
 );
 
-it("bounds observation entries and trusts only valid recent stored timestamps", async () => {
-  const storage = memoryStorage();
-  const get = vi.spyOn(storage, "get");
-  const cas = vi.spyOn(storage, "compareAndSet");
-  const at = "2026-11-03T00:00:00.000Z";
-  await storage.set("agent-observation:v1:assistant", "invalid");
-  await runEdge(observeAgentAdmission(storage, "assistant", at, 500));
-  expect(cas).toHaveBeenCalledTimes(1);
-  for (let i = 0; i < 256; i++) await runEdge(observeAgentAdmission(storage, `agent${i}`, at, 500));
-  get.mockClear();
-  await runEdge(observeAgentAdmission(storage, "assistant", at, 500));
-  expect(get).toHaveBeenCalledTimes(1);
-  expect(cas).toHaveBeenCalledTimes(257);
-  await runEdge(observeAgentAdmission(storage, "assistant", "2026-11-02T23:59:59.000Z", 500));
-  expect(cas).toHaveBeenCalledTimes(257);
-});
-
-it("writes over a stored observation only once it is 60 s old, never over a recent or future one", async () => {
+it("writes over a stored observation once it is 60 s old or is no timestamp, never over a recent or future one", async () => {
   const at = "2026-11-03T00:01:00.000Z";
   for (const [stored, written] of [
     ["2026-11-03T00:00:00.001Z", false],
     ["2026-11-03T00:05:00.000Z", false],
     ["2026-11-03T00:00:00.000Z", true],
+    ["invalid", true],
   ] as const) {
     const storage = memoryStorage();
     await storage.set("agent-observation:v1:assistant", stored);

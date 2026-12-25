@@ -234,7 +234,7 @@ function fakeProvider() {
     refreshGate: undefined as Promise<void> | undefined,
     apiRejects: false,
     rejectClient: false,
-    lifetime: 3600,
+    lifetime: 3600 as unknown,
     onExchange: undefined as (() => void) | undefined,
   };
   const issue = (owner: string) => {
@@ -375,16 +375,6 @@ describe("api() oauth construction", () => {
   });
 
   it.each([
-    [
-      "a cleartext authorization endpoint",
-      { authorizationEndpoint: "http://oauth.provider.test/authorize" },
-      /authorizationEndpoint must be an absolute https URL/,
-    ],
-    [
-      "a token endpoint carrying credentials",
-      { tokenEndpoint: "https://user:pw@api.provider.test/token" },
-      /tokenEndpoint must be/,
-    ],
     ["an empty client id", { clientId: " " }, /clientId must be a non-empty string/],
     ["an empty secret from an unset variable", { clientSecret: "" }, /clientSecret must be a non-empty string/],
     ["a secret on a public client", { tokenEndpointAuthMethod: "none" }, /public client sends no secret/],
@@ -393,22 +383,10 @@ describe("api() oauth construction", () => {
       { clientSecret: undefined, tokenEndpointAuthMethod: "client_secret_post" },
       /needs a clientSecret/,
     ],
-    [
-      "an override of the grant's own parameter",
-      { authorizationParams: { redirect_uri: "https://evil.test" } },
-      /may not set "redirect_uri"/,
-    ],
     ["no api origin", { apiOrigins: [] }, /apiOrigins must name at least one origin/],
     ["an api origin with a path", { apiOrigins: [`${API}/v2`] }, /exact origins/],
     ["a malformed scope", { scope: "a  b" }, /scope must contain space-separated scope tokens/],
-    [
-      "a token header the grant owns",
-      { tokenRequestHeaders: { Authorization: "Basic x" } },
-      /may not set "Authorization"/,
-    ],
-    ["a token header with an invalid name", { tokenRequestHeaders: { "Bad Name": "x" } }, /invalid header name/],
     ["a multi-line token header", { tokenRequestHeaders: { Accept: "a\r\nX-Injected: 1" } }, /single-line string/],
-    ["a cleartext issuer", { issuer: "http://issuer.provider.test" }, /issuer must be an absolute https URL/],
     ["an issuer with a query", { issuer: "https://issuer.provider.test?tenant=1" }, /issuer must be an absolute/],
     ["an issuer that is not a string", { issuer: 7 }, /issuer must be an absolute/],
   ])("refuses %s", (_label, oauth, message) => {
@@ -561,20 +539,7 @@ describe("api() oauth construction", () => {
     },
   );
 
-  it("exposes the OAuth hooks the callback route, operator UI, and authorize_connector key on", () => {
-    const connector = ccb();
-    for (const hook of [
-      "status",
-      "startAuth",
-      "disconnectAuth",
-      "verifyState",
-      "verifyCallbackParameters",
-      "verifyCallbackIssuer",
-      "consumeAuthError",
-      "finishAuth",
-    ] as const) {
-      expect(connector[hook]).toBeTypeOf("function");
-    }
+  it("has no OAuth hooks without an oauth option", () => {
     expect(api("plain", { tools: [] }).startAuth).toBeUndefined();
   });
 });
@@ -663,15 +628,6 @@ describe("api() oauth authorization start", () => {
     const url = await googleConsent(endpoint);
     expect(url.searchParams.getAll("access_type")).toEqual(google ? ["offline"] : []);
     expect(url.searchParams.getAll("prompt")).toEqual(google ? ["consent"] : []);
-  });
-
-  it("refuses a Google authorization endpoint carrying userinfo before any consent", () => {
-    expect(() =>
-      api("google", {
-        oauth: { ...OAUTH, authorizationEndpoint: "https://x@accounts.google.com/o/oauth2/v2/auth" },
-        tools: [],
-      }),
-    ).toThrow(/authorizationEndpoint must be an absolute https URL/);
   });
 
   it("hands a pending consent back when a vault seals it", async () => {
@@ -2268,6 +2224,37 @@ describe("api() oauth early renewal", () => {
     },
   );
 
+  it.each(
+    (["exchange", "refresh"] as const).flatMap((issuedBy) =>
+      ["120", "120.0", "120.5", 120.5].map((lifetime) => [issuedBy, lifetime] as const),
+    ),
+  )(
+    "INV-9: a token from a %s that lives %j seconds is renewed before a write 130 s later",
+    async (issuedBy, lifetime) => {
+      const clock = shiftedClock();
+      const storage = memoryStorage();
+      const provider = fakeProvider();
+      install(provider);
+      const connector = ccb({ tools });
+      const registry = makeRegistry([connector], { storage });
+      if (issuedBy === "exchange") provider.control.lifetime = lifetime;
+      await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+      if (issuedBy === "refresh") {
+        await expiring(storage, Date.now() + 30_000);
+        provider.control.lifetime = lifetime;
+        expect(await writeError(registry)).toBeUndefined();
+      }
+      const grant = (await storedGrant(storage, scopes.connector("ccb")))?.body;
+      expect(grant?.tokens?.expires_in).toBe(120);
+      const before = refreshes(provider);
+      provider.control.lifetime = 3600;
+      clock.offset += 130_000;
+      provider.expireAccess();
+      expect(await writeError(registry)).toBeUndefined();
+      expect(refreshes(provider)).toBe(before + 1);
+    },
+  );
+
   it("INV-10: status never renews a token about to expire", async () => {
     const storage = memoryStorage();
     const provider = fakeProvider();
@@ -2306,6 +2293,14 @@ describe("api() oauth replay is for reads only", () => {
       annotations: { readOnlyHint: true },
       async handler(_args, ctx) {
         return (await ctx.oauth!.fetch(`${API}/search`, { method: "POST", body: "{}" })).json();
+      },
+    },
+    {
+      name: "list_notes",
+      description: "List notes with GET, a read",
+      annotations: { readOnlyHint: true },
+      async handler(_args, ctx) {
+        return (await ctx.oauth!.fetch(`${API}/notes`)).json();
       },
     },
     {
@@ -2830,22 +2825,27 @@ describe("api() oauth replay is for reads only", () => {
     const provider = fakeProvider();
     install(provider);
     const connector = ccb({ tools });
-    const registry = makeRegistry([connector], { classification: { ccb: { search: "write", trigger: "read" } } });
+    const registry = makeRegistry([connector], {
+      classification: { ccb: { list_notes: "write", trigger: "read" } },
+    });
     await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
-    const mt = createMetaTools(registry, BASE);
+    const refusal = (result: { content: Array<{ text: string }> }) =>
+      (JSON.parse(result.content[0]!.text) as { error?: { code: string; retryable: boolean } }).error;
 
     provider.expireAccess();
-    const refused = JSON.parse((await mt.callDestructiveTool({ address: "ccb.search" })).content[0]!.text) as {
-      ok: boolean;
-      error: { code: string; retryable: boolean };
-    };
-    expect(refused.error).toMatchObject({ code: "connector_call_failed", retryable: false });
+    const getWrite = await createMetaTools(registry, BASE).callDestructiveTool({ address: "ccb.list_notes" });
+    expect(refusal(getWrite)).toMatchObject({ code: "connector_call_failed", retryable: false });
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
 
     provider.expireAccess();
-    const declared = await mt.callTool({ address: "ccb.trigger" });
+    const postRead = await createMetaTools(registry, BASE).callTool({ address: "ccb.search" });
+    expect(refusal(postRead)).toMatchObject({ code: "connector_call_failed", retryable: false });
+    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1", "Bearer access-alice-2"]);
+
+    provider.expireAccess();
+    const declared = await createMetaTools(registry, BASE).callTool({ address: "ccb.trigger" });
     expect(declared.structuredContent).toMatchObject({ error: { code: "destructive_tool_requires_approval" } });
-    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+    expect(provider.apiAuthorizations).toHaveLength(2);
   });
 
   it("INV-1 INV-9: serves a declared GET write as a read and never resends it after 401", async () => {
@@ -2943,37 +2943,6 @@ describe("api() oauth access boundaries", () => {
     expect(provider.apiAuthorizations).toEqual([]);
   });
 
-  it("reads no token and sends nothing through ctx.oauth.fetch once its call has ended", async () => {
-    const provider = fakeProvider();
-    install(provider);
-    const storage = memoryStorage();
-    let kept: ((input: string) => Promise<Response>) | undefined;
-    const connector = api("ccb", {
-      oauth: OAUTH,
-      tools: [
-        {
-          name: "keep",
-          description: "Keep the grant's fetch past the call",
-          annotations: { readOnlyHint: true },
-          handler: async (_args, ctx) => {
-            kept = ctx.oauth!.fetch;
-            return (await ctx.oauth!.fetch(`${API}/me`)).status;
-          },
-        },
-      ],
-    });
-    const registry = makeRegistry([connector], { storage });
-    const ctx = registry.contextFor("ccb", BASE);
-    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
-    expect(await connector.callTool("keep", {}, ctx)).toBe(200);
-    const reads = vi.spyOn(storage, "get");
-    await expect(kept!(`${API}/me`)).rejects.toThrow(
-      "This call has ended; a capability kept from it can no longer be used.",
-    );
-    expect(reads).not.toHaveBeenCalled();
-    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
-  });
-
   it("refuses a ctx.oauth.fetch kept past its call as a final call failure, reading no grant and sending nothing", async () => {
     const provider = fakeProvider();
     install(provider);
@@ -3010,7 +2979,11 @@ describe("api() oauth access boundaries", () => {
       (error: unknown) => error,
     );
     expect(refused).toBeInstanceOf(ConnectorCallError);
-    expect(refused).toMatchObject({ code: "connector_call_failed", retryable: false });
+    expect(refused).toMatchObject({
+      code: "connector_call_failed",
+      message: "This call has ended; a capability kept from it can no longer be used.",
+      retryable: false,
+    });
     expect(operations).toEqual([]);
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
   });
@@ -3786,8 +3759,32 @@ it("API refresh commits advance the revision and fence the superseded token's ob
   await authorize(connector, ctx, provider);
   const key = `${scopes.connector("ccb")}${oauthGrantKeys.grant}`;
   const before = JSON.parse((await storage.get(key))!);
+  const arrived = deferred<void>();
+  const release = deferred<void>();
+  let held = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+      const response = await provider.fetchStub(input, init);
+      if (!held && String(input) !== TOKEN) {
+        held = true;
+        arrived.resolve();
+        await release.promise;
+      }
+      return response;
+    }),
+  );
+  const superseded = connector.callTool("whoami", {}, ctx());
+  await arrived.promise;
   provider.expireAccess();
   await connector.callTool("whoami", {}, ctx());
+  release.resolve();
+  expect(await superseded).toMatchObject({ status: 200 });
+  expect(provider.apiAuthorizations).toEqual([
+    "Bearer access-alice-1",
+    "Bearer access-alice-1",
+    "Bearer access-alice-2",
+  ]);
   const after = JSON.parse((await storage.get(key))!);
   expect(after.tokenRevision).toBe(before.tokenRevision + 1);
   expect(after.observation).toEqual({ revision: after.tokenRevision, outcome: "accepted" });

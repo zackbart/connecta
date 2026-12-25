@@ -2,7 +2,8 @@ import { Duration, Effect } from "effect";
 import { isAgentName } from "./agent-identity.js";
 import { agentObservationKeys } from "./storage/keys.js";
 import { Storage } from "./runtime/services.js";
-import { storageCompareAndSet, storageGet } from "./runtime/storage.js";
+import { storageCompareAndSet, storageGet, storageGetMany } from "./runtime/storage.js";
+import { getNativeStorage } from "./runtime/native-storage.js";
 import { physicalStorageAddress } from "./runtime/request-reads.js";
 import type { KVStorage } from "./types.js";
 
@@ -21,6 +22,33 @@ export function readAgentAdmission(storage: KVStorage, name: string): Effect.Eff
   return storageGet(agentObservationKeys.agent(name)).pipe(
     Effect.map(timestamp),
     Effect.provideService(Storage, storage),
+  );
+}
+
+export function readAgentAdmissions(
+  storage: KVStorage,
+  names: readonly string[],
+  concurrency: number,
+  found: (name: string, at: string) => void,
+): Effect.Effect<void, unknown> {
+  const report = (name: string, raw: string | null) => {
+    const at = timestamp(raw);
+    if (at) found(name, at);
+  };
+  const each = Effect.forEach(
+    names,
+    (name) =>
+      readAgentAdmission(storage, name).pipe(
+        Effect.catch(() => Effect.succeed(null)),
+        Effect.map((at) => report(name, at)),
+      ),
+    { concurrency, discard: true },
+  );
+  if (!getNativeStorage(storage)?.getMany) return each;
+  return storageGetMany(names.map((name) => agentObservationKeys.agent(name))).pipe(
+    Effect.map((values) => names.forEach((name, index) => report(name, values[index] ?? null))),
+    Effect.provideService(Storage, storage),
+    Effect.catch(() => each),
   );
 }
 

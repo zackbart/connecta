@@ -28,17 +28,17 @@
         {
           "operation": "GET /v1/documents/{documentId}",
           "specRevision": "20261019",
-          "contract": "sha256:f0630c58e5817442c02bac8f3e98d1c04d552d4df4ddb7e1f73b714c501a13b2"
+          "contract": "sha256:2de59e781ed6fc09b1fc4056f76a92b6472b24a50dd3d7e4c88da19ecbdbddd4"
         },
         {
           "operation": "POST /v1/documents",
           "specRevision": "20261019",
-          "contract": "sha256:3b8b35ecf2f94776723dbbe586355e9f7fc2002aa488e8b6c32b58e4aadbb477"
+          "contract": "sha256:3b0ec14dbc8ba8f219501f6bd9191f64bc1ff36c666f090494a01303197aed8d"
         },
         {
           "operation": "POST /v1/documents/{documentId}:batchUpdate",
           "specRevision": "20261019",
-          "contract": "sha256:f22440d7367f202609bbfd061f5208fea9a5a5dfe913a5cdd5aa2283786bd4c3"
+          "contract": "sha256:3d8011ebf3d8fd4cedcec7d3559c3c6a79b0c12adfd5680ff8304502b95622c6"
         }
       ]
     },

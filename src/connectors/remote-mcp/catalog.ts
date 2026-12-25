@@ -1,4 +1,4 @@
-import { authFlow, authCall, authInvoke, authMethod } from "../../auth/native.js";
+import { authCatch, authFlow, authCall, authInvoke, authMethod } from "../../auth/native.js";
 import { Client, SdkHttpError, specTypeSchemas, UnauthorizedError } from "@modelcontextprotocol/client";
 import type {
   CacheableRequestOptions,
@@ -10,7 +10,7 @@ import type {
   Tool,
 } from "@modelcontextprotocol/client";
 import { Effect } from "effect";
-import { redactCatalog } from "../../sent-secrets.js";
+import { redactCatalog, sentSecretsForRequest, reuseCleanScans } from "../../sent-secrets.js";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "../../catalog-limits.js";
 import {
   catalogClientOptions,
@@ -114,6 +114,16 @@ export function remoteMcpCatalog(
             authFlow<ListToolsResult>(function* () {
               const before = toolPages;
               if (options?.cacheMode === "refresh") (yield authInvoke(cache, "captureFence", [])) as void;
+              else if (
+                options?.cacheMode !== "bypass" &&
+                params?.cursor === undefined &&
+                client.getServerCapabilities()?.tools
+              ) {
+                const fresh = (yield authCatch(authInvoke(cache, "freshTools", []), () => undefined)) as
+                  | ListToolsResult
+                  | undefined;
+                if (fresh) return fresh;
+              }
               let result: ListToolsResult;
               try {
                 result = (yield authCall(listTools, [params, options])) as ListToolsResult;
@@ -389,6 +399,7 @@ export function remoteMcpCatalog(
         }
       }
       if (!rt.isClosed(state)) state.toolDefinitions = new Map(clean.map((tool: Tool) => [tool.name, tool]));
+      yield authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
       return toolDefinitions(clean);
     }),
   );
@@ -396,14 +407,23 @@ export function remoteMcpCatalog(
     authFlow<ConnectorCatalogPeek | undefined>(function* () {
       const entry = (yield authCall(rt.peekCatalog, [ctx])) as CatalogPeekEntry | undefined;
       if (!entry) return undefined;
-      return {
-        tools: toolDefinitions(redactCatalog(ctx, entry.result.tools, "freeze")),
-        fetchedAt: entry.fetchedAt,
-        expiresAt: entry.expiresAt,
-      };
+      yield authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
+      return peekOf(toolDefinitions(redactCatalog(ctx, entry.result.tools, "freeze")), entry);
     }),
   );
   return { installCatalogIntake, listingContexts, liveListings, listToolsOperation, peekCatalogOperation };
+}
+
+const peeksOfFrozenCatalog = new WeakMap<readonly ToolDef[], ConnectorCatalogPeek>();
+
+function peekOf(tools: ToolDef[], { fetchedAt, expiresAt }: CatalogPeekEntry): ConnectorCatalogPeek {
+  const shared = peeksOfFrozenCatalog.get(tools);
+  if (shared && shared.fetchedAt === fetchedAt && shared.expiresAt === expiresAt) return shared;
+  const peek = { tools, fetchedAt, expiresAt };
+  if (!Object.isFrozen(tools)) return peek;
+  reuseCleanScans(Object.freeze(peek));
+  peeksOfFrozenCatalog.set(tools, peek);
+  return peek;
 }
 
 const definitionsOfFrozenCatalog = new WeakMap<readonly Tool[], ToolDef[]>();
@@ -424,7 +444,7 @@ function toolDefinitions(tools: readonly Tool[]): ToolDef[] {
     if (definition.icons) Object.freeze(definition.icons);
     Object.freeze(definition);
   }
-  Object.freeze(definitions);
+  reuseCleanScans(Object.freeze(definitions));
   definitionsOfFrozenCatalog.set(tools, definitions);
   return definitions;
 }

@@ -47,6 +47,6 @@ describe("guest API contract (QuickJS executor)", () => {
   });
 
   it("[L3] a read the cap ends stops its downstream work before the program hears", async () => {
-    await checkReadDeadlineCancels(readDeadlineExecutor);
+    await checkReadDeadlineCancels(executor);
   }, 60_000);
 });

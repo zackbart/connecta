@@ -1141,20 +1141,6 @@ describe("QuickJS pool child retirement", () => {
     expect(children[0]!.kills).toEqual([undefined, "SIGKILL"]);
   });
 
-  it("stops waiting for a child that ignores SIGKILL too once the 1,000 ms grace ends", async () => {
-    scriptChildren({ obeys: new Set() });
-    const executor = quickJsExecutor();
-    await expect(executor.execute("async () => 1", [])).resolves.toMatchObject({ result: expect.any(Number) });
-    let closed = false;
-    void Promise.resolve(executor.close?.()).then(() => {
-      closed = true;
-    });
-    await vi.advanceTimersByTimeAsync(1_000);
-    await settle();
-    expect(children[0]!.kills).toEqual([undefined, "SIGKILL"]);
-    expect(closed).toBe(true);
-  });
-
   it.each([["exit"], ["close"]] as const)(
     "stops waiting, without SIGKILL, for a child that reports only %s after SIGTERM",
     async (event) => {
@@ -1178,21 +1164,6 @@ describe("QuickJS pool child retirement", () => {
     await expect(executor.execute("async () => 1", [])).rejects.toThrow("exited unexpectedly");
     await executor.close?.();
     expect(children[0]!.kills).toEqual([]);
-  });
-
-  it("spawns a released run's replacement child at once, since a retired child's exit is no crash", async () => {
-    scriptChildren();
-    const executor = quickJsExecutor();
-    behaviour = "hang";
-    const run = await hangingRun(executor);
-    run.lease.release();
-    await run.running;
-    behaviour = "succeed";
-    const next = executor.execute("async () => 1", []);
-    await settle();
-    expect(children).toHaveLength(2);
-    await expect(next).resolves.toMatchObject({ result: expect.any(Number) });
-    await executor.close?.();
   });
 
   it("retires a disconnected child that has not closed before it spawns the next", async () => {

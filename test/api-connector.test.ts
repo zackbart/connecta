@@ -303,7 +303,7 @@ describe("api() transport diagnostics", () => {
       const write = await connector.callTool("write", {}, ctx()).catch((error: unknown) => error);
       expect(classifyCallError(write)).toMatchObject(
         code === "AbortError"
-          ? { code: "unavailable", details: { code: "timeout" } }
+          ? { code: "unavailable", retryable: false, details: { code: "timeout" }, writeOutcome: "unknown" }
           : {
               code: "connector_call_failed",
               retryable: false,

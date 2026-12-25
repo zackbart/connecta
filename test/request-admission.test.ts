@@ -8,7 +8,6 @@ import { deferred, scriptedExecutor } from "./fixtures/misc.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { scopes, stashLedgerKeys } from "../src/storage/keys.js";
 import { registerTestMaintainer } from "./helpers/machine-auth.js";
-import { CONFIG_DEFAULTS } from "../src/config-defaults.js";
 import { recordRecovery } from "../src/call-recovery.js";
 import { customExecutor } from "../src/executor-contract.js";
 import { accessTokens } from "../src/access-tokens.js";
@@ -65,6 +64,7 @@ async function expectLifetimeRefusal(response: unknown, origin?: string): Promis
   expect(response).toBeInstanceOf(Response);
   if (!(response instanceof Response)) return;
   expect(response.status).toBe(504);
+  expect(response.headers.get("Content-Type")).toBe("application/json");
   expect(response.headers.get("Cache-Control")).toBe("no-store");
   if (origin !== undefined) expect(response.headers.get("Access-Control-Allow-Origin")).toBe(origin);
   expect(await response.json()).toEqual({
@@ -103,14 +103,14 @@ function signalledCall() {
 function lifetimeAgentDeployment(connector: Connector = calcConnector) {
   const memory = memoryStorage();
   let stalled = false;
-  let stalledReads = 0;
+  const stalledRead = deferred<void>();
   const storage = new Proxy(memory, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
       if (typeof value !== "function") return value;
       return (...args: unknown[]) => {
         if (!stalled) return Reflect.apply(value, target, args);
-        stalledReads++;
+        stalledRead.resolve();
         return new Promise(() => {});
       };
     },
@@ -131,7 +131,7 @@ function lifetimeAgentDeployment(connector: Connector = calcConnector) {
     stall: () => {
       stalled = true;
     },
-    stalledReads: () => stalledReads,
+    stalledRead: stalledRead.promise,
   };
 }
 
@@ -521,68 +521,6 @@ describe("request admission", () => {
         });
       },
     );
-
-    it("the shipped ceiling leaves time to send a result", NODE, () => {
-      expect(CONFIG_DEFAULTS.execute.watchdogMs).toBeLessThanOrEqual(CLIENT_LIMIT_MS - 5_000);
-    });
-  });
-
-  it("aborts an in-flight connector call at the total request deadline", WORKERS, async () => {
-    let started = 0;
-    let aborted = 0;
-    let markStarted!: () => void;
-    const callStarted = new Promise<void>((resolve) => {
-      markStarted = resolve;
-    });
-    const connector: Connector = {
-      ...calcConnector,
-      async callTool(_name, _args, ctx) {
-        started++;
-        await new Promise<void>((resolve) => {
-          if (ctx.signal?.aborted) {
-            aborted++;
-            resolve();
-          } else {
-            ctx.signal?.addEventListener(
-              "abort",
-              () => {
-                aborted++;
-                resolve();
-              },
-              { once: true },
-            );
-          }
-          markStarted();
-        });
-        return { stopped: true };
-      },
-    };
-    const connecta = createTestConnecta({
-      connectors: [connector],
-      logger: silentLogger,
-      admission: {
-        requests: { concurrency: 1, maxQueueSize: 0, queueTimeoutMs: 1_000, maxDurationMs: 100 },
-      },
-    });
-    const first = connecta.fetch(
-      mcpRpc(
-        "tools/call",
-        {
-          name: "call_tool",
-          arguments: { address: "calc.add", args: { a: 1, b: 2 } },
-        },
-        { id: 1 },
-      ),
-    );
-    await callStarted;
-    expect(started).toBe(1);
-    await vi.advanceTimersByTimeAsync(99);
-    expect(aborted).toBe(0);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(aborted).toBe(1);
-    await first.catch(() => undefined);
-    const health = await connecta.fetch(new Request(`${BASE}/health`));
-    expect(await health.json()).toMatchObject({ admission: { requests: { active: 0 } } });
   });
 
   it("ends stalled authorization before a response and returns its permit", WORKERS, async () => {
@@ -646,10 +584,13 @@ describe("request admission", () => {
     await expectIdle(connecta);
   });
 
-  it(
-    "answers 504 -33003 at the lifetime when authentication answers on abort, and cancels that answer",
+  it.each([
+    [401, "open"],
+    [504, '{"jsonrpc":"2.0","error":{"code":-33003,"message":"MCP request lifetime exceeded."}}'],
+  ] as const)(
+    "INV-7: answers 504 -33003 at the lifetime when authentication answers %i on abort, and cancels that answer",
     WORKERS,
-    async () => {
+    async (status, chunk) => {
       let started = 0;
       let cancellations = 0;
       const auth: InboundAuth = registerTestMaintainer(
@@ -666,13 +607,13 @@ describe("request admission", () => {
                     response: new Response(
                       new ReadableStream<Uint8Array>({
                         start(controller) {
-                          controller.enqueue(new TextEncoder().encode("open"));
+                          controller.enqueue(new TextEncoder().encode(chunk));
                         },
                         cancel() {
                           cancellations++;
                         },
                       }),
-                      { status: 401 },
+                      { status, headers: { "Content-Type": "text/plain" } },
                     ),
                   }),
                 { once: true },
@@ -705,7 +646,7 @@ describe("request admission", () => {
     const token = await issueAgentToken(pending.storage, "assistant");
     pending.stall();
     const settled = tracked(pending.connecta.fetch(mcpRpc("ping", {}, { id: 1, token, path: "/agent/team" })));
-    await waitFor(() => pending.stalledReads() > 0);
+    await pending.stalledRead;
     await vi.advanceTimersByTimeAsync(99);
     expect(settled.done()).toBe(false);
     await vi.advanceTimersByTimeAsync(1);

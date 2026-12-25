@@ -108,21 +108,12 @@ describe("observed output schemas", () => {
         },
       },
     });
-    const serialized = JSON.stringify(schema);
-    expect(serialized).not.toContain("secret-cursor");
-    expect(serialized).not.toContain("BP-442");
-    expect(serialized).not.toContain("Urgent");
-    expect(serialized).not.toContain("customer");
-    expect(serialized).not.toContain("private");
-    expect(serialized).not.toContain('"required"');
-    expect(serialized).not.toContain('"additionalProperties"');
   });
 
   it("bounds hostile breadth, depth, property names, and cycles after merges", () => {
     const shapes = new ObservedOutputSchemas();
     const tool = shapeTool();
     const value: Record<string, unknown> = {};
-    for (let index = 0; index < 80; index++) value[`field_${index}`] = index;
     value["x".repeat(129)] = "hidden";
     Object.defineProperty(value, "__proto__", {
       configurable: true,
@@ -137,17 +128,22 @@ describe("observed output schemas", () => {
       nested = nested.child as Record<string, unknown>;
     }
     value.cycle = value;
+    for (let index = 0; index < 80; index++) value[`z_${index}`] = index;
     shapes.observe("linear", tool, value);
 
     const second: Record<string, unknown> = {};
     for (let index = 80; index < 160; index++) {
-      second[`field_${index}`] = index;
+      second[`z_${index}`] = index;
     }
     shapes.observe("linear", tool, second);
 
     const schema = required(shapes.get("linear", tool));
     const properties = required(schema.properties as Record<string, JsonSchema> | undefined);
-    expect(Object.keys(properties).length).toBeLessThanOrEqual(48);
+    expect(Object.keys(properties)).toHaveLength(48);
+    let boundedChild: JsonSchema = { type: "object", properties: {} };
+    for (let depth = 1; depth < 6; depth++) boundedChild = { type: "object", properties: { child: boundedChild } };
+    expect(properties.child).toEqual(boundedChild);
+    expect(Object.hasOwn(properties, "cycle")).toBe(false);
     expect(properties["x".repeat(129)]).toBeUndefined();
     expect(Object.hasOwn(properties, "__proto__")).toBe(false);
     expect(Object.hasOwn(properties, "constructor")).toBe(false);

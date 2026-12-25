@@ -20,6 +20,7 @@ import {
   resetIdentity,
   safeHttpHref,
   withPage,
+  type ConnectorLoadFailure,
   type Notice,
   type OperatorPage,
   type OperatorState,
@@ -233,6 +234,7 @@ export const operatorControllerLayer = Layer.effect(
       connectorPublications.clear();
       for (const read of connectorReads.values()) read.controller.abort();
       connectorReads.clear();
+      failuresBeforeRefresh.clear();
       for (const retry of connectorRetries.values()) cancel(retry.timer);
       connectorRetries.clear();
       storage.writeNavHint(null);
@@ -566,15 +568,14 @@ export const operatorControllerLayer = Layer.effect(
                 !connectorId && !!preloaded,
               );
               if (
-                !current() ||
+                !identityCurrent() ||
                 viewerKey !== viewer ||
-                signal.aborted ||
                 state().role !== "maintainer" ||
                 state().contract?.role !== "maintainer" ||
                 (connectorPublications.get(observationKey(connector.id))?.revision ?? 0) > publication
               )
                 return;
-              if (outcome.kind === "stale") return;
+              if (!current() || signal.aborted || outcome.kind === "stale") return resumeAbandonedRead(connector.id);
               if (outcome.kind === "detail" && outcome.detail.viewerKey !== viewer) {
                 gate(null, "loading");
                 fork(loadCurrent());
@@ -606,6 +607,7 @@ export const operatorControllerLayer = Layer.effect(
                 };
               }
               connectorPublications.set(observationKey(connector.id), { revision: publication });
+              failuresBeforeRefresh.delete(connector.id);
               set({ ...detailsPatch(outcomes, contract), contract });
               const unhealthy =
                 outcome.kind !== "detail" ||
@@ -642,6 +644,29 @@ export const operatorControllerLayer = Layer.effect(
         retry.timer = undefined;
         if (current() && maintainerNow()) fork(refreshSnapshot(id));
       });
+    }
+
+    const failuresBeforeRefresh = new Map<string, ConnectorLoadFailure>();
+
+    function resumeAbandonedRead(id: string): void {
+      const { data, contract, connectorFailures } = state();
+      if (!data || connectorReads.has(observationKey(id))) return;
+      const refreshing = data.connectors.some((connector) => connector.id === id && connector.status === "loading");
+      const shown = contract?.live.connectors.find((row) => row.id === id);
+      if (!refreshing && shown && shown.status !== "error" && shown.observedAt === undefined) return;
+      if (refreshing && shown) {
+        const earlierFailure = failuresBeforeRefresh.get(id);
+        set({
+          data: {
+            ...data,
+            connectors: data.connectors.map((connector) =>
+              connector.id === id ? { ...connector, status: shown.status } : connector,
+            ),
+          },
+          ...(earlierFailure ? { connectorFailures: { ...connectorFailures, [id]: earlierFailure } } : {}),
+        });
+      }
+      scheduleConnectorRecovery(id);
     }
 
     function parkConnectorRecovery(id: string): void {
@@ -695,7 +720,7 @@ export const operatorControllerLayer = Layer.effect(
           Effect.andThen(body, (outcome) =>
             Effect.sync(() => {
               if (connectorReads.get(key) === read) connectorReads.delete(key);
-              Deferred.doneUnsafe(done, Effect.succeed(outcome));
+              Deferred.doneUnsafe(done, Effect.succeed(combined.aborted ? { kind: "stale" } : outcome));
             }),
           ),
         );
@@ -1413,7 +1438,9 @@ export const operatorControllerLayer = Layer.effect(
       Effect.suspend(() => {
         const data = state().data;
         if (!maintainerNow() || !data?.connectors.some((connector) => connector.id === id)) return Effect.void;
-        if (!quiet)
+        if (!quiet) {
+          const { connectorFailures } = state();
+          if (Object.hasOwn(connectorFailures, id)) failuresBeforeRefresh.set(id, connectorFailures[id]!);
           set({
             data: {
               ...data,
@@ -1423,6 +1450,7 @@ export const operatorControllerLayer = Layer.effect(
             },
             connectorFailures: withoutKey(state().connectorFailures, id),
           });
+        }
         return refreshSnapshot(id);
       });
 

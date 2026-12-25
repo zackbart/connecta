@@ -811,6 +811,12 @@ describe("KvOAuthProvider sealed state", () => {
       }),
     );
     expect(await provider(storage, { sealer: sealerFor() }).verifyState(state)).toBe(false);
+
+    const sealer = sealerFor();
+    const contents = await sealer.open(`${key}:${stored.epoch}:record`, stored.record);
+    const sealedAsVerifier = await sealer.seal(`${key}:${stored.epoch}`, contents);
+    await storage.set(key, JSON.stringify({ ...stored, record: sealedAsVerifier }));
+    expect(await provider(storage, { sealer: sealerFor() }).verifyState(state)).toBe(false);
   });
 
   it("reads tampered or foreign-key ciphertext as absent, and warns without the secret", async () => {

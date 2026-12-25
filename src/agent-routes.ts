@@ -190,6 +190,15 @@ function declaredPaths(tool: Record<string, unknown>): Path[] {
   return found;
 }
 
+export function rewordsTools(connector: object | undefined, routes: AgentRouteNames): connector is object {
+  return (
+    routeSurface(routes) !== "meta" &&
+    descriptions.size > 0 &&
+    connector !== undefined &&
+    declaringConnectors.has(connector)
+  );
+}
+
 /**
  * Give a request's own copy of one tool the declared descriptions of the
  * surface it serves, in place, so the copy keeps everything else it carries,
@@ -201,8 +210,8 @@ export function routeToolInPlace(
   tool: { readonly name: string },
   routes: AgentRouteNames,
 ): void {
+  if (!rewordsTools(connector, routes)) return;
   const surface = routeSurface(routes);
-  if (surface === "meta" || descriptions.size === 0 || !connector || !declaringConnectors.has(connector)) return;
   let byName = descriptionPaths.get(connector);
   if (!byName) descriptionPaths.set(connector, (byName = new Map()));
   let paths = byName.get(tool.name);

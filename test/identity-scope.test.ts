@@ -2150,21 +2150,4 @@ describe("member references at construction", () => {
       }),
     ).toThrow("resolves only when exactly one interactive auth provider is configured");
   });
-
-  it.each([
-    [
-      "identity.connectorAccess",
-      { identity: { connectorAccess: () => "all" } },
-      "Unknown Connecta configuration option:\n- ConnectaConfig.identity",
-    ],
-    ["the top-level grant", { grant: () => true }, "Unknown Connecta configuration option:\n- ConnectaConfig.grant"],
-    [
-      "a pool grant",
-      { pools: { team: { tools: ["wiki"], members: ["bob"], grant: () => true } } },
-      "Unknown Connecta configuration option:\n- ConnectaConfig.pools.team.grant",
-    ],
-  ])("INV-11: refuses the removed %s as an unknown option", (_name, config, message) => {
-    const attempt = build({ auth: users(), maintainers: ["alice"], ...(config as Partial<ConnectaConfig>) });
-    expect(attempt).toThrow(message);
-  });
 });

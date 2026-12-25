@@ -39,12 +39,12 @@
         {
           "operation": "GET /v1/notes",
           "specRevision": "1.0.0",
-          "contract": "sha256:e8d053d212c896ceb6b933c073234baa74d4a18ac2262ef63c5ea387848758a9"
+          "contract": "sha256:82b9cbd6daebc0c828c66686f5328a998c398db8ac5970d85fd972b3f6acedf6"
         },
         {
           "operation": "GET /v1/notes/{note_id}",
           "specRevision": "1.0.0",
-          "contract": "sha256:b1f4649061d0613e9287c87fe416537ef139832a31c70bd148f9ee27cec26e0a"
+          "contract": "sha256:b4d8c2af38f309c4a12717eb63a114a3b1f26ce5305d8b8aeca29c4c7023dd37"
         },
         {
           "operation": "GET /v1/notes/{note_id}/transcript",
@@ -89,22 +89,22 @@
         {
           "operation": "POST /v1/legal-holds",
           "specRevision": "1.0.0",
-          "contract": "sha256:ad7240e8892f3b12fac7042980d2ab2090767fc36b8dd49aac660908a4ca3875"
+          "contract": "sha256:843ea134ac93725b3a281877b50c4471869eab11c07e144f502f0e92590b6eaa"
         },
         {
           "operation": "GET /v1/legal-holds",
           "specRevision": "1.0.0",
-          "contract": "sha256:c396e5c8b8b5a2ba9406c0a9c97859c4dbd23bd38145db867a1e5e55c4ab446c"
+          "contract": "sha256:1c7510643ba1bf56adb8dfa9c05458dd578bb24bfdb28248e38c357c1cc359e9"
         },
         {
           "operation": "GET /v1/legal-holds/{hold_id}",
           "specRevision": "1.0.0",
-          "contract": "sha256:f79dddbd7a4ca5efbb4d03df951243d147471a2f40ea1516d348c4140d6e45e0"
+          "contract": "sha256:2692329fd852cd25617c7295603de1e94df1d8c2331ed5deefca18f8cfb4b78c"
         },
         {
           "operation": "PATCH /v1/legal-holds/{hold_id}",
           "specRevision": "1.0.0",
-          "contract": "sha256:601bfaa169419816afc76173f54d31f703e8b13306bc3a774cf9e05d30f02078"
+          "contract": "sha256:b27a689d6b41f2c64bd2592ff24bb684f4377623a592015764339b0b9a27117f"
         },
         {
           "operation": "DELETE /v1/legal-holds/{hold_id}",

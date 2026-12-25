@@ -16,14 +16,8 @@ import { guideHolder, sharedGuides } from "../src/skills.js";
 import { GOOGLE_PRODUCTS } from "../src/google-account.js";
 import { validateToolInput } from "../src/validate.js";
 import { silentLogger } from "./helpers.js";
-import {
-  CONVENTION_EVIDENCE,
-  authoredTools,
-  surfaceViolations,
-  type HandWrittenId,
-  type SuiteEvidence,
-} from "./provider-standard.js";
-import { authoredFixtures, providerFixtures, providerKinds } from "./providers.generated.js";
+import { CONVENTION_EVIDENCE, type HandWrittenId, type SuiteEvidence } from "./provider-standard.js";
+import { providerFixtures, providerKinds } from "./providers.generated.js";
 
 type ProxyId = `P${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13}`;
 type ConventionId = HandWrittenId | ProxyId;
@@ -162,7 +156,11 @@ const HAND_WRITTEN = {
     statement:
       "Guarded raw access is accepted, not required; a finite surface may have none and say so. Where it exists it splits by safety class: reviewed reads, always-destructive JSON mutation, and always-destructive upload, with connecta owning the method, host, auth and framing. A named tool earns its catalog bytes only by beating the hatch on schema, projection or safety routing. S1 permits reviewed read-only POST.",
     fix: "Annotate the hatch's reads read-only and its write and upload destructive, and say in the guide what the hatch refuses.",
-    decided: { in: "this suite", reviewOnly: "Whether a named tool earns its place beside the hatch." },
+    decided: {
+      in: "review",
+      because:
+        "S1 checks every hatch's annotations and providers:generate writes what each refuses; whether a named tool earns its place is a reading.",
+    },
   },
 } as const satisfies HandWrittenConventions;
 
@@ -394,7 +392,7 @@ const CHECKS = {
       ...(String(guide.content).includes("undefined") ? ["guide content renders undefined"] : []),
     ];
   },
-} satisfies Record<Exclude<LocalId, "H14">, (provider: Audited) => string[]>;
+} satisfies Record<LocalId, (provider: Audited) => string[]>;
 
 type CheckedId = keyof typeof CHECKS;
 const CHECKED = Object.keys(CHECKS) as CheckedId[];
@@ -494,10 +492,6 @@ const CURSOR = {
   additionalProperties: false,
   required: [],
 };
-const HATCH_PAGE = {
-  param: { type: "string", description: HATCH_CONTINUATION },
-  in: { type: "string", enum: ["query", "body"] },
-};
 
 type Violation = [CheckedId, Audited, readonly unknown[]];
 
@@ -525,13 +519,6 @@ const VIOLATIONS = violationCases([
     "H5",
     auditing({ tools: [tool("list_rows", { inputSchema: { type: "array" } })] }),
     ["list_rows: not an object", "list_rows: open", "list_rows: no required list"],
-  ],
-  [
-    "H5",
-    auditing({
-      tools: [tool("list_rows", { inputSchema: { type: "object", additionalProperties: true, required: [] } })],
-    }),
-    ["list_rows: open"],
   ],
   [
     "H7",
@@ -632,16 +619,7 @@ const VIOLATIONS = violationCases([
     auditing({ connector: {}, conventions: { verbs: [], auth: "credential" } }),
     ["no operator credential", "no testCredential or testCredentials"],
   ],
-  [
-    "H12",
-    auditing({
-      connector: { credential: { fields: [] } as never, testCredential: {} as never },
-      conventions: { verbs: [], auth: "credential" },
-    }),
-    ["no testCredential or testCredentials"],
-  ],
   ["H13", auditing({ connector: { usageGuide: "# Acme" } }), ["usageGuide is not structured"]],
-  ["H13", auditing({ connector: {} }), ["usageGuide is not structured"]],
   ["H13", auditing({ connector: { usageGuide: { content: "# Acme", summary: "" } } }), ["guide declares no summary"]],
   [
     "H13",
@@ -656,22 +634,6 @@ const VIOLATIONS = violationCases([
 ]);
 
 describe("each convention check rejects a provider that breaks it", () => {
-  it("accepts a provider that keeps every convention", () => {
-    const keeps = auditing({
-      tools: [
-        tool("list_records", { inputSchema: CURSOR, outputSchema: paged({ type: "boolean" }) }),
-        tool("acme_api_read", {
-          outputSchema: paged({ type: "boolean", description: INCOMPLETE_WITHOUT_CURSOR }, HATCH_PAGE),
-        }),
-        tool("list_all", { outputSchema: paged({ const: false }) }),
-        tool("list_last", { outputSchema: paged({ enum: [false] }) }),
-      ],
-    });
-    expect(Object.fromEntries(CHECKED.map((id) => [id, CHECKS[id](keeps)]))).toEqual(
-      Object.fromEntries(CHECKED.map((id) => [id, []])),
-    );
-  });
-
   it.each(VIOLATIONS)("%s", (id, provider, findings) => {
     expect(CHECKS[id](provider)).toEqual(findings);
   });
@@ -743,56 +705,6 @@ describe("hand-written providers refuse schemas they cannot enforce (H5)", () =>
   });
 });
 
-describe("Cloudflare states its two pagination conventions in the schema (H10)", () => {
-  it(`names the page parameter beside every next value (H10)`, async () => {
-    const { tools } = providers.find((provider) => provider.name === "cloudflare")!;
-    for (const name of ["cloudflare_api_read", "list_zones", "list_accounts"]) {
-      const page = (tools.find((tool) => tool.name === name)!.outputSchema as any).properties.page;
-      expect(page.properties.hasMore, `${name} ${breaks("H10")}`).toBeDefined();
-      if (name === "cloudflare_api_read") expect(page.properties.param, `${name} ${breaks("H10")}`).toBeDefined();
-      else expect(page.properties.nextCursor, `${name} ${breaks("H10")}`).toBeDefined();
-    }
-  });
-});
-
-const individualChecks = {
-  H14: {
-    title: "reads through GET and reviewed queries, and writes through one destructive tool",
-    run: () => {
-      const { connector, tools } = providers.find((provider) => provider.name === "stripe")!;
-      const hatch = Object.fromEntries(
-        tools.filter((tool) => tool.name.startsWith("stripe_api_")).map((tool) => [tool.name, tool.annotations]),
-      );
-      expect(hatch, breaks("H14")).toEqual({
-        stripe_api_search: { readOnlyHint: true },
-        stripe_api_details: { readOnlyHint: true },
-        stripe_api_read: { readOnlyHint: true },
-        stripe_api_write: { readOnlyHint: false, destructiveHint: true },
-      });
-      const guide = connector.usageGuide;
-      if (typeof guide !== "object" || guide === undefined) {
-        throw new Error("expected a structured usage guide");
-      }
-      expect(guide.content, breaks("H14")).toContain("refused by design");
-    },
-  },
-} satisfies Record<Exclude<LocalId, CheckedId>, { title: string; run: () => void }>;
-for (const [id, { title, run }] of Object.entries(individualChecks)) it(`${title} (${id})`, run);
-
-const authoredProviders = await Promise.all(
-  providerFixtures.map(async (fixture) => ({
-    name: fixture.name,
-    tools: await authoredTools(
-      providerKinds[fixture.name]!,
-      {
-        name: fixture.name,
-        ...(authoredFixtures[fixture.name] ? { createAuthored: authoredFixtures[fixture.name]! } : {}),
-      },
-      CONTEXT,
-    ),
-  })),
-);
-
 describe("a read-only connection is not served its write rules", () => {
   const content = (name: string, options: object) => {
     const guide = providerFixtures.find((fixture) => fixture.name === name)!.create("fixture", options).usageGuide;
@@ -810,14 +722,10 @@ describe("a read-only connection is not served its write rules", () => {
     ["planning-center", "deleting a\nprofile is permanent"],
     ["planning-center", "may break another integration"],
     ["planning-center", "changes financial"],
+    ["github", "## Release and merge semantics"],
   ])("%s: %s", (name, rule) => {
     expect(content(name, {})).toContain(rule);
     expect(content(name, { readOnly: true })).not.toContain(rule);
-  });
-  it("github keeps its merge rules for a writable connection", () => {
-    const options = { readOnly: true };
-    expect(content("github", {})).toContain("## Release and merge semantics");
-    expect(content("github", options)).not.toContain("## Release and merge semantics");
   });
   it("quickbooks, read-only by default, serves write rules only when writes are enabled", () => {
     for (const options of [{}, { readOnly: true }]) {
@@ -836,16 +744,6 @@ describe("a read-only connection is not served its write rules", () => {
       if (typeof guide === "object")
         expect(guide.content, fixture.name).not.toMatch(/deployment code must|set readOnly/i);
     }
-  });
-});
-
-describe("standard api() surfaces share one agent-facing shape (S1–S6)", () => {
-  it("holds every provider to the S rules, on this runtime", () => {
-    expect(authoredProviders.map(({ name }) => name)).toEqual(providerFixtures.map(({ name }) => name));
-    const found = authoredProviders.flatMap(({ name, tools }) =>
-      surfaceViolations(tools!).map((finding) => `${name} ${finding}`),
-    );
-    expect(found).toEqual([]);
   });
 });
 

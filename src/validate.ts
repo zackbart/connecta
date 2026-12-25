@@ -38,6 +38,17 @@ export interface CompileValidatorOptions {
 }
 
 const validators = new WeakMap<JsonSchema, Validator | null>();
+
+function validatorFor(schema: JsonSchema): Validator {
+  // Upstream: https://github.com/cfworker/cfworker/blob/main/packages/json-schema/src/dereference.ts dereference writes __absolute_uri__ into the schema it is given
+  return new Validator((holdsSealedNode(schema) ? structuredClone(schema) : schema) as never, "2020-12", false);
+}
+
+function holdsSealedNode(value: unknown, seen = new Set<object>()): boolean {
+  if (value === null || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  return !Object.isExtensible(value) || Object.values(value).some((child) => holdsSealedNode(child, seen));
+}
 const evaluationWarnings = new WeakSet<JsonSchema>();
 const REQUIRED_PROPERTY_RE = /^Instance does not have required property "([^"]+)"\.$/;
 const DEPENDENT_PROPERTY_RE = /^Instance has "([^"]+)" but does not have "([^"]+)"\.$/;
@@ -526,7 +537,7 @@ function asSentToAgent(value: unknown): unknown {
 /** One example synthesized from the published schema alone, checked by its validator; never caller values. */
 export function schemaExample(schema: JsonSchema): Pick<ArgumentValidationDetails, "example" | "exampleUnavailable"> {
   try {
-    const validator = validators.get(schema) ?? new Validator(schema as never, "2020-12", false);
+    const validator = validators.get(schema) ?? validatorFor(schema);
     for (const placeholders of [true, false]) {
       const budget = { remaining: 128, active: new Set<object>(), placeholders };
       const example = asSentToAgent(exampleCandidate(schema, schema, 0, budget));
@@ -639,7 +650,7 @@ export function validateCatalogToolInput(
   let validator = validators.get(schema);
   if (validator === undefined) {
     try {
-      validator = new Validator(schema as never, "2020-12", false);
+      validator = validatorFor(schema);
       validators.set(schema, validator);
     } catch (err) {
       disableValidation(schema, subject, logger, err);
@@ -707,7 +718,7 @@ export function compileValidator(schema: JsonSchema, opts: CompileValidatorOptio
     throw unusableSchema(opts.address, "an earlier call could not evaluate it");
   }
   try {
-    validators.set(schema, new Validator(schema as never, "2020-12", false));
+    validators.set(schema, validatorFor(schema));
   } catch (err) {
     throw unusableSchema(opts.address, err instanceof Error ? err.message : String(err));
   }

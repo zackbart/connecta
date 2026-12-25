@@ -449,10 +449,11 @@ export function createConnecta(config: ConnectaConfig): Connecta {
     executorName: configuredExecutorName,
     executorAdmits,
   });
+  let configValueSources: ReturnType<typeof describeConfigSources> | undefined;
   const handler = createFetchHandler({
     config: resolved,
     configDescription: description,
-    configValueSources: describeConfigSources(description, input),
+    configValueSources: () => (configValueSources ??= describeConfigSources(description, input)),
     registry,
     maintainers,
     pools,

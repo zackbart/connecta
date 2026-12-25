@@ -48,6 +48,20 @@ function sdkAcceptsOAuthTokens(value: unknown): boolean {
   return true;
 }
 
+function tokenLifetimeSeconds(value: unknown): number | undefined {
+  const wholeSeconds = typeof value === "string" ? /^(\d+)(?:\.\d+)?$/.exec(value)?.[1] : undefined;
+  const seconds = wholeSeconds === undefined ? value : Number(wholeSeconds);
+  return typeof seconds === "number" && seconds >= 0 && seconds * 1000 <= Number.MAX_SAFE_INTEGER
+    ? Math.floor(seconds)
+    : undefined;
+}
+
+function withWholeSecondLifetime(sent: OAuthTokens): OAuthTokens {
+  const { expires_in, ...tokens } = sent;
+  const lifetime = tokenLifetimeSeconds(expires_in);
+  return lifetime === undefined ? tokens : { ...tokens, expires_in: lifetime };
+}
+
 /**
  * A token response's byte bound, for a code exchange and a refresh alike. A
  * token response carries a few tokens and their metadata, a few KiB even with
@@ -165,40 +179,51 @@ function sdkTokenFailure(original: Response, code: string, status = original.sta
   );
 }
 
+export interface SdkSafeTokenResponse {
+  forSdk: Response;
+  refused: boolean;
+}
+const refused = (forSdk: Response): SdkSafeTokenResponse => ({ forSdk, refused: true });
+
 /**
  * Rebuild a code exchange's answer (or any token request's but a refresh,
  * which `refreshResponseOutcome` classifies) before the SDK parses it, unless
- * it is a token response the SDK accepts. Whatever fails that check is a
- * failure, and the SDK puts a failure's body in its error message whole — a
- * 200 whose `error` is `null`, a number, or an object included. A code outside
+ * it is a token response the SDK accepts whose lifetime is already in whole
+ * seconds. Whatever the SDK would not accept is a failure, and the SDK puts a
+ * failure's body in its error message whole — a 200 whose `error` is `null`, a
+ * number, or an object included. A code outside
  * the registered set becomes `invalid_request`, and a body without a string
  * code becomes `server_error`, the classes the SDK already gave them.
  */
 export function sdkSafeTokenResponse(
   response: Response,
   accept?: (tokens: OAuthTokens) => Promise<void>,
-): Promise<Response> {
-  return runEdge(authProgram<Response>(sdkSafeTokenResponseNative, [response, accept]));
+): Promise<SdkSafeTokenResponse> {
+  return runEdge(authProgram<SdkSafeTokenResponse>(sdkSafeTokenResponseNative, [response, accept]));
 }
 const sdkSafeTokenResponseNative = /* @__PURE__ */ registerAuth(
   sdkSafeTokenResponse,
   function (response: Response, accept?: (tokens: OAuthTokens) => Promise<void>) {
-    return authFlow<Response>(function* () {
+    return authFlow<SdkSafeTokenResponse>(function* () {
       if (response.status >= 300 && response.status < 400) {
-        return sdkTokenFailure(response, "invalid_request", 400);
+        return refused(sdkTokenFailure(response, "invalid_request", 400));
       }
       let parsed: unknown;
       try {
         parsed = (yield authCall(readRefreshResponse, [response])) as unknown;
       } catch (error) {
         if (error instanceof OversizedTokenResponse) throw error;
-        return sdkTokenFailure(response, "server_error");
+        return refused(sdkTokenFailure(response, "server_error"));
       }
       if (response.ok && sdkAcceptsOAuthTokens(parsed)) {
-        (yield authCall(accept, [parsed as OAuthTokens])) as void | undefined;
-        return response;
+        const sent = parsed as OAuthTokens;
+        const tokens = withWholeSecondLifetime(sent);
+        (yield authCall(accept, [tokens])) as void | undefined;
+        if (tokens.expires_in === sent.expires_in) return { forSdk: response, refused: false };
+        void response.body?.cancel().catch(() => {});
+        return { forSdk: Response.json(tokens, { status: response.status }), refused: false };
       }
-      return sdkTokenFailure(response, oauthErrorCode(parsed) ?? "server_error");
+      return refused(sdkTokenFailure(response, oauthErrorCode(parsed) ?? "server_error"));
     });
   },
 );
@@ -265,7 +290,7 @@ const refreshResponseOutcomeNative = /* @__PURE__ */ registerAuth(
       }
       const parsed = (yield authCall(readRefreshResponse, [response, signal, false])) as unknown;
       if (sdkAcceptsOAuthTokens(parsed)) {
-        const { issuer: _ignored, ...tokens } = parsed as OAuthTokens;
+        const { issuer: _ignored, ...tokens } = withWholeSecondLifetime(parsed as OAuthTokens);
         return { tokens };
       }
       if (oauthErrorCode(parsed) !== undefined) {

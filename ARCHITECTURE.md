@@ -166,7 +166,7 @@ response enters a stored key only through HMAC under the vault's
 `storageDigestKey()`. Without a vault the key is process-random: partitions
 stay exact, but no isolate reuses another's catalogs, verdicts or health
 records. A warm isolate also keeps validated catalogs as deeply frozen JSON
-under an 8 MiB budget, and per-slot revision hints so a warm read takes
+under a 16 MiB budget, and per-slot revision hints so a warm read takes
 manifest and chunks in one statement. Both hold no request context and are
 accepted only through the same fences as a cold read.
 
@@ -325,7 +325,10 @@ opaque and never entered. Configuration is trusted operator code: the walk
 refuses mistakes by path and never echoes a value, but is not a sandbox.
 `describeConfig()` is an allowlist serializer that never spreads a config
 object, and every URL it emits passes `src/described.ts`
-(`test/describe-config.test.ts` plants a secret in each position).
+(`test/describe-config.test.ts` plants a secret in each position). Static
+tools are published, so refused, at construction; their descriptions and the
+setting sources are built on first read. A provider schema is rendered to
+catalog JSON Schema once per process, and each connector gets its own copy.
 
 ## Providers
 

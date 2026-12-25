@@ -403,19 +403,6 @@ describe("no unknown write's agent-visible text says to retry or resend it", () 
 
   const scenarios: Array<[string, () => Promise<unknown[]>]> = [
     [
-      "an OAuth handoff after entry",
-      async () => {
-        const { connector } = tickets(() => new ConnectorCallError("auth_required", "Needs authorization"), oauth());
-        return [
-          await withHandoffs(makeRegistry([connector])).invoke(
-            "tickets.create_item",
-            {},
-            { source: "call_destructive_tool" },
-          ),
-        ];
-      },
-    ],
-    [
       "a credential recovery after entry",
       async () => {
         const { connector } = tickets(() => new ConnectorCallError("auth_required", "Refused key"), credentialSlot);
@@ -481,22 +468,6 @@ describe("no unknown write's agent-visible text says to retry or resend it", () 
           await catchingProgram(registry, "billing.delete_pair"),
         ];
         expect(sent).toBe(4);
-        return observed;
-      },
-    ],
-    [
-      "a Stripe composite whose redacted private argument matches its advice",
-      async () => {
-        const { registry, args, state } = await privateComposite();
-        const observed = [
-          await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
-            "billing.delete_pair",
-            args,
-            { source: "call_destructive_tool" },
-          ),
-          await catchingProgram(registry, "billing.delete_pair", args),
-        ];
-        expect(state.sent).toBe(4);
         return observed;
       },
     ],

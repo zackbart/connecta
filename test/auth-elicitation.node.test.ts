@@ -351,17 +351,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
     expect(moved.call).not.toHaveBeenCalled();
   });
 
-  it("INV-4: decline and cancel terminate without dispatch or another prompt", async () => {
-    for (const action of ["decline", "cancel"]) {
-      const flow = setup();
-      const first = (await flow.rpc()).result;
-      const retry = (await flow.rpc(undefined, undefined, { state: first.requestState, action })).result;
-      expect(retry.resultType).not.toBe("input_required");
-      expect(retry.structuredContent.error.code).toBe(action === "decline" ? "auth_declined" : "auth_cancelled");
-      expect(flow.call).toHaveBeenCalledOnce();
-    }
-  });
-
   it("INV-4 INV-5 INV-10: a refused prompt hands off one identity-checked link and starts nothing", async () => {
     for (const action of ["decline", "cancel"]) {
       const flow = setup();
@@ -574,20 +563,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
         : items.flatMap((item, index) =>
             permutations(items.filter((_, other) => other !== index)).map((rest) => [item, ...rest]),
           );
-
-    it.each([0, 1, 5, 20])(
-      "INV-4 INV-9: a visit landing %i ms after accept returned performs the one reset",
-      async (delay) => {
-        const pairing = pair();
-        const { links } = await rounds(pairing, 2);
-        if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-        expect((await pairing.asking.browser(links[0]!)).status).toBe(302);
-        expect(pairing.asking.connector.startAuth).toHaveBeenLastCalledWith(expect.anything(), { force: true });
-        expect((await pairing.other.browser(links[1]!)).status).toBe(302);
-        expect(pairing.other.connector.startAuth).toHaveBeenLastCalledWith(expect.anything(), { force: false });
-        expect(forcedStarts(...pairing.flows)).toBe(1);
-      },
-    );
 
     it("INV-4 INV-9: a maintainer already on the page can press Start after the prompt was accepted", async () => {
       const pairing = pair();
@@ -877,22 +852,12 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
       return url.href;
     };
 
-    it.each([
-      ["json", "never visited", null],
-      ["json", "still pending", "used"],
-      ["json", "failed", "failed"],
-      ["json", "started", "started"],
-      ["v2", "never visited", null],
-      ["v2", "still pending", "used"],
-      ["v2", "failed", "failed"],
-      ["v2", "started", "started"],
-    ])(
-      "INV-4 INV-9: a %s Continue link whose predecessor %s is refused and starts nothing",
-      async (format, _name, stage) => {
+    it.each(["json", "v2"])(
+      "INV-4 INV-9: a %s Continue link after a predecessor is refused and starts nothing",
+      async (format) => {
         const flow = setup();
         flow.connect();
         const after = crypto.randomUUID();
-        if (stage) await flow.app.registry.contextFor("service", BASE).storage.set(oauthConnectKeys.used(after), stage);
         const response = await flow.browser(await legacyLink(flow, format, { after }));
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({
@@ -954,7 +919,8 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
     const state: string = first.result.requestState;
     flow.connect();
     const resumed = await flow.rpc("execute_read_code", { code }, { state, action: "accept" });
-    expect(resumed.result.structuredContent?.error?.code).not.toBe("invalid_request_state");
+    expect(resumed.result.structuredContent).toMatchObject({ result: { data: { done: true } } });
+    expect(flow.call).toHaveBeenCalledTimes(2);
     const other = await flow.rpc("execute_code", { code }, { state, action: "accept" });
     expect(other.error?.data?.reason ?? other.result?.structuredContent?.error?.code).toBe("invalid_request_state");
   });

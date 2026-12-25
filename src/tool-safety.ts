@@ -1,3 +1,4 @@
+import { isImmutable } from "./immutable-data.js";
 import type { ToolDef } from "./types.js";
 
 /** What deployment code may say about one tool. */
@@ -72,6 +73,10 @@ export function readProgramRefuses(tool: ToolDef): boolean {
 
 export function cloneTool(tool: ToolDef): ToolDef {
   return carryToolClassification(tool, structuredClone(tool));
+}
+
+export function snapshotTool(tool: ToolDef): ToolDef {
+  return Object.values(tool).every(isImmutable) ? carryToolClassification(tool, { ...tool }) : cloneTool(tool);
 }
 
 /**

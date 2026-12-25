@@ -144,7 +144,7 @@
         {
           "operation": "GET /drive/v3/changes",
           "specRevision": "20261020",
-          "contract": "sha256:696479eb9748d73f8e0fe9eb3caff02e128894a26e7110c9c2794aeb5ca37c8f"
+          "contract": "sha256:5706107173a595664eaf5082adecf06e61427d059878a21ecbbeabe1b4accd6b"
         },
         {
           "operation": "GET /drive/v3/changes/startPageToken",
@@ -164,7 +164,7 @@
         {
           "operation": "GET /drive/v3/files",
           "specRevision": "20261020",
-          "contract": "sha256:05bc880957d069cd17ea543fedd5819501498eab1cd7f25052c684ec4db5ec61"
+          "contract": "sha256:bf6e1aae065c9047bc2569c70ec2fc0bca5c3c9b473f44e50e62cc031ccfb2ff"
         },
         {
           "operation": "GET /drive/v3/files/generateCseToken",
@@ -179,7 +179,7 @@
         {
           "operation": "GET /drive/v3/files/{fileId}",
           "specRevision": "20261020",
-          "contract": "sha256:a1f2d7709240d7ae4303a7b68588f172b45328e57fdd9f4a49130a16db75bbb8"
+          "contract": "sha256:40e7c4f95ccfda02dfcd03b69b0dda7f05287a1edd35e4c3538141f4b86bf985"
         },
         {
           "operation": "GET /drive/v3/files/{fileId}/accessproposals",
@@ -274,7 +274,7 @@
         {
           "operation": "PATCH /drive/v3/files/{fileId}",
           "specRevision": "20261020",
-          "contract": "sha256:613b9be208132083b92a5297ca9dfc4042bf0fff4e94a0c22b8f9bc7b76cfe47"
+          "contract": "sha256:4a3f840c023286bb9004a368f5a2bfb8a531db88a0bab3fb84d20aa1d2a0a66a"
         },
         {
           "operation": "PATCH /drive/v3/files/{fileId}/comments/{commentId}",
@@ -329,7 +329,7 @@
         {
           "operation": "POST /drive/v3/files",
           "specRevision": "20261020",
-          "contract": "sha256:1fcd4857b3682850dba107f20376ff1803872dcf044c916b467df10b67e42344"
+          "contract": "sha256:ae992048f25fbc9192eaa96c53492fd165ba774376089c0433e5c03ab0bdbd30"
         },
         {
           "operation": "POST /drive/v3/files/{fileId}/accessproposals/{proposalId}:resolve",
@@ -379,7 +379,7 @@
         {
           "operation": "POST /drive/v3/files/{fileId}/copy",
           "specRevision": "20261020",
-          "contract": "sha256:3a766ac7aede16a019d66a91a15b6aa8ccdbee583718a75eb5e4d7ef88c1110b"
+          "contract": "sha256:bf13adc3a1729465e61afca249d3c72cb9c67da3988c2020a36a3ace28f42861"
         },
         {
           "operation": "POST /drive/v3/files/{fileId}/download",

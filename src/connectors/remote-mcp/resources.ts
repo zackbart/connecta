@@ -476,14 +476,14 @@ export function remoteMcpResources(
           if (!client.getServerCapabilities()?.resources)
             throw new ConnectorCallError("unsupported_capability", "The downstream did not declare resources support.");
           const resources = (yield authInvoke(client, "listResources", [undefined, options])) as ListResourcesResult;
-          const templates = (yield authInvoke(client, "listResourceTemplates", [
-            undefined,
-            options,
-          ])) as ListResourceTemplatesResult;
           const exact = resources.resources.some(
             (resource: ListResourcesResult["resources"][number]) => resource.uri === uri,
           );
           if (!exact) {
+            const templates = (yield authInvoke(client, "listResourceTemplates", [
+              undefined,
+              options,
+            ])) as ListResourceTemplatesResult;
             const match = resourceUriMatchesTemplates(
               uri,
               templates.resourceTemplates,

@@ -371,6 +371,34 @@ describe("operator config contract", () => {
     expect(JSON.stringify(data)).not.toContain("SENTINEL");
   });
 
+  it.each(["paused", "approved"] as const)(
+    "fills a connector's last call from an older row stored as %s",
+    async (outcome) => {
+      const occurredAt = "2026-10-08T01:00:00.000Z";
+      const app = deployment({
+        readOnly: false,
+        connectors: [connector("svc")],
+        executor,
+        auth: human,
+        maintainers,
+        ui: operatorUi(),
+        logger: "silent",
+        activity: activityHistory({
+          store: {
+            record() {},
+            list: async () => ({
+              events: [
+                { connectorId: "svc", toolName: "read", occurredAt, outcome } as unknown as ToolCallActivityEvent,
+              ],
+            }),
+          },
+        }),
+      });
+      const data = await read(app);
+      expect(data.live.connectors.map((row) => row.lastCall)).toEqual([{ at: occurredAt, outcome }]);
+    },
+  );
+
   it("finds a quiet connector's last call under another connector's history with one read per detail", async () => {
     const at = (index: number) => new Date(Date.UTC(2026, 9, 8) + index * 1000).toISOString();
     const event = (index: number, connectorId: string): ToolCallActivityEvent => ({

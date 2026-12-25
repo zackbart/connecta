@@ -208,7 +208,7 @@ describe("remote MCP Skills transport", () => {
     const count = (method: string) => f.requests.filter(({ rpc }) => rpc.method === method).length;
     expect(count("skills/list")).toBe(4);
     expect(count("resources/list")).toBe(3);
-    expect(count("resources/templates/list")).toBe(3);
+    expect(count("resources/templates/list")).toBe(0);
     expect(count("resources/read")).toBe(8);
     const stored = await Promise.all((await store.list("")).map((key) => store.get(key)));
     const serialized = JSON.stringify(stored);
@@ -665,8 +665,10 @@ describe("remote MCP Skills transport", () => {
     const ctx = f.context({ signal: controller.signal });
     await expect(f.downstream.list(ctx)).rejects.toThrow();
     expect(f.requests.filter(({ rpc }) => rpc.method === "skills/list")).toHaveLength(1);
-    await f.connector.closeScope?.(ctx);
     await expect(f.downstream.read(skill().uri, ctx)).rejects.toThrow();
+    const ended = f.context();
+    await f.connector.closeScope?.(ended);
+    await expect(f.downstream.read(skill().uri, ended)).rejects.toThrow("scope ended");
     expect(f.requests.filter(({ rpc }) => rpc.method === "resources/read")).toHaveLength(0);
   });
 
