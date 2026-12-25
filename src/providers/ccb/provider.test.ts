@@ -3,6 +3,7 @@ import { CCB_MEDIA_TYPE, CCB_READ_SCOPES, CCB_WRITE_SCOPES, ccb, type CcbOptions
 import { oauthGrantKeys } from "../../storage/keys.js";
 import { classifyCallError } from "../../errors.js";
 import { identityStorageKey } from "../../identity.js";
+import { createMetaTools } from "../../meta-tools.js";
 import { requestSentSecrets } from "../../sent-secrets.js";
 import type { Connector, ConnectorContext } from "../../types.js";
 import { makeRegistry } from "../../../test/helpers.js";
@@ -473,6 +474,84 @@ describe("ccb() reads", () => {
       expect(safe).toContain("North");
       expect(safe).not.toMatch(/private-feed|private-payment|unsent-token|unsent-refresh/);
     }
+  });
+});
+
+describe("ccb() event attendance totals", () => {
+  const event = { id: 12, name: "Sunday service", attendance: { occurrence_has: true } };
+  const summary = {
+    event_id: 12,
+    occurrence: "20260927",
+    status: "MET",
+    total_attendance: 140,
+    visitors: 6,
+    topic: "Hope",
+    notes: "leader notes",
+    prayer_requests: "private",
+  };
+
+  it("adds the occurrence's totals to get_event only when asked, and nothing else from the summary", async () => {
+    const { fake, call } = await connected();
+    fake.route(
+      on("GET", "/events/12", () => json(event)),
+      on("GET", "/events/12/attendance/20260927", () => json(summary)),
+    );
+    const args = { eventId: 12, occurrence: "2026-09-27" };
+    expect(await call("get_event", { ...args, withAttendance: true })).toEqual({
+      id: 12,
+      name: "Sunday service",
+      attendance: { status: "MET", totalAttendance: 140, visitors: 6 },
+    });
+    expect(fake.requests.map(({ url }) => `${url.pathname}${url.search}`)).toEqual([
+      "/events/12?occurrence=20260927",
+      "/events/12/attendance/20260927",
+    ]);
+    for (const withAttendance of [undefined, false])
+      expect(await call("get_event", { ...args, withAttendance })).toEqual({ id: 12, name: "Sunday service" });
+    expect(fake.requests).toHaveLength(4);
+  });
+
+  it("refuses totals without an occurrence before any request", async () => {
+    const { fake, call } = await connected();
+    expect(await failure(call("get_event", { eventId: 12, withAttendance: true }))).toMatchObject({
+      code: "invalid_args",
+      message: expect.stringContaining("occurrence"),
+    });
+    expect(fake.requests).toEqual([]);
+  });
+
+  it("charges the summary request to the call budget before sending it", async () => {
+    for (const maxCalls of [1, 2]) {
+      const { fake, registry } = await connected({
+        callAdmission: { rules: [{ budget: { kind: "rolling-window", maxCalls, windowMs: 60_000 } }] },
+      });
+      fake.route(
+        on("GET", "/events/12", () => json(event)),
+        on("GET", "/events/12/attendance/20260927", () => json(summary)),
+      );
+      const result = await createMetaTools(registry, BASE).callTool({
+        address: "church.get_event",
+        args: { eventId: 12, occurrence: "20260927", withAttendance: true },
+        resultMode: "value",
+      });
+      expect(registry.callAdmissionSnapshot()["church"]!.totals.admitted).toBe(maxCalls);
+      expect(fake.requests.map(({ url }) => url.pathname)).toEqual(
+        ["/events/12", "/events/12/attendance/20260927"].slice(0, maxCalls),
+      );
+      expect(result.isError === true).toBe(maxCalls === 1);
+      expect(JSON.stringify(result)).toContain(maxCalls === 1 ? "rate_limited" : '"totalAttendance":140');
+    }
+  });
+
+  it("fails rather than omitting totals the vendor refuses", async () => {
+    const { fake, call } = await connected();
+    fake.route(
+      on("GET", "/events/12", () => json(event)),
+      on("GET", "/events/12/attendance/20260927", () => json({}, {}, 403)),
+    );
+    expect(
+      await failure(call("get_event", { eventId: 12, occurrence: "20260927", withAttendance: true })),
+    ).toMatchObject({ code: "provider_permission_denied" });
   });
 });
 
