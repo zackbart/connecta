@@ -7,7 +7,6 @@ import { INVALID_CLIENT_FACTS, VALID_CLIENT_IDENTITIES } from "./fixtures/client
 import { activityFixtureTime } from "./fixtures/activity-time.js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ActivityStore, KVStorage, ToolCallActivityEvent } from "../src/index.js";
-import { agentFrictionForCode } from "../src/activity-friction.js";
 import { skewedRefresh } from "./fixtures/oauth-refresh-clock.js";
 import { stashChargeContract } from "./stash-charge-contract.js";
 import { compareAndSetContract } from "./storage-contract.js";
@@ -844,8 +843,14 @@ export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
     }
     const activity = db.activity();
     const events = (await activity.list!({ limit: 10 })).events;
+    expect(events.map((entry) => [entry.id, entry.errorCode, entry.friction])).toEqual([
+      [id(4), "rate_limited", undefined],
+      [id(3), "not_found", undefined],
+      [id(2), "auth_required", "auth_required"],
+      [id(1), "invalid_args", "schema_retry"],
+      [id(0), "unknown_tool", "tool_not_found"],
+    ]);
     for (const entry of events) {
-      expect(entry.friction).toBe(agentFrictionForCode(entry.errorCode));
       expect(entry).not.toHaveProperty("approval");
       expect(entry).not.toHaveProperty("packageVersion");
       expect(entry).not.toHaveProperty("clientName");

@@ -1621,7 +1621,7 @@ describe("search_tools", () => {
     expect(rare.matchMode).toBe("partial");
   });
 
-  it("keeps honest absence and no-match guidance, and filters before ranking", async () => {
+  it("keeps honest absence and no-match guidance, and lists a read-only endpoint's writes as uncallable", async () => {
     const connectors = () => Object.values(providerFixtures).map((fixture) => fixture.create(fixture.name));
     const mt = createMetaTools(makeRegistry(connectors()), BASE);
     const nonsense = textOf(await mt.searchTools({ query: "zxqv frobnicate" })) as SearchResult;
@@ -1637,10 +1637,13 @@ describe("search_tools", () => {
     const readOnly = textOf(
       await createMetaTools(makeRegistry(connectors()), BASE, { readOnly: true }).searchTools({
         query: "purge cache urls",
+        connector: "cloudflare",
+        limit: 100,
       }),
     ) as SearchResult;
-    expect(readOnly.tools.map((tool) => tool.address)).not.toContain("cloudflare.cloudflare_api_write");
-    expect(readOnly.tools.every((tool) => tool.classification === "read")).toBe(true);
+    const writes = readOnly.tools.filter((tool) => tool.classification !== "read");
+    expect(writes.map((tool) => tool.address)).toContain("cloudflare.cloudflare_api_write");
+    expect(writes.every((tool) => tool.callable === false)).toBe(true);
   }, 60_000);
 
   it("does not load unrelated catalogs for a connector-scoped search", async () => {

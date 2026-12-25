@@ -287,6 +287,19 @@ describe("optional deployment modules", () => {
       logger: "silent",
     });
     expect((await app.fetch(new Request(BASE + "/ui/activity", { headers }))).status).toBe(200);
+    const unreadable = createConnecta({
+      readOnly: false,
+      connectors: [],
+      executor,
+      auth,
+      maintainers,
+      ui: operatorUi(),
+      activity: activityHistory({ store: { record() {} } }),
+      logger: "silent",
+    });
+    const missing = await unreadable.fetch(new Request(BASE + "/ui/activity", { headers }));
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "activity history is not configured" });
     const denied = createConnecta({
       readOnly: false,
       connectors: [connector()],

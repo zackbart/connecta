@@ -954,7 +954,8 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
     const state: string = first.result.requestState;
     flow.connect();
     const resumed = await flow.rpc("execute_read_code", { code }, { state, action: "accept" });
-    expect(resumed.result.structuredContent?.error?.code).not.toBe("invalid_request_state");
+    expect(resumed.result.structuredContent).toMatchObject({ result: { data: { done: true } } });
+    expect(flow.call).toHaveBeenCalledTimes(2);
     const other = await flow.rpc("execute_code", { code }, { state, action: "accept" });
     expect(other.error?.data?.reason ?? other.result?.structuredContent?.error?.code).toBe("invalid_request_state");
   });

@@ -975,13 +975,20 @@ it(
     for (const offset of ["", "0", "-1", "1.5", "01", "11", "999999999999999999999"]) {
       const cursor = await runEdge(
         boundCursor
-          .encode("items_api_search", { revision: await index.cursorRevision(), query: "item" }, offset)
+          .encode(
+            "items_api_search",
+            { discoveryFormat: "summary-refusal-1", revision: await index.cursorRevision(), query: "item" },
+            offset,
+          )
           .pipe(
             Effect.provideService(ContinuationStorage, storage),
             Effect.provideService(ContinuationBinding, { connection: "items", principal: null }),
           ),
       );
-      await expect(call("search", { query: "item", cursor })).rejects.toMatchObject({ code: "invalid_args" });
+      await expect(call("search", { query: "item", cursor }), offset).rejects.toMatchObject({
+        code: "invalid_args",
+        message: "This search cursor is not one search returned.",
+      });
     }
     const description = `Reviewed ${"long contract ".repeat(4000)}😀`;
     const fields = Object.fromEntries(Array.from({ length: 240 }, (_, i) => [`field_${i}`, Schema.String]));
@@ -1470,6 +1477,7 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       details.o[4][1][1].p[param] = { t: "string" };
       details.o[4][1][1].p["extra"] = { t: "object", x: 1 };
     }
+    details.o[1] = structuredClone(details.o[0]);
     details.o[5] = structuredClone(details.o[0]);
     return {
       ...DATA,
@@ -1688,7 +1696,11 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
   ]) {
     const { adapter } = row;
     const data = pageData(adapter.param);
-    const paged = setup({ data, pages: { "GET /items": adapter } });
+    const paged = setup({
+      data,
+      verdicts: { ...VERDICTS, "GET /items/{item}": "read" },
+      pages: { "GET /items": adapter, "GET /items/{item}": adapter },
+    });
     sent = [];
     response = () => Response.json(row.first, { headers: "link" in row ? { link: row.link! } : {} });
     const args = { path: "/items", query: { limit: 2, tag: ["active", "a b"] }, fields: ["id"] };
@@ -1703,8 +1715,14 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
     for (const changed of [
       { ...args, query: { ...args.query, tag: ["a b", "active"], [adapter.param]: first.page.nextCursor } },
       { ...args, query: { tag: ["other"], [adapter.param]: first.page.nextCursor } },
-      { ...args, path: "/items/other", query: { tag: ["active"], [adapter.param]: first.page.nextCursor } },
-      { ...args, fields: ["data"], query: { tag: ["active"], [adapter.param]: first.page.nextCursor } },
+      { ...args, path: "/items/other", query: { ...args.query, [adapter.param]: first.page.nextCursor } },
+      { ...args, fields: ["data"], query: { ...args.query, [adapter.param]: first.page.nextCursor } },
+    ])
+      await expect(paged.call("read", changed)).rejects.toMatchObject({
+        code: "invalid_args",
+        message: expect.stringContaining("belongs to a different call"),
+      });
+    for (const changed of [
       { ...args, query: { tag: ["active"], [adapter.param]: "plain-vendor-cursor" } },
       { ...args, query: { tag: ["active"], [adapter.param]: 2 } },
     ])

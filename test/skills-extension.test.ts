@@ -3926,11 +3926,11 @@ describe("GitHub skill source leases, record expiry and intake", () => {
   );
 
   it.each([
-    { remaining: "4999", code: "forbidden" },
-    { remaining: "0", code: "rate_limited" },
+    { remaining: "4999", code: "forbidden", rechecked: ["commits/main"] },
+    { remaining: "0", code: "rate_limited", rechecked: [] },
   ])(
     "holds a GitHub 403 for its rate-limit reset only when the limit is exhausted: $remaining left",
-    async ({ remaining, code }) => {
+    async ({ remaining, code, rechecked }) => {
       const t = await githubDeployment();
       await t.fixture.commit(monorepo());
       expect(await t.names()).toEqual(TEAM);
@@ -3946,6 +3946,11 @@ describe("GitHub skill source leases, record expiry and intake", () => {
       t.advance(301);
       expect(await t.names()).toEqual(TEAM);
       expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code }]]);
+      t.fixture.intercept(undefined);
+      t.fixture.reset();
+      t.advance(301);
+      expect(await t.names()).toEqual(TEAM);
+      expect(t.fixture.paths()).toEqual(rechecked);
     },
   );
 

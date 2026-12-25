@@ -915,7 +915,7 @@ describe("native tool surface", () => {
       });
       for (const modern of [true, false]) {
         for (const name of ["crm__nope", "crm__wrong__get_person", "crm__export_all", "crm__export.all"]) {
-          const unknown = await rpc(connecta, token, "native", "tools/call", { name, arguments: { id: "p1" } }, modern);
+          const unknown = await rpc(connecta, token, pool, "tools/call", { name, arguments: { id: "p1" } }, modern);
           expect(unknown.error || unknown.result.isError).toBeTruthy();
           if (unknown.result)
             expect(envelope(unknown.result).error).toMatchObject({ code: "unknown_tool", retryable: false });

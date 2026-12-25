@@ -792,6 +792,7 @@ describe("remoteMcp() and an authorization server the downstream switches to (GH
   const rotatedMetadataUrl = "https://downstream.example/.well-known/oauth-protected-resource/rotated";
   const trusted = issuer;
   const foreign = "https://foreign-auth.example";
+  const issuedByTrusted = /trusted\.(refresh|access)\.|tru-9Vm2Lq7X/;
 
   function downstream() {
     let advertised = trusted;
@@ -884,6 +885,7 @@ describe("remoteMcp() and an authorization server the downstream switches to (GH
     const c = connector();
     await authorized(storage, c);
     const grant = required(await storedGrant(storage));
+    expect(JSON.stringify(grant)).toMatch(issuedByTrusted);
     delete grant.body?.discovery;
     await storage.set(GRANT, JSON.stringify(grant));
     server.requests.length = 0;
@@ -897,15 +899,14 @@ describe("remoteMcp() and an authorization server the downstream switches to (GH
     const toForeign = server.requests.filter(({ url }) => new URL(url).origin === foreign);
     expect(toForeign.length).toBeGreaterThan(0);
     for (const { url, text } of toForeign) {
-      expect(text, url).not.toMatch(/trusted-(refresh|access|secret|client)/);
+      expect(text, url).not.toMatch(issuedByTrusted);
+      expect(text, url).not.toContain("trusted-client");
     }
     expect(toForeign.map(({ url }) => url)).not.toContain(`${foreign}/token`);
     expect(classifyCallError(error).code).toBe("downstream_oauth_required");
     expect(await epochOf(storage)).not.toBe(grant.epoch);
     expect((await storedGrant(storage))?.body?.issuer).toBe(foreign);
-    expect(
-      (await everyStoredValue(storage)).filter((value) => /trusted-(refresh|access|secret)/.test(value ?? "")),
-    ).toEqual([]);
+    expect((await everyStoredValue(storage)).filter((value) => issuedByTrusted.test(value ?? ""))).toEqual([]);
   });
 
   it("fails a start whose consent URL write a reset overtook, rather than hand out the newer flow's", async () => {
@@ -1024,7 +1025,7 @@ describe("remoteMcp() token endpoint failures and the host's console, where the 
     const lines: string[] = [];
     const record = (...args: unknown[]) => {
       lines.push(
-        args.map((arg) => (arg instanceof Error ? `${arg.stack} ${String(arg.cause)}` : String(arg))).join(" "),
+        args.map((arg) => (arg instanceof Error ? `${arg.stack} ${String(arg.cause)}` : JSON.stringify(arg))).join(" "),
       );
     };
     return { logger: { debug: record, info: record, warn: record, error: record }, lines };

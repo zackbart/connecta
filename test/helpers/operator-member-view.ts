@@ -10,35 +10,19 @@ import type {
 import type { UiProblem } from "../../src/operator-ui/model.js";
 import type { ConnectorStatus } from "../../src/types.js";
 
-const STATES = Object.keys({
-  ok: 1,
-  per_caller: 1,
-  auth_required: 1,
-  credential_required: 1,
-  error: 1,
-} satisfies Record<ConnectorStatus["state"], 1>);
-const PROBLEMS = Object.keys({
-  connector_unavailable: 1,
-  connector_timeout: 1,
-  oauth_required: 1,
-  credential_required: 1,
-  auth_required: 1,
-  caller_refused: 1,
-  credential_mismatch: 1,
-  catalog_failed: 1,
-} satisfies Record<UiProblem, 1>);
-type ActionsOf<M> = M extends { actions: Array<infer A> } ? A : never;
-const MANAGE_ACTIONS = {
-  none: [],
-  oauth: ["connect", "restart", "disconnect"],
-  credential: ["save", "test", "clear"],
-} satisfies { [K in OperatorMemberManage["kind"]]: Array<ActionsOf<Extract<OperatorMemberManage, { kind: K }>>> };
-
 export interface MemberViewExpectation {
   pools: Array<
     Pick<
       OperatorPoolV2,
-      "name" | "humanPath" | "agentPath" | "readOnly" | "surface" | "executeCode" | "tools" | "writes"
+      | "name"
+      | "humanPath"
+      | "agentPath"
+      | "readOnly"
+      | "surface"
+      | "executeCode"
+      | "tools"
+      | "writes"
+      | "readOnlyConnectors"
     >
   >;
   connectors: OperatorMemberConnector[];
@@ -89,7 +73,7 @@ export function memberViewExpectation(source: MemberViewSource): MemberViewExpec
     ];
   });
   return {
-    pools: pools.map(({ name, readOnly, surface, executeCode, tools, writes }) => ({
+    pools: pools.map(({ name, readOnly, surface, executeCode, tools, writes, readOnlyConnectors }) => ({
       name,
       humanPath: "/mcp",
       agentPath: null,
@@ -98,6 +82,7 @@ export function memberViewExpectation(source: MemberViewSource): MemberViewExpec
       executeCode,
       tools,
       writes,
+      readOnlyConnectors,
     })),
     connectors,
   };
@@ -132,88 +117,6 @@ function text(value: unknown, path: string): void {
   expect(typeof value, `${path} is a string`).toBe("string");
 }
 
-function unique(values: unknown[], path: string): void {
-  expect(new Set(values.map((v) => JSON.stringify(v))).size, `${path} repeats an entry`).toBe(values.length);
-}
-
-function grantShape(value: unknown, path: string): void {
-  const grant = exact(value, path, ["connectorId", "tools"]);
-  text(grant.connectorId, `${path}.connectorId`);
-  if (grant.tools === "all") return;
-  const tools = list(grant.tools, `${path}.tools`);
-  unique(
-    tools.map((t) => (t as Json)?.name),
-    `${path}.tools`,
-  );
-  tools.forEach((tool, i) => {
-    const entry = exact(tool, `${path}.tools[${i}]`, ["name", "requireReadOnly"]);
-    text(entry.name, `${path}.tools[${i}].name`);
-    oneOf(entry.requireReadOnly, [true, false], `${path}.tools[${i}].requireReadOnly`);
-  });
-}
-
-function manageShape(value: unknown, path: string): void {
-  const kind = exact(value, path, ["kind"], ["actions", "label", "description", "fields"]).kind;
-  oneOf(kind, Object.keys(MANAGE_ACTIONS), `${path}.kind`);
-  const manage =
-    kind === "none"
-      ? exact(value, path, ["kind"])
-      : kind === "oauth"
-        ? exact(value, path, ["kind", "actions"])
-        : exact(value, path, ["kind", "label", "actions"], ["description", "fields"]);
-  if (kind === "credential") {
-    text(manage.label, `${path}.label`);
-    if ("description" in manage) text(manage.description, `${path}.description`);
-    if ("fields" in manage) {
-      const fields = list(manage.fields, `${path}.fields`);
-      unique(
-        fields.map((f) => (f as Json)?.name),
-        `${path}.fields`,
-      );
-      fields.forEach((field, i) => {
-        const f = exact(field, `${path}.fields[${i}]`, ["name", "label"], ["description"]);
-        text(f.name, `${path}.fields[${i}].name`);
-        text(f.label, `${path}.fields[${i}].label`);
-        if ("description" in f) text(f.description, `${path}.fields[${i}].description`);
-      });
-    }
-  }
-  if (kind === "none") return;
-  const actions = list(manage.actions, `${path}.actions`);
-  unique(actions, `${path}.actions`);
-  for (const action of actions) oneOf(action, MANAGE_ACTIONS[kind as keyof typeof MANAGE_ACTIONS], `${path}.actions`);
-}
-
-function connectorShape(value: unknown, path: string): Json {
-  const connector = exact(value, path, ["id", "title", "pools", "authScope", "tools", "connection", "manage"]);
-  text(connector.id, `${path}.id`);
-  text(connector.title, `${path}.title`);
-  const pools = list(connector.pools, `${path}.pools`);
-  unique(pools, `${path}.pools`);
-  pools.forEach((pool, i) => text(pool, `${path}.pools[${i}]`));
-  oneOf(connector.authScope, ["shared", "personal"], `${path}.authScope`);
-  const tools = list(connector.tools, `${path}.tools`);
-  unique(
-    tools.map((t) => (t as Json)?.address),
-    `${path}.tools`,
-  );
-  tools.forEach((tool, i) => {
-    const entry = exact(tool, `${path}.tools[${i}]`, ["address", "classification"]);
-    text(entry.address, `${path}.tools[${i}].address`);
-    oneOf(entry.classification, ["read", "write"], `${path}.tools[${i}].classification`);
-  });
-  if (connector.authScope === "shared") {
-    expect(connector.connection, `${path}.connection`).toBeNull();
-    expect(connector.manage, `${path}.manage`).toEqual({ kind: "none" });
-  } else {
-    const connection = exact(connector.connection, `${path}.connection`, ["state"], ["problem"]);
-    oneOf(connection.state, STATES, `${path}.connection.state`);
-    if ("problem" in connection) oneOf(connection.problem, PROBLEMS, `${path}.connection.problem`);
-  }
-  manageShape(connector.manage, `${path}.manage`);
-  return connector;
-}
-
 export function expectMemberViewWithholds(response: unknown, expected: MemberViewExpectation): void {
   const body = exact(JSON.parse(JSON.stringify(response)), "response", [
     "schemaVersion",
@@ -244,10 +147,6 @@ export function expectMemberViewWithholds(response: unknown, expected: MemberVie
 
   const pools = list(body.pools, "pools");
   expect(pools.length, "a person belongs to at most one pool").toBeLessThanOrEqual(1);
-  unique(
-    pools.map((p) => (p as Json)?.name),
-    "pools",
-  );
   pools.forEach((value, i) => {
     const pool = exact(value, `pools[${i}]`, [
       "name",
@@ -266,25 +165,7 @@ export function expectMemberViewWithholds(response: unknown, expected: MemberVie
     expect(pool.owner, `pools[${i}].owner`).toBeNull();
     expect(pool.unlisted, `pools[${i}].unlisted`).toEqual([]);
     expect(pool.members, `pools[${i}].members`).toEqual([]);
-    oneOf(pool.surface, ["meta", "native"], `pools[${i}].surface`);
-    oneOf(pool.executeCode, [true, false], `pools[${i}].executeCode`);
-    oneOf(pool.readOnly, [true, false], `pools[${i}].readOnly`);
-    text(pool.name, `pools[${i}].name`);
-    expect(pool.humanPath, `pools[${i}].humanPath`).toBe("/mcp");
-    expect(pool.agentPath, `pools[${i}].agentPath`).toBeNull();
-    const grants = list(pool.tools, `pools[${i}].tools`);
-    unique(
-      grants.map((g) => (g as Json)?.connectorId),
-      `pools[${i}].tools`,
-    );
-    grants.forEach((grant, j) => grantShape(grant, `pools[${i}].tools[${j}]`));
   });
-  const connectors = list(body.connectors, "connectors");
-  unique(
-    connectors.map((c) => (c as Json)?.id),
-    "connectors",
-  );
-  connectors.forEach((value, i) => connectorShape(value, `connectors[${i}]`));
 
   expect(canonicalPools(body.pools), "pools differ from the member's admitted pools").toEqual(
     canonicalPools(expected.pools),
@@ -299,7 +180,7 @@ const sortBy = <T>(values: readonly T[], key: (value: T) => string) =>
 
 function canonicalPools(value: unknown): unknown {
   return sortBy(value as MemberViewExpectation["pools"], (p) => p.name).map(
-    ({ name, humanPath, agentPath, readOnly, surface, executeCode, tools }) => ({
+    ({ name, humanPath, agentPath, readOnly, surface, executeCode, tools, writes, readOnlyConnectors }) => ({
       name,
       humanPath,
       agentPath,
@@ -310,6 +191,8 @@ function canonicalPools(value: unknown): unknown {
         ...grant,
         tools: grant.tools === "all" ? "all" : sortBy(grant.tools, (t) => t.name),
       })),
+      writes: [...writes].sort(),
+      readOnlyConnectors: [...readOnlyConnectors].sort(),
     }),
   );
 }

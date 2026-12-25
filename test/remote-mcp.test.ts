@@ -2088,7 +2088,9 @@ describe("remoteMcp() connection lifecycle", () => {
     throw new Error("the call never settled before teardown");
   }
 
-  const readsNulledClient = (outcome: unknown) => outcome instanceof TypeError && /null/.test(outcome.message);
+  const readsNulledClient = (outcome: unknown) =>
+    (outcome instanceof TypeError && /null/.test(outcome.message)) ||
+    (outcome instanceof ConnectorCallError && outcome.message.includes("The downstream operation failed."));
 
   for (const legacy of [true, false]) {
     it(`closes every point of the ${legacy ? "legacy" : "negotiated"} handshake without an unhandled rejection`, async () => {

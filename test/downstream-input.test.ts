@@ -1399,13 +1399,19 @@ describe("downstream input relay", { tags: ["node"] }, () => {
   it("INV-4 INV-9: records only a TTL-bound retry nonce without downstream payload in storage", async () => {
     const flow = setup();
     const first = (await flow.rpc()).result;
+    const usedAfter = Date.now();
     await flow.rpc({
       state: first.requestState,
       responses: { "downstream/service/0": { action: "accept", content: { name: "INPUT_PRIVATE_TEXT" } } },
     });
+    const usedBefore = Date.now();
     const entries = await flow.storage.list(`${scopes.connector("service")}${inputRetryKeys.family.prefixes[0]}`);
     expect(entries).toHaveLength(1);
     expect(await flow.storage.get(entries[0]!)).toBe("used");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(usedAfter + 10 * 60_000 - 1);
+    expect(await flow.storage.get(entries[0]!)).toBe("used");
+    clock.mockReturnValue(usedBefore + 10 * 60_000);
+    expect(await flow.storage.get(entries[0]!)).toBeNull();
   });
 
   it("INV-4: validates final output schemas while allowing input-required suspensions", async () => {

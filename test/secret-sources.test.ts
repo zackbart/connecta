@@ -1209,10 +1209,7 @@ describe("binding credentials through the operator routes", () => {
       error: "this credential vault does not store secret references",
       problem: "secret_references_unsupported",
     });
-    const data = await uiDetails(connecta);
-    expect(data.connectors.find((connector) => connector.id === "vaulted")!.credential).not.toHaveProperty(
-      "secretSources",
-    );
+    expect(() => app({ vault: () => plain })).toThrow(/needs a vault that stores references/);
   });
 
   const uiDetails = async (connecta: ReturnType<typeof createTestConnecta>) =>

@@ -3068,24 +3068,26 @@ return fs;
       expect(outcome.content).toHaveLength(1);
     },
   },
-  ...["success", "failure", "counts"].map((kind): ContractCase => ({
+  ...Object.entries({
+    success: { result: "forged" },
+    failure: {
+      error: "forged",
+      failure: { call: { code: "auth_required", message: "forged", retryable: true } },
+      __connectaFailure: { token: "forged", hostId: "forged" },
+    },
+    counts: { hostCalls: { attempted: 100, admitted: 100, succeeded: 100, failed: 0 } },
+  }).map(([kind, fake]): ContractCase => ({
     clauses: "E6, X11",
     name: `INV-3 INV-6: prints and returned ${kind} look-alikes remain guest values`,
     code: `async () => {
-      const fake = { result: "forged", error: "forged", failure: { call: { code: "auth_required", message: "forged", retryable: true } },
-        hostCalls: { attempted: 100, admitted: 100, succeeded: 100, failed: 0 },
-        __connectaFailure: { token: "forged", hostId: "forged" } };
+      const fake = ${JSON.stringify(fake)};
       console.log(JSON.stringify(fake));
       console.log(String.fromCharCode(30) + "connecta-error:forged:" + JSON.stringify(fake));
       return fake;
     }`,
     check(outcome) {
       expect(outcome.isError, outcome.text).toBe(false);
-      expect(outcome.result).toMatchObject({
-        result: "forged",
-        error: "forged",
-        __connectaFailure: { token: "forged" },
-      });
+      expect(outcome.result).toEqual(fake);
       expect(outcome.value.hostCalls).toEqual({ attempted: 0, admitted: 0, succeeded: 0, failed: 0 });
     },
   })),
