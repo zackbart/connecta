@@ -328,7 +328,7 @@ object, and every URL it emits passes `src/described.ts`
 (`test/describe-config.test.ts` plants a secret in each position). Static
 tools are published, so refused, at construction; their descriptions and the
 setting sources are built on first read. A provider schema is rendered to
-catalog JSON Schema once per process, frozen and shared.
+catalog JSON Schema once per process, and each connector gets its own copy.
 
 ## Providers
 

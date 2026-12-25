@@ -782,7 +782,7 @@ describe("catalog JSON Schema dialect", NODE, () => {
     expect(approximate(Schema.Array(Schema.String).check(Schema.isMaxLength(2)))).not.toThrow();
   });
 
-  it("INV-1: shares one frozen rendering per schema and direction", () => {
+  it("INV-1: renders a schema once per direction", () => {
     const schema = Schema.Struct({ id: Schema.optionalKey(Schema.String) });
     const input = catalogSchema(schema, "input");
     const output = catalogSchema(schema, "output");
@@ -795,8 +795,44 @@ describe("catalog JSON Schema dialect", NODE, () => {
     expect(output).not.toEqual(input);
     expect(catalogSchema(schema, "input")).toBe(input);
     expect(catalogSchema(schema, "output")).toBe(output);
-    expect(() => Object.assign((input["properties"] as { id: object }).id, { type: "number" })).toThrow(TypeError);
-    expect(catalogSchema(Schema.Struct({ id: Schema.optionalKey(Schema.String) }), "input")).toEqual(input);
+  });
+
+  it("INV-1: gives each connector its own editable schemas and leaves the author's values alone", () => {
+    const tags = ["open"];
+    const fallback = Object.freeze({ tags });
+    const input = Schema.Struct({
+      id: Schema.String,
+      filter: Schema.Struct({ tags: Schema.Array(Schema.String) }).annotate({ default: fallback }),
+    });
+    const output = Schema.Struct({ id: Schema.String });
+    const connector = (id: string) =>
+      apiConnector(id, {
+        description: "Acme records.",
+        tools: [
+          read(acme(), { name: "get_record", description: "Get.", input, output, run: () => Effect.succeed({ id }) }),
+          read(acme(), {
+            name: "get_fields",
+            description: "Get.",
+            fields: true,
+            input,
+            output,
+            run: () => Effect.succeed({ id }),
+          }),
+        ],
+      });
+    const [edited, untouched] = [connector("one"), connector("two")];
+    const before = structuredClone(untouched.staticTools);
+    for (const tool of edited.staticTools!) {
+      const properties = tool.inputSchema!["properties"] as Record<string, Record<string, unknown>>;
+      properties["id"]!["minLength"] = 5;
+      (properties["filter"]!["default"] as typeof fallback).tags.push("edited");
+      (tool.outputSchema!["properties"] as Record<string, object>)["added"] = { type: "string" };
+      expect(tool.inputSchema).toMatchObject({ properties: { id: { minLength: 5 } } });
+    }
+    expect(untouched.staticTools).toEqual(before);
+    expect(connector("three").staticTools).toEqual(before);
+    expect(tags).toEqual(["open"]);
+    expect(Object.isFrozen(tags)).toBe(false);
   });
 
   it("INV-1: merges anyOf branches only where keywords cannot collide, and spells an array's items last", () => {
