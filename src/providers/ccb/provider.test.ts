@@ -3,6 +3,7 @@ import { CCB_MEDIA_TYPE, CCB_READ_SCOPES, CCB_WRITE_SCOPES, ccb, type CcbOptions
 import { oauthGrantKeys } from "../../storage/keys.js";
 import { classifyCallError } from "../../errors.js";
 import { identityStorageKey } from "../../identity.js";
+import { createMetaTools } from "../../meta-tools.js";
 import { requestSentSecrets } from "../../sent-secrets.js";
 import type { Connector, ConnectorContext } from "../../types.js";
 import { makeRegistry } from "../../../test/helpers.js";
@@ -517,6 +518,29 @@ describe("ccb() event attendance totals", () => {
       message: expect.stringContaining("occurrence"),
     });
     expect(fake.requests).toEqual([]);
+  });
+
+  it("charges the summary request to the call budget before sending it", async () => {
+    for (const maxCalls of [1, 2]) {
+      const { fake, registry } = await connected({
+        callAdmission: { rules: [{ budget: { kind: "rolling-window", maxCalls, windowMs: 60_000 } }] },
+      });
+      fake.route(
+        on("GET", "/events/12", () => json(event)),
+        on("GET", "/events/12/attendance/20260927", () => json(summary)),
+      );
+      const result = await createMetaTools(registry, BASE).callTool({
+        address: "church.get_event",
+        args: { eventId: 12, occurrence: "20260927", withAttendance: true },
+        resultMode: "value",
+      });
+      expect(registry.callAdmissionSnapshot()["church"]!.totals.admitted).toBe(maxCalls);
+      expect(fake.requests.map(({ url }) => url.pathname)).toEqual(
+        ["/events/12", "/events/12/attendance/20260927"].slice(0, maxCalls),
+      );
+      expect(result.isError === true).toBe(maxCalls === 1);
+      expect(JSON.stringify(result)).toContain(maxCalls === 1 ? "rate_limited" : '"totalAttendance":140');
+    }
   });
 
   it("fails rather than omitting totals the vendor refuses", async () => {

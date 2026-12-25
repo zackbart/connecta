@@ -6,6 +6,7 @@ import { checked } from "../_shared/rest/kit.js";
 import { refuseWithheldValues } from "../_shared/rest/value-safety.js";
 import { Refusal } from "../../http/errors.js";
 import { Integer, isMinChars, isMaxChars } from "../../http/json-schema.js";
+import { Budget } from "../../http/services.js";
 import { read, list } from "../../http/tools.js";
 import type { Connection } from "../../http/vendor.js";
 import type { CcbOptions } from "./index.js";
@@ -839,6 +840,9 @@ export function ccbTools({
             );
           const event = yield* one(path, projectEvent, { occurrence });
           if (!args["withAttendance"]) return event;
+          yield* (yield* Budget).charge.pipe(
+            Effect.catch((error) => (error instanceof ConnectorCallError ? fail(error) : Effect.die(error))),
+          );
           const { status, totalAttendance, visitors } = yield* one(
             `${path}/attendance/${occurrence}`,
             projectAttendance,
