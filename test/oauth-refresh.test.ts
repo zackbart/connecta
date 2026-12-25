@@ -947,6 +947,54 @@ describe("refresh response classification", () => {
   });
 });
 
+describe("a refreshed token's lifetime", () => {
+  it.each<[unknown, number | undefined]>([
+    [3600, 3600],
+    ["3600", 3600],
+    ["0", 0],
+    [undefined, undefined],
+    [null, undefined],
+    ["", undefined],
+    [" ", undefined],
+    [-1, undefined],
+    ["-1", undefined],
+    ["1e3", undefined],
+    ["0x10", undefined],
+    ["3600.5", undefined],
+    [true, undefined],
+    [[], undefined],
+    [1e20, undefined],
+    ["99999999999999999999", undefined],
+  ])("reads expires_in %j as %j seconds", async (sent, seconds) => {
+    const { tokens } = await refreshResponseOutcome(Response.json({ ...bearer("a1", "r1"), expires_in: sent }));
+    expect(tokens).toEqual({ ...bearer("a1", "r1"), ...(seconds === undefined ? {} : { expires_in: seconds }) });
+  });
+
+  it.each(["soon", "3600s", {}, "9".repeat(400)])(
+    "still refuses a token response whose expires_in is %j",
+    async (sent) => {
+      await expect(refreshResponseOutcome(Response.json({ ...bearer("a1", "r1"), expires_in: sent }))).rejects.toThrow(
+        /did not match the token schema/,
+      );
+    },
+  );
+
+  it("stores the expiry of a lifetime sent as text, so the next call renews before it lapses", async () => {
+    const storage = await grantStore();
+    const coordinator = new OAuthRefreshCoordinator();
+    const provider = await flow(storage, coordinator);
+    const server = tokenServer(() => Response.json({ ...bearer("access-new", "refresh-new"), expires_in: "3600" }));
+    const sentAt = Date.now();
+    await refresh(coordinator, provider, server.fetch);
+    const body = (await storedGrant(storage))?.body;
+    expect(body?.tokens?.expires_in).toBe(3600);
+    expect(body?.expiresAt).toBeGreaterThanOrEqual(sentAt + 3_600_000);
+    const later = await flow(storage, new OAuthRefreshCoordinator());
+    expect(later.renewalDue()).toBeUndefined();
+    expect(later.renewalDue(sentAt + 3_600_000)).toBe("access-new");
+  });
+});
+
 describe("a caller's wait on refresh preparation", () => {
   it("INV-7: starts no preparation read once its caller has left, and rejects with the caller's reason", async () => {
     const controller = new AbortController();

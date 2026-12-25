@@ -48,6 +48,11 @@ function sdkAcceptsOAuthTokens(value: unknown): boolean {
   return true;
 }
 
+function tokenLifetimeSeconds(value: unknown): number | undefined {
+  const seconds = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  return typeof seconds === "number" && seconds >= 0 && seconds * 1000 <= Number.MAX_SAFE_INTEGER ? seconds : undefined;
+}
+
 /**
  * A token response's byte bound, for a code exchange and a refresh alike. A
  * token response carries a few tokens and their metadata, a few KiB even with
@@ -265,8 +270,9 @@ const refreshResponseOutcomeNative = /* @__PURE__ */ registerAuth(
       }
       const parsed = (yield authCall(readRefreshResponse, [response, signal, false])) as unknown;
       if (sdkAcceptsOAuthTokens(parsed)) {
-        const { issuer: _ignored, ...tokens } = parsed as OAuthTokens;
-        return { tokens };
+        const { issuer: _ignored, expires_in, ...tokens } = parsed as OAuthTokens;
+        const lifetime = tokenLifetimeSeconds(expires_in);
+        return { tokens: lifetime === undefined ? tokens : { ...tokens, expires_in: lifetime } };
       }
       if (oauthErrorCode(parsed) !== undefined) {
         return {
