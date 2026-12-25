@@ -554,20 +554,24 @@ function liveStashCharges(raw: string | null, now: number): Effect.Effect<StashC
   });
 }
 
-type StashSwap<A> = { readonly status: "applied"; readonly result: A } | { readonly status: "exhausted" };
+type StashSwap<A> =
+  | { readonly status: "applied"; readonly result: A; readonly written?: string | null }
+  | { readonly status: "exhausted" };
 
 function swapStashLedger<A>(
   plan: (live: StashCharge[], now: number) => { readonly entries?: StashCharge[]; readonly result: A },
+  lastWritten?: string | null,
 ): Effect.Effect<StashSwap<A>, never, Storage> {
   return Effect.gen(function* () {
     const ledger = stashLedgerKeys.ledger;
+    const firstContended = lastWritten === undefined ? 1 : 2;
     for (let attempt = 0; attempt < STASH_LEDGER_ATTEMPTS; attempt++) {
-      if (attempt > 0) {
-        const window = Math.min(STASH_LEDGER_BACKOFF_CAP_MS, STASH_LEDGER_BACKOFF_MS * 2 ** (attempt - 1));
+      if (attempt >= firstContended) {
+        const window = Math.min(STASH_LEDGER_BACKOFF_CAP_MS, STASH_LEDGER_BACKOFF_MS * 2 ** (attempt - firstContended));
         yield* Effect.sleep(Duration.millis(Math.floor((yield* Random.next) * window) + 1));
       }
       const outcome = yield* Effect.gen(function* () {
-        const raw = yield* storageGet(ledger);
+        const raw = attempt === 0 && lastWritten !== undefined ? lastWritten : yield* storageGet(ledger);
         const now = yield* Clock.currentTimeMillis;
         const planned = plan(yield* liveStashCharges(raw, now), now);
         if (planned.entries !== undefined) {
@@ -575,6 +579,7 @@ function swapStashLedger<A>(
           const next = entries.length ? jsonCodec.encode({ v: 1, entries }) : null;
           const expiresAtMs = entries.reduce((latest, entry) => Math.max(latest, entry[2]), entries[0]?.[2] ?? now);
           if (!(yield* storageCompareAndSet(ledger, raw, next, { expiresAtMs }))) return undefined;
+          return { status: "applied", result: planned.result, written: next } as const;
         }
         return { status: "applied", result: planned.result } as const;
       }).pipe(Effect.catch(() => Effect.succeed(undefined)));
@@ -1607,16 +1612,19 @@ export class Registry implements RegistryView {
           const writeDeadline = deadline - ttlMs;
           const chunkExpiry = deadline - STASH_WRITE_TIMEOUT_MS;
           const owns = (entry: StashCharge) => entry[0] === charge;
-          const settle = swapStashLedger((live) =>
-            live.some((entry) => owns(entry) && entry[2] > chunkExpiry)
-              ? {
-                  entries: live.map((entry) =>
-                    owns(entry) ? [charge, bytes, Math.min(entry[2], chunkExpiry)] : entry,
-                  ),
-                  result: undefined,
-                }
-              : { result: undefined },
-          );
+          const settle = (lastWritten?: string | null) =>
+            swapStashLedger(
+              (live) =>
+                live.some((entry) => owns(entry) && entry[2] > chunkExpiry)
+                  ? {
+                      entries: live.map((entry) =>
+                        owns(entry) ? [charge, bytes, Math.min(entry[2], chunkExpiry)] : entry,
+                      ),
+                      result: undefined,
+                    }
+                  : { result: undefined },
+              lastWritten,
+            );
           let pendingWrite = false;
           const release = completeStash(
             Effect.gen(function* () {
@@ -1633,7 +1641,7 @@ export class Registry implements RegistryView {
                 );
                 if (released.status === "applied") return;
               }
-              yield* settle;
+              yield* settle();
             }),
           );
           const remaining = Math.max(0, writeDeadline - (yield* Clock.currentTimeMillis));
@@ -1671,7 +1679,7 @@ export class Registry implements RegistryView {
             Effect.onError(() => release.pipe(Effect.ignore)),
           );
           if (!written) yield* release;
-          else yield* completeStash(settle);
+          else yield* completeStash(settle(booking.written));
           return written;
         }).pipe(
           Effect.timeoutOrElse({ duration: Duration.millis(STASH_TIMEOUT_MS), orElse: () => Effect.succeed(false) }),

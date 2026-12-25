@@ -133,7 +133,7 @@ function counted(latencyMs = 0) {
 }
 
 describe("SQL stash batch budgets and faults", () => {
-  it("publishes 32 chunks in six trips with one trailing-chunk sweep", async () => {
+  it("publishes 32 chunks in five trips with one trailing-chunk sweep", async () => {
     const d1 = counted();
     const storage = d1.storage();
     await storage.get("warm");
@@ -147,8 +147,8 @@ describe("SQL stash batch budgets and faults", () => {
       ),
     ).toBe(true);
     report("32 chunk stash", d1.count);
-    expect(d1.count.roundTrips).toBe(6);
-    expect(d1.count.statements).toBe(40);
+    expect(d1.count.roundTrips).toBe(5);
+    expect(d1.count.statements).toBe(39);
     expect(d1.count.log.filter((line) => line.startsWith("batch(32)"))).toHaveLength(1);
     d1.db.close();
   });
