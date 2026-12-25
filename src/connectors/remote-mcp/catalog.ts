@@ -1,4 +1,4 @@
-import { authFlow, authCall, authInvoke, authMethod } from "../../auth/native.js";
+import { authCatch, authFlow, authCall, authInvoke, authMethod } from "../../auth/native.js";
 import { Client, SdkHttpError, specTypeSchemas, UnauthorizedError } from "@modelcontextprotocol/client";
 import type {
   CacheableRequestOptions,
@@ -114,6 +114,16 @@ export function remoteMcpCatalog(
             authFlow<ListToolsResult>(function* () {
               const before = toolPages;
               if (options?.cacheMode === "refresh") (yield authInvoke(cache, "captureFence", [])) as void;
+              else if (
+                options?.cacheMode !== "bypass" &&
+                params?.cursor === undefined &&
+                client.getServerCapabilities()?.tools
+              ) {
+                const fresh = (yield authCatch(authInvoke(cache, "freshTools", []), () => undefined)) as
+                  | ListToolsResult
+                  | undefined;
+                if (fresh) return fresh;
+              }
               let result: ListToolsResult;
               try {
                 result = (yield authCall(listTools, [params, options])) as ListToolsResult;

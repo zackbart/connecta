@@ -47,6 +47,23 @@ describe("validateToolInput", () => {
     expect(JSON.stringify(err?.validation)).not.toContain("also-secret");
   });
 
+  it("enforces a schema that is frozen throughout or only in part, and leaves it as it was", () => {
+    const { logger, warnings } = spyLogger();
+    const id = Object.freeze({ type: "string" });
+    const partly = { type: "object", properties: { id }, required: ["id"] };
+    const throughout = Object.freeze({
+      type: "object",
+      properties: Object.freeze({ id }),
+      required: Object.freeze(["id"]),
+    });
+    for (const schema of [partly, throughout] as unknown as JsonSchema[]) {
+      expect(validateToolInput(schema, { id: 5 }, { address: "crm.read_note", logger })?.code).toBe("invalid_args");
+      expect(validateToolInput(schema, { id: "a" }, { address: "crm.read_note", logger })).toBeNull();
+      expect(schemaExample(schema).example).toEqual({ id: "<id>" });
+    }
+    expect(warnings()).toEqual([]);
+  });
+
   it("preserves independent enum and false-schema failures across allOf", () => {
     const schema: JsonSchema = {
       type: "object",

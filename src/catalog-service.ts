@@ -3,7 +3,7 @@ import { traceFor } from "./timing-trace.js";
 import { utf8Length } from "./bytes.js";
 import { catalogOwnerPartition } from "./catalog-policy.js";
 import { registerAuthMethod } from "./auth/native.js";
-import { META_ROUTES, routeToolInPlace } from "./agent-routes.js";
+import { META_ROUTES, rewordsTools, routeToolInPlace } from "./agent-routes.js";
 import { readProgramRefuses } from "./tool-safety.js";
 import type { AgentRouteNames } from "./types.js";
 import { withAuthorizationHandoffEffect } from "./authorization-handoff.js";
@@ -17,7 +17,7 @@ import {
   type CatalogStaleness,
 } from "./catalog-freshness.js";
 import { retainedCatalogIdentity, STALE_FALLBACK_MS } from "./catalog-cache.js";
-import { cloneTool } from "./tool-safety.js";
+import { cloneTool, snapshotTool } from "./tool-safety.js";
 import { hasControlCharacters } from "./tool-name.js";
 import { Deferred, Effect, Result, Semaphore } from "effect";
 import {
@@ -1236,15 +1236,7 @@ export class CatalogService {
               0,
               tools.length,
             );
-            const connector = this.registry.getConnector(id);
-            return carryCatalogFreshness(
-              tools,
-              tools.map((tool) => {
-                const copy = cloneTool(tool);
-                routeToolInPlace(connector, copy, this.routes);
-                return copy;
-              }),
-            );
+            return carryCatalogFreshness(tools, this.routedTools(this.registry.getConnector(id), tools));
           }),
           Effect.tapError((failure) =>
             Effect.sync(() => {
@@ -1264,6 +1256,15 @@ export class CatalogService {
     const retained = { identity, read: started, settled: false };
     this.catalogs.set(id, retained);
     return retained;
+  }
+
+  private routedTools(connector: Connector | undefined, tools: readonly ToolDef[]): ToolDef[] {
+    if (!rewordsTools(connector, this.routes)) return tools.map(snapshotTool);
+    return tools.map((tool) => {
+      const copy = cloneTool(tool);
+      routeToolInPlace(connector, copy, this.routes);
+      return copy;
+    });
   }
 
   private servesWrite(connector: Connector | undefined, toolName: string): boolean {
@@ -1338,10 +1339,11 @@ export class CatalogService {
       return undefined;
     }
     if (!tools) return undefined;
-    const connector = this.registry.getConnector(id);
-    for (const tool of tools) routeToolInPlace(connector, tool, this.routes);
     return this.searchView(
-      markCatalogStale(tools, { ...failure, ageMs: Math.max(0, Date.now() - peek.fetchedAt) }),
+      markCatalogStale(this.routedTools(this.registry.getConnector(id), tools), {
+        ...failure,
+        ageMs: Math.max(0, Date.now() - peek.fetchedAt),
+      }),
       "all",
     );
   }
@@ -1805,7 +1807,7 @@ export class CatalogService {
             results.map((result, index) => {
               const connector = visible[index]!;
               return Result.isSuccess(result)
-                ? { connector, tools: carryCatalogFreshness(result.success, result.success.map(cloneTool)) }
+                ? { connector, tools: carryCatalogFreshness(result.success, result.success.map(snapshotTool)) }
                 : { connector, error: result.failure };
             }),
         );

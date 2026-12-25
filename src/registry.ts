@@ -96,10 +96,13 @@ import {
   stashLedgerKeys,
 } from "./storage/keys.js";
 import { assertStaticToolNames, hasControlCharacters, keyPath, quotedForLogLine } from "./tool-name.js";
+import { deepFreeze, isImmutable, sameData } from "./immutable-data.js";
 import { assertListedHeaderDeclarations, hasInvalidHeaderDeclaration } from "./header-declarations.js";
 import {
   carryToolClassification,
   classifyTool,
+  snapshotTool,
+  sourceClassification,
   sourceDeclaresWrite,
   type ClassificationOverride,
 } from "./tool-safety.js";
@@ -195,15 +198,45 @@ export function resolveMaxResultBytes(value: number | undefined, inherited: numb
   return value !== undefined && isValidMaxResultBytes(value) ? value : inherited;
 }
 
-function frozenFacts(tools: ToolDef[]): ToolDef[] {
-  const pending: unknown[] = [tools];
-  while (pending.length > 0) {
-    const value = pending.pop();
-    if (typeof value !== "object" || value === null || Object.isFrozen(value)) continue;
-    Object.freeze(value);
-    for (const item of Object.values(value)) pending.push(item);
-  }
-  return tools;
+const staticCatalogs = new WeakMap<readonly ToolDef[], ToolDef[]>();
+
+function sameTools(live: readonly ToolDef[], copy: readonly ToolDef[]): boolean {
+  return (
+    sameData(live, copy) &&
+    live.every(
+      (tool, index) =>
+        sourceClassification(tool) === sourceClassification(copy[index]!) &&
+        sourceDeclaresWrite(tool) === sourceDeclaresWrite(copy[index]!),
+    )
+  );
+}
+
+function staticFacts(tools: readonly ToolDef[]): ToolDef[] {
+  const known = staticCatalogs.get(tools);
+  if (known && (isImmutable(tools) || sameTools(tools, known))) return known;
+  const facts = tools.map((tool) => deepFreeze(snapshotTool(tool)));
+  staticCatalogs.set(tools, markCatalogFreshness(facts, Infinity));
+  return facts;
+}
+
+const acceptedCatalogs = new WeakMap<readonly ToolDef[], readonly ToolDef[]>();
+
+function acceptedFacts(listed: readonly ToolDef[], redacted: readonly ToolDef[]): ToolDef[] {
+  const shared = redacted === listed;
+  const known = shared ? acceptedCatalogs.get(listed) : undefined;
+  if (known) return [...known];
+  const facts = redacted.map(({ classification: _ignored, ...fact }): ToolDef => fact);
+  if (
+    facts.length > MAX_CATALOG_TOOLS ||
+    encoder.encode(JSON.stringify(facts)).byteLength > MAX_SERIALIZED_CATALOG_BYTES
+  )
+    throw new ConnectorCallError("connector_call_failed", "Downstream catalog exceeds the complete-catalog ceiling.", {
+      retryable: false,
+    });
+  assertListedHeaderDeclarations(facts);
+  const accepted = facts.map((fact) => deepFreeze(snapshotTool(fact)));
+  if (shared && isImmutable(listed)) acceptedCatalogs.set(listed, accepted);
+  return accepted;
 }
 
 export interface RegistryOptions {
@@ -1230,7 +1263,7 @@ export class Registry implements RegistryView {
     return Effect.gen({ self: this }, function* () {
       const connector = this.connectors.get(id);
       if (!connector) throw new Error(`Unknown connector "${id}"`);
-      if (connector.staticTools) return markCatalogFreshness(connector.staticTools, Infinity);
+      if (connector.staticTools) return staticFacts(connector.staticTools);
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
       if (live) setViewService(ctx, LiveCatalogListing, true);
       yield* attachForwardedCredential(ctx, connector);
@@ -1270,21 +1303,7 @@ export class Registry implements RegistryView {
         ),
       );
       const stored = catalogFetchedAt(ctx) === undefined;
-      const tools = redactCatalog(ctx, listed, stored ? "store" : "reuse").map(
-        ({ classification: _ignored, ...fact }) => fact,
-      );
-      if (
-        tools.length > MAX_CATALOG_TOOLS ||
-        encoder.encode(JSON.stringify(tools)).byteLength > MAX_SERIALIZED_CATALOG_BYTES
-      ) {
-        throw new ConnectorCallError(
-          "connector_call_failed",
-          "Downstream catalog exceeds the complete-catalog ceiling.",
-          { retryable: false },
-        );
-      }
-      assertListedHeaderDeclarations(tools);
-      const facts = frozenFacts(structuredClone(tools));
+      const facts = acceptedFacts(listed, redactCatalog(ctx, listed, stored ? "store" : "reuse"));
       const accepted = this.acceptToolNames(facts);
       if (stored) {
         for (const observe of [
@@ -1391,10 +1410,14 @@ export class Registry implements RegistryView {
           : yield* authCall<ConnectorCatalogPeek | undefined>(customCatalogPeek, [ctx, id]);
       if (!peek) return undefined;
       const listing = () => {
-        if (peek.tools.some((tool) => hasInvalidHeaderDeclaration(tool.inputSchema))) return undefined;
-        const facts = redactCatalog(ctx, peek.tools).map(({ classification: _ignored, ...fact }) => fact);
+        if (
+          !acceptedCatalogs.has(peek.tools) &&
+          peek.tools.some((tool) => hasInvalidHeaderDeclaration(tool.inputSchema))
+        )
+          return undefined;
+        const facts = acceptedFacts(peek.tools, redactCatalog(ctx, peek.tools));
         const overrides = this.classification[id];
-        return this.acceptToolNames(frozenFacts(structuredClone(facts)))
+        return this.acceptToolNames(facts)
           .filter((tool) => overrides?.[tool.name] !== "hidden")
           .map((tool) => this.publishTool(id, tool));
       };
@@ -1445,12 +1468,12 @@ export class Registry implements RegistryView {
     return carryToolClassification(
       tool,
       {
-        ...structuredClone(tool),
+        ...snapshotTool(tool),
         classification,
         ...(override !== undefined
           ? {
               annotations: {
-                ...structuredClone(tool.annotations),
+                ...tool.annotations,
                 readOnlyHint: override !== "hidden" && classification === "read",
                 destructiveHint: override !== "hidden" && classification === "write",
               },
