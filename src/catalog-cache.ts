@@ -862,7 +862,7 @@ export function catalogClientOptions(
     completeCatalogRefresh: (result: ListToolsResult) => Promise<CompletedCatalogRefresh | undefined>;
     withListing: <T>(ctx: ConnectorContext, read: () => Promise<T>, bound?: Partial<ListingBinding>) => Promise<T>;
     currentContext: () => ConnectorContext;
-    fallbackTools: () => Promise<ListToolsResult | undefined>;
+    fallbackTools: (fresh?: CacheEntry) => Promise<ListToolsResult | undefined>;
     cachedTools: (ctx: ConnectorContext) => Promise<ListToolsResult | undefined>;
     peekTools: (ctx: ConnectorContext, serverIdentity?: string) => Promise<CatalogPeekEntry | undefined>;
     bindListing: (
@@ -1779,9 +1779,11 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           }
         }),
       );
-      const fallbackTools = requestOwnerMethod(() =>
+      const fallbackTools = requestOwnerMethod((fresh?: CacheEntry) =>
         authFlow<ListToolsResult | undefined>(function* () {
           const operation = capture();
+          if (fresh)
+            return ((yield authCall(staleAllowed, [operation])) as boolean) ? servedListings.get(fresh) : undefined;
           if (
             !staleTools ||
             !((yield authCall(staleAllowed, [operation])) as boolean) ||
@@ -1997,8 +1999,8 @@ const customCatalogFallbackNative = /* @__PURE__ */ registerAuth(
         ctx,
         authMethod(() =>
           authFlow<ToolDef[] | undefined>(function* () {
-            (yield authInvoke(cache.responseCacheStore!, "get", [key])) as CacheEntry | undefined;
-            return ((yield authInvoke(cache, "fallbackTools", [])) as ListToolsResult | undefined)?.tools as
+            const fresh = (yield authInvoke(cache.responseCacheStore!, "get", [key])) as CacheEntry | undefined;
+            return ((yield authInvoke(cache, "fallbackTools", [fresh])) as ListToolsResult | undefined)?.tools as
               | ToolDef[]
               | undefined;
           }),

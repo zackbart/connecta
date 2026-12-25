@@ -3451,16 +3451,18 @@ describe("stale catalog listing", NODE, () => {
         ],
         { storage: store, logger: silentLogger, credentialVault: vault },
       );
-      const view = root.scoped({
-        connectorIds: [id],
-        principalKey: "a",
-        caller: {
-          identity: { actor: { kind: "human", id: "a", namespace: "test" }, interactive: true },
-          authenticated: true,
-          pool: "one",
-        },
-      });
-      const list = () => view.getTools(id, BASE, {});
+      const viewFor = (principalKey: string) =>
+        root.scoped({
+          connectorIds: [id],
+          principalKey,
+          caller: {
+            identity: { actor: { kind: "human", id: principalKey, namespace: "test" }, interactive: true },
+            authenticated: true,
+            pool: "one",
+          },
+        });
+      const view = viewFor("a");
+      const list = (from = view) => from.getTools(id, BASE, {});
       const hungSearch = async () => {
         const before = answer;
         answer = () => new Promise<never>(() => undefined);
@@ -3484,14 +3486,25 @@ describe("stale catalog listing", NODE, () => {
         };
         return { started: started.promise, release: () => released.resolve() };
       };
+      const unavailableNext = async (from = view, before: () => void = () => undefined) => {
+        const outage = holdNext(async () => {
+          before();
+          throw new ConnectorCallError("unavailable", "Down.");
+        });
+        outage.release();
+        return list(from);
+      };
       return {
         id,
+        store,
         vault,
         tools,
         denied,
+        viewFor,
         list,
         hungSearch,
         holdNext,
+        unavailableNext,
         refuseNext: () => {
           const healthy = answer;
           answer = async () => {
@@ -3525,6 +3538,51 @@ describe("stale catalog listing", NODE, () => {
       const restored = await f.hungSearch();
       expect(restored.entries).toHaveLength(1);
       expect(restored.catalogErrors[0]).toMatchObject({ stale: true });
+    });
+
+    it("INV-8: an unavailable custom connector lists its fresh retained catalog, then its stale one for five minutes", async () => {
+      const f = await customFixture();
+      await expect(f.unavailableNext()).rejects.toMatchObject({ code: "unavailable" });
+      const time = clock();
+      await f.list();
+      expect((await f.unavailableNext()).map(({ name }) => name)).toEqual(["read"]);
+      time.now += 300_000;
+      expect((await f.unavailableNext()).map(({ name }) => name)).toEqual(["read"]);
+      time.now += 300_000;
+      await expect(f.unavailableNext()).rejects.toMatchObject({ code: "unavailable" });
+    });
+
+    it("INV-5: a fresh custom fallback never crosses to another caller or credential", async () => {
+      const f = await customFixture();
+      await f.list();
+      await expect(f.unavailableNext(f.viewFor("b"))).rejects.toMatchObject({ code: "unavailable" });
+      await f.vault.set(f.id, TOKEN_B, "operator");
+      await expect(f.unavailableNext()).rejects.toMatchObject({ code: "unavailable" });
+      await f.vault.set(f.id, TOKEN_A, "operator");
+      expect(await f.unavailableNext()).toHaveLength(1);
+    });
+
+    it("INV-5 INV-8: a refusal retires the fresh custom fallback, even one that lands while it is read", async () => {
+      const f = await customFixture();
+      await f.list();
+      const before = new Set(await f.store.list("response-cache:"));
+      f.refuseNext();
+      await expect(f.list()).rejects.toMatchObject({ code: "provider_permission_denied" });
+      await expect(f.unavailableNext()).rejects.toMatchObject({ code: "unavailable" });
+      const fence = (await f.store.list("response-cache:")).find((key) => !before.has(key))!;
+      await f.list();
+      expect(await f.unavailableNext()).toHaveLength(1);
+      const get = f.store.get.bind(f.store);
+      const fenceReads: (string | null)[] = [];
+      const landed = async (key: string) => {
+        const value = await get(key);
+        if (key === fence && fenceReads.push(value) === 1) await f.store.set(fence, "refused");
+        return value;
+      };
+      await expect(
+        f.unavailableNext(undefined, () => void vi.spyOn(f.store, "get").mockImplementation(landed)),
+      ).rejects.toMatchObject({ code: "unavailable" });
+      expect(fenceReads).toEqual([null, "refused"]);
     });
 
     it("INV-5: a custom refusal with an unchanged credential fences only that credential", async () => {
