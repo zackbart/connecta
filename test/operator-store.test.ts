@@ -1827,6 +1827,8 @@ describe("cached admission and scoped observations (#1113)", () => {
     toolCount: 0,
     overlay: { id, status, tools: [], catalogAgeMs: 17, lastCall: null },
   });
+  const untilAborted = (_path: string, init: RequestInit) =>
+    new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
   async function ready(connectorIds = ids) {
     const loaded = await loadStore({ id: "a", getToken: async () => "token" });
     loaded.declare(connectorIds);
@@ -2397,8 +2399,6 @@ describe("cached admission and scoped observations (#1113)", () => {
 
   it("leaving a connector mid-read shows no failure, puts its status back and reads it again, while a timed-out read still fails", async () => {
     const { store, controller, fetchMock, paths } = await ready();
-    const stall = (_path: string, init: RequestInit) =>
-      new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
     const deadlines: AbortController[] = [];
     const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
       const deadline = new AbortController();
@@ -2416,7 +2416,7 @@ describe("cached admission and scoped observations (#1113)", () => {
     };
     vi.useFakeTimers();
     paths.length = 0;
-    fetchMock.mockImplementation(stall);
+    fetchMock.mockImplementation(untilAborted);
     const left = store.refreshConnector("crm");
     await vi.advanceTimersByTimeAsync(0);
     expect(shown()).toEqual({ detail: "loading", live: "ok", failure: undefined });
@@ -2428,12 +2428,88 @@ describe("cached admission and scoped observations (#1113)", () => {
     expect(paths).toEqual(["/ui/connectors/crm", "/ui/connectors/crm"]);
     expect(shown()).toEqual({ detail: "auth_required", live: "auth_required", failure: undefined });
 
-    fetchMock.mockImplementation(stall);
+    fetchMock.mockImplementation(untilAborted);
     const timedOut = store.refreshConnector("crm");
     await vi.advanceTimersByTimeAsync(0);
     deadlines.at(-1)!.abort(new DOMException("The operation timed out.", "TimeoutError"));
     await timedOut;
     expect(shown()).toEqual({ detail: "error", live: "error", failure: "network" });
+  });
+
+  it("leaving during a retry of a failed read puts the browser's failure back, until a read succeeds", async () => {
+    const { store, controller, fetchMock } = await ready();
+    const shown = () => ({
+      detail: store.getState().data!.connectors.find((c) => c.id === "crm")!.status,
+      failure: store.getState().connectorFailures.crm,
+    });
+    const retryThenLeave = async () => {
+      fetchMock.mockImplementation(untilAborted);
+      const left = store.refreshConnector("crm");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toEqual({ detail: "loading", failure: undefined });
+      Effect.runSync(controller.stopConnectorReads("crm"));
+      await left;
+    };
+    vi.useFakeTimers();
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await store.refreshConnector("crm");
+    expect(shown()).toEqual({ detail: "error", failure: "network" });
+    await retryThenLeave();
+    expect(shown()).toEqual({ detail: "error", failure: "network" });
+    fetchMock.mockImplementation(async () => Response.json(row("crm")));
+    await store.refreshConnector("crm");
+    expect(shown()).toEqual({ detail: "ok", failure: undefined });
+    await retryThenLeave();
+    expect(shown()).toEqual({ detail: "ok", failure: undefined });
+  });
+
+  it("reads a connector again when opening it stops a page refresh that had replaced the first load", async () => {
+    const loaded = await loadStore({ id: "a", getToken: async () => "token" });
+    const { store, fetchMock, paths } = loaded;
+    loaded.declare(ids);
+    loaded.configMock.mockImplementation(async () => Response.json(v2(ids.map((id) => ({ id })))));
+    const stored = (id: string) => {
+      const base = row(id);
+      return Response.json({ ...base, observedAgeMs: 1_000, overlay: { ...base.overlay, observedAgeMs: 1_000 } });
+    };
+    const crmStored = deferred<Response>();
+    const ticketsLive = deferred<Response>();
+    let stalled = true;
+    fetchMock.mockImplementation(async (path: string, init: RequestInit, requested?: string) => {
+      if (path === "/ui/data")
+        return Response.json({ ...uiData("operator"), connectors: ids.map((id) => row(id, "loading")) });
+      const id = path.split("/").at(-1)!;
+      if (requested?.endsWith("?observation=stored")) return id === "crm" ? crmStored.promise : stored(id);
+      if (stalled && id === "crm") return untilAborted(path, init);
+      if (stalled && id === "tickets") return ticketsLive.promise;
+      return Response.json(row(id));
+    });
+    const shown = (id: string) => {
+      const { data, contract } = store.getState();
+      const live = contract?.live.connectors.find((c) => c.id === id);
+      return {
+        detail: data?.connectors.find((c) => c.id === id)?.status,
+        live: live && (live.observedAt === undefined ? "live" : "stored"),
+      };
+    };
+    vi.useFakeTimers();
+    void store.boot();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown("crm")).toEqual({ detail: "loading", live: undefined });
+    expect(shown("tickets")).toEqual({ detail: "ok", live: "stored" });
+    void store.loadOperatorContract();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(paths.filter((path) => path === "/ui/connectors/crm")).toHaveLength(2);
+    await store.routeChanged("/connectors/crm");
+    stalled = false;
+    crmStored.resolve(stored("crm"));
+    ticketsLive.resolve(Response.json(row("tickets")));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(shown("crm")).toEqual({ detail: "ok", live: "live" });
+    expect(shown("tickets")).toEqual({ detail: "ok", live: "live" });
+    const settled = paths.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(paths).toHaveLength(settled);
   });
 
   it("polls concurrent OAuth returns independently and never reads config or healthy siblings", async () => {
