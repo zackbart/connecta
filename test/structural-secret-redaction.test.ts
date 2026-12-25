@@ -520,6 +520,43 @@ it.each(["id", "cat", "a"])(
   },
 );
 
+it.each([
+  ["Basic", "Zoë-Ünï", 1],
+  ["Basic", "Zoë-Ünï-42", 0],
+  ["Bearer", "Zoë-Ünï", 1],
+  ["Bearer", "Zoë-Ünï-42", 0],
+])("INV-6: a non-ASCII %s secret %s is measured in characters, not bytes", (scheme, secret, warnings) => {
+  const warn = vi.fn();
+  const utf8Bytes = (text: string) => String.fromCharCode(...new TextEncoder().encode(text));
+  const value = scheme === "Basic" ? btoa(utf8Bytes(`svc:${secret}`)) : utf8Bytes(secret);
+  remoteMcp("measured", {
+    url: "https://downstream.test/mcp",
+    logger: { ...logger, warn },
+    auth: { type: "headers", headers: { Authorization: `${scheme} ${value}` } },
+  });
+  expect(warn).toHaveBeenCalledTimes(warnings);
+});
+
+it.each([
+  ["Bearer Basic", btoa("svc:hunter2"), 1],
+  ["ApiKey Basic", btoa("svc:hunter2"), 1],
+  ["Bearer Basic", btoa("svc:hunter2-long"), 0],
+  ["Basic", btoa("svc:~~?>?").replace(/\+/g, "-").replace(/\//g, "_"), 1],
+  ["Bearer Basic", btoa("svc:~~?>?").replace(/\+/g, "-").replace(/\//g, "_"), 1],
+  ["  Bearer Basic", btoa("svc:hunter2"), 1],
+  ["\tBasic", btoa("svc:hunter2-long"), 0],
+  ["Bearer", " hunter2 ", 1],
+  ["Bearer", "\xa0hunter2", 0],
+])("INV-6: a %s value %s is measured by the password it carries", (scheme, value, warnings) => {
+  const warn = vi.fn();
+  remoteMcp("measured", {
+    url: "https://downstream.test/mcp",
+    logger: { ...logger, warn },
+    auth: { type: "headers", headers: { Authorization: `${scheme} ${value}` } },
+  });
+  expect(warn).toHaveBeenCalledTimes(warnings);
+});
+
 it.each(["remote", "api"])(
   "INV-6: configured %s static client secrets warn once without a value and can start consent",
   async (kind) => {

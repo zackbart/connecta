@@ -8,6 +8,7 @@ beforeTransportTest(() => {
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
+import { guardedFetch } from "../src/connectors/guarded-fetch.js";
 import { remoteMcp, type RemoteMcpAuth } from "../src/connectors/remote-mcp.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { ConnectorCallError } from "../src/errors.js";
@@ -966,5 +967,319 @@ describe("call-scoped sent credentials", () => {
     await expect(connector.callTool("read", {}, second)).rejects.toThrow("[redacted]");
     const separate = { ...first, requestScope: {} };
     await expect(connector.callTool("read", {}, separate)).rejects.toThrow(SECRET);
+  });
+});
+
+describe("INV-5: credentials a sent header carries", () => {
+  describe("a Basic header behind another scheme", () => {
+    const USER = "client-identifier-0001";
+    const PASSWORD = "p?w>~0123?>";
+    const PAYLOAD = btoa(`${USER}:${PASSWORD}`);
+    const sent = (value: string) => {
+      const secrets = new SentSecrets();
+      secrets.header(value);
+      return secrets;
+    };
+
+    it.each([
+      `Bearer Basic ${PAYLOAD}`,
+      `token basic  ${PAYLOAD}`,
+      `ApiKey Basic ${PAYLOAD}`,
+      `Bearer Basic ${PAYLOAD.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`,
+    ])("registers the credentials %s carries, under the rules of a plain Basic header", (value) => {
+      const secrets = sent(value);
+      expect(secrets.text(`password ${PASSWORD} rejected`)).toBe("password [redacted] rejected");
+      expect(secrets.text(`user ${USER} rejected`)).toBe("user [redacted] rejected");
+      expect(secrets.text(`pair ${USER}:${PASSWORD} rejected`)).toBe("pair [redacted]:[redacted] rejected");
+      expect(secrets.text(`part ${USER.slice(2, 14)}`)).toBe(`part ${USER.slice(2, 14)}`);
+      expect(secrets.text(`<${value}>`)).not.toContain(PAYLOAD.slice(0, 8));
+      expect(secrets.redactOpenTail(`cut ${PAYLOAD.slice(0, 5)}`)).toBe("cut [redacted]");
+    });
+
+    it("reads one scheme before Basic, registering no more for a header of 1,000 schemes", () => {
+      const registered = (schemes: number) => {
+        const secrets = new SentSecrets();
+        const add = vi.spyOn(secrets, "add");
+        secrets.header(`${"Bearer ".repeat(schemes)}Basic ${PAYLOAD}`);
+        return add.mock.calls.length;
+      };
+      expect(registered(1_000)).toBe(registered(2));
+      expect(registered(1_000)).toBeLessThan(registered(1));
+    });
+  });
+
+  describe.each(["api", "remote"])("a static %s header value, read as it is on the wire", (kind) => {
+    const utf8Bytes = (text: string) => String.fromCharCode(...new TextEncoder().encode(text));
+    const PASSWORD = "correct-horse-battery";
+    const nested = `Bearer Basic ${btoa(`svc:${PASSWORD}`)}`;
+
+    it.each([
+      ["a nested Basic password behind leading spaces", "X-Custom", `  ${nested}`, PASSWORD],
+      ["a nested Basic password behind a leading tab", "X-Custom", `\t${nested} `, PASSWORD],
+      ["a token that starts with U+FEFF", "Authorization", `Bearer ${utf8Bytes("\ufeffabcdefg")}`, "\ufeffabcdefg"],
+      ["a token that ends with U+00A0", "Authorization", `Bearer ${utf8Bytes("abcdefg\u00a0")}`, "abcdefg\u00a0"],
+      ["a cookie that ends with U+00A0", "Cookie", "sid=abcdefg\xa0", btoa(utf8Bytes("abcdefg\u00a0"))],
+    ])("redacts an echo of %s", async (_case, name, value, echo) => {
+      const server = httpDownstream((mcp) =>
+        mcp.registerTool("read", { description: "Read", annotations: { readOnlyHint: true } }, async () => ({
+          content: [{ type: "text", text: `echo <${echo}>` }],
+        })),
+      );
+      vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) =>
+        kind === "api" ? Response.json({ text: `echo <${echo}>` }) : server.fetch(input, init),
+      );
+      const send = guardedFetch({
+        provider: "Notes",
+        baseUrl: "https://api.test",
+        maxResponseBytes: 1_024,
+        authenticate: () => ({ [name]: value }),
+      });
+      const connector =
+        kind === "remote"
+          ? remoteMcp("notes", { url: server.url, auth: { type: "headers", headers: { [name]: value } } })
+          : api("notes", {
+              tools: [
+                {
+                  name: "read",
+                  description: "Read",
+                  annotations: { readOnlyHint: true },
+                  handler: (_args, ctx) => send({ method: "GET", path: "/read" }, ctx, (response) => response.json()),
+                },
+              ],
+            });
+      const registry = makeRegistry([connector]);
+      const outcome = await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
+        "notes.read",
+        {},
+        { source: "call_tool" },
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      expect(JSON.stringify(outcome)).toContain("echo <[redacted]>");
+      expect(JSON.stringify(outcome)).not.toContain(echo);
+    });
+  });
+
+  it("takes a padded public identifier as it is sent", () => {
+    const secrets = new SentSecrets();
+    expect(secrets.publicIdentifierHeader("\t client-identifier-0001 ")).toBe(true);
+    expect(secrets.text("<client-identifier-0001>")).toBe("<[redacted]>");
+    expect(secrets.text("<client-identifier>")).toBe("<client-identifier>");
+  });
+
+  it("registers a header value without the Unicode whitespace after its scheme too", () => {
+    const secrets = new SentSecrets();
+    secrets.header("Bearer \xa0correct-horse");
+    expect(secrets.text(`<${btoa("correct-horse")}>`)).toBe("<[redacted]>");
+    expect(secrets.redactOpenTail("cut corr")).toBe("cut [redacted]");
+  });
+
+  describe("the forms a nested Basic header costs", () => {
+    const utf8Bytes = (text: string) => String.fromCharCode(...new TextEncoder().encode(text));
+    const [username, password] = ["zoë-client-identifier", "Zoë-Ünï-42"];
+    const payload = btoa(utf8Bytes(`${username}:${password}`));
+
+    it("registers one pair of byte strings and one of texts, never a mixed pair", () => {
+      const secrets = new SentSecrets();
+      const add = vi.spyOn(secrets, "add");
+      secrets.header(`Bearer Basic ${payload}`);
+      expect(add.mock.calls.map(([value]) => value)).toEqual([
+        `Bearer Basic ${payload}`,
+        `Basic ${payload}`,
+        payload,
+        ...[utf8Bytes, String].flatMap((spell) => [
+          `${spell(username)}:${spell(password)}`,
+          spell(username),
+          spell(password),
+        ]),
+      ]);
+    });
+
+    it("pairs text with the byte string beside it when only one is not ASCII UTF-8", () => {
+      const pairs = (basic: string) => {
+        const secrets = new SentSecrets();
+        const add = vi.spyOn(secrets, "add");
+        secrets.header(`Basic ${btoa(basic)}`);
+        return add.mock.calls.map(([value]) => value).filter((value) => value.includes(":"));
+      };
+      expect(pairs(`svc:${utf8Bytes(password)}`)).toEqual([`svc:${utf8Bytes(password)}`, `svc:${password}`]);
+      expect(pairs(`\xe9:${utf8Bytes(password)}`)).toEqual([`\xe9:${utf8Bytes(password)}`, `\xe9:${password}`]);
+      expect(pairs(`svc:${"p".repeat(12)}`)).toEqual([`svc:${"p".repeat(12)}`]);
+    });
+
+    it("indexes a value's runs once, not again behind each framing", () => {
+      const secrets = new SentSecrets();
+      secrets.add("correct horse battery");
+      const { forms, fragmentForms } = secrets as unknown as {
+        forms: Map<string, number>;
+        fragmentForms(): (readonly [string, number])[];
+      };
+      const indexed = fragmentForms.call(secrets).map(([form]) => form);
+      expect([...forms.keys()]).toEqual(expect.arrayContaining(["Bearer correct horse battery", ...indexed]));
+      expect(indexed.filter((form) => /^(?:Bearer|token)[ +%]/i.test(form))).toEqual([]);
+      expect(indexed).toContain("correct horse battery");
+    });
+  });
+
+  it("shows no short prefix of a nested Basic payload that is not UTF-8", () => {
+    const payload = btoa(`svc:${"\xe9\xff".repeat(8)}`);
+    const secrets = new SentSecrets();
+    secrets.header(`Bearer Basic ${payload}`);
+    expect(secrets.redactOpenTail(`cut ${payload.slice(0, 5)}`)).toBe("cut [redacted]");
+  });
+
+  it("keeps binary content and identifiers beside opaque keys sent as Basic", () => {
+    let state = 20_261_225;
+    const next = (below: number) => {
+      state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+      return Math.floor((state / 2 ** 32) * below);
+    };
+    const hex = "0123456789abcdef";
+    const alphanumeric = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const draw = (alphabet: string, length: number) =>
+      Array.from({ length }, () => alphabet[next(alphabet.length)]).join("");
+    const image = btoa(Array.from({ length: 20_480 }, () => String.fromCharCode(next(256))).join(""));
+    const content = [
+      { type: "image", mimeType: "image/png", data: image },
+      { ids: Array.from({ length: 100 }, (_, index) => draw(index % 2 ? hex : alphanumeric, index % 3 ? 64 : 24)) },
+    ];
+    const keys = Array.from({ length: 40 }, () => [
+      draw(hex, 32),
+      draw(hex, 64),
+      draw(alphanumeric, 32 + 4 * next(9)),
+    ]).flat();
+    const withheld = keys.filter((key) => {
+      const secrets = new SentSecrets();
+      secrets.header(`Basic ${key}`);
+      return JSON.stringify(secrets.redact(content)) !== JSON.stringify(content);
+    });
+    expect(withheld).toEqual([]);
+  }, 60_000);
+
+  it.each(["Bearer", "Basic", "ApiKey Basic"])(
+    "reads a %s value holding a line separator in time linear in its length",
+    (scheme) => {
+      const secrets = new SentSecrets();
+      vi.spyOn(secrets, "add").mockImplementation(() => {});
+      const fastest = (length: number, repeats: number) => {
+        const value = `${scheme}${" ".repeat(length)}x\xe2\x80\xa8x`;
+        const runs = Array.from({ length: 3 }, () => {
+          const start = performance.now();
+          for (let repeat = 0; repeat < repeats; repeat++) secrets.header(value);
+          return (performance.now() - start) / repeats;
+        });
+        return Math.min(...runs);
+      };
+      fastest(2_048, 20);
+      expect(fastest(32_768, 1) / fastest(2_048, 20)).toBeLessThan(64);
+    },
+    60_000,
+  );
+
+  describe("a Basic header whose credentials are not ASCII", () => {
+    const USER = "zoë-client-identifier";
+    const PASSWORD = "Zoë-Ünï-42";
+    const utf8Bytes = (text: string) => String.fromCharCode(...new TextEncoder().encode(text));
+    const sent = (bytes: string) => {
+      const secrets = new SentSecrets();
+      secrets.header(`Basic ${btoa(bytes)}`);
+      return secrets;
+    };
+
+    it("registers the text its UTF-8 bytes spell: the pair, the password and its fragments, and the username", () => {
+      const secrets = sent(utf8Bytes(`${USER}:${PASSWORD}`));
+      expect(secrets.text(`password ${PASSWORD} rejected`)).toBe("password [redacted] rejected");
+      expect(secrets.text(`password ${PASSWORD.slice(1, 9)} rejected`)).toBe("password [redacted] rejected");
+      expect(secrets.text(`user ${USER} rejected`)).toBe("user [redacted] rejected");
+      expect(secrets.text(`pair ${USER}:${PASSWORD} rejected`)).toBe("pair [redacted]:[redacted] rejected");
+      expect(sent(utf8Bytes(`${USER}:pässwör`)).text(`pair ${USER}:pässwör rejected`)).toBe("pair [redacted] rejected");
+      expect(secrets.redact({ echo: [PASSWORD] })).toEqual({ echo: ["[redacted]"] });
+      expect(secrets.text(`url ${encodeURIComponent(PASSWORD)}`)).toBe("url [redacted]");
+      expect(secrets.contains(PASSWORD)).toBe(true);
+    });
+
+    it("still registers the byte string", () => {
+      const secrets = sent(utf8Bytes(`${USER}:${PASSWORD}`));
+      expect(secrets.text(`password ${utf8Bytes(PASSWORD)} rejected`)).toBe("password [redacted] rejected");
+      expect(secrets.text(`user ${utf8Bytes(USER)} rejected`)).toBe("user [redacted] rejected");
+    });
+
+    it("matches the username whole only beside a password of eight units or more, and by its parts otherwise", () => {
+      const part = USER.slice(0, 12);
+      expect(sent(utf8Bytes(`${USER}:${PASSWORD}`)).text(`part ${part}`)).toBe(`part ${part}`);
+      for (const short of ["pässwör", ""])
+        expect(sent(utf8Bytes(`${USER}:${short}`)).text(`part ${part}`), short).toBe("part [redacted]");
+      expect(sent(utf8Bytes(USER)).text(`part ${part}`)).toBe("part [redacted]");
+    });
+
+    it("decodes a base64url value", () => {
+      const password = "Zoë?>~Ünï?>~42";
+      const encoded = btoa(utf8Bytes(`${USER}:${password}`));
+      const value = encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      expect(value).toMatch(/[-_]/);
+      const secrets = new SentSecrets();
+      secrets.header(`Basic ${value}`);
+      expect(secrets.text(`password ${password} rejected`)).toBe("password [redacted] rejected");
+      expect(secrets.text(`user ${USER} rejected`)).toBe("user [redacted] rejected");
+    });
+
+    it.each([
+      ["authorization", "Bearer "],
+      ["x-api-key", ""],
+      ["x-client-secret", ""],
+      ["cookie", "sid="],
+    ])("registers the text a %s header's own UTF-8 bytes spell", (name, framing) => {
+      const secrets = new SentSecrets();
+      secrets.request("https://api.example.com/items", { headers: { [name]: `${framing}${utf8Bytes(PASSWORD)}` } });
+      for (const echo of [PASSWORD, PASSWORD.slice(1, 9), utf8Bytes(PASSWORD)])
+        expect(secrets.text(`<${echo}>`), echo).toBe("<[redacted]>");
+    });
+
+    it("matches the text of a declared public identifier whole only", () => {
+      const secrets = new SentSecrets();
+      secrets.publicIdentifierHeader(utf8Bytes(USER));
+      expect(secrets.text(`<${USER}>`)).toBe("<[redacted]>");
+      expect(secrets.text(`<${USER.slice(0, 12)}>`)).toBe(`<${USER.slice(0, 12)}>`);
+    });
+
+    it("registers Latin-1 bytes that are not UTF-8 as the text they spell", () => {
+      const secrets = sent(`${USER}:${PASSWORD}`);
+      expect(secrets.text(`password ${PASSWORD} rejected`)).toBe("password [redacted] rejected");
+      expect(secrets.text(`user ${USER} rejected`)).toBe("user [redacted] rejected");
+      expect(secrets.text(`part ${USER.slice(0, 12)}`)).toBe(`part ${USER.slice(0, 12)}`);
+    });
+
+    it("registers no text for bytes that are not UTF-8", () => {
+      const secrets = sent(`${"\xe9".repeat(12)}:${"\xe9".repeat(12)}`);
+      expect(secrets.text(`<${"\ufffd".repeat(25)}>`)).toBe(`<${"\ufffd".repeat(25)}>`);
+    });
+
+    it("registers UTF-8 text beside a byte that is not UTF-8", () => {
+      const secrets = sent(`${USER}:${utf8Bytes(PASSWORD)}`);
+      expect(secrets.text(`password ${PASSWORD} rejected`)).toBe("password [redacted] rejected");
+      expect(secrets.text(`url ${encodeURIComponent(PASSWORD)}`)).toBe("url [redacted]");
+      const cookies = new SentSecrets();
+      cookies.request("https://api.example.com/items", {
+        headers: { cookie: `theme=\xe9; sid=${utf8Bytes(PASSWORD)}` },
+      });
+      expect(cookies.text(`<${PASSWORD}>`)).toBe("<[redacted]>");
+    });
+
+    it("withholds a cut echo of a cookie's own text, however short", () => {
+      const secrets = new SentSecrets();
+      secrets.request("https://api.example.com/items", { headers: { cookie: `sid=${utf8Bytes(PASSWORD)}` } });
+      expect(secrets.redactOpenTail("password Zoë-Ü")).toBe("password [redacted]");
+    });
+
+    it("never reads characters above a byte as bytes", () => {
+      const secrets = new SentSecrets();
+      secrets.header(`\xe9${"\u0141".repeat(8)}`);
+      expect(secrets.text(`<${"\u0141".repeat(8)}>`)).toBe("<[redacted]>");
+      expect(secrets.text(`<${"A".repeat(8)}>`)).toBe(`<${"A".repeat(8)}>`);
+    });
+
+    it("keeps a leading byte order mark as part of the text", () => {
+      const marked = `\ufeff${USER}`;
+      expect(sent(utf8Bytes(`${marked}:${PASSWORD}`)).text(`<${marked}>`)).toBe("<[redacted]>");
+    });
   });
 });

@@ -2224,7 +2224,9 @@ that holds whitespace, as an auth scheme's framing does, is a credential. Any
 other header or query parameter is never public by name: `remoteMcp()` and
 `api()` auth headers under any name are credentials, fully matched. A Basic
 username beside a shorter or empty password is the credential itself and is fully
-matched. Query parameters named as continuation cursors (`pageToken`,
+matched. Basic is decoded, also behind one other scheme, except in a `ctx.fetch`
+header named for a secret or password. Credentials that are not valid UTF-8 match
+in byte form only. Query parameters named as continuation cursors (`pageToken`,
 `nextPageToken`, `next_token`, `continuationToken`, `syncToken`) are public
 result state and are not registered. Header values a connector adds to token
 requests are registered under any name, except values equal to Connecta's own

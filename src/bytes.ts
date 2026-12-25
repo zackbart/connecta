@@ -35,6 +35,27 @@ export function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** A header's byte string and, when its bytes are valid UTF-8 beyond ASCII, the text they spell. */
+export function byteStringReadings(bytes: string): string[] {
+  if (!/[\x80-\xff]/.test(bytes) || /[\u0100-\uffff]/.test(bytes)) return [bytes];
+  try {
+    return [bytes, strictUtf8.decode(Uint8Array.from(bytes, (unit) => unit.charCodeAt(0)))];
+  } catch {
+    return [bytes];
+  }
+}
+
+/** `value` as fetch sends it: without the HTTP whitespace at its ends. */
+export function trimHttpWhitespace(value: string): string {
+  const blank = (at: number) => "\t\n\r ".includes(value[at]!);
+  let [start, end] = [0, value.length];
+  while (start < end && blank(start)) start++;
+  while (end > start && blank(end - 1)) end--;
+  return value.slice(start, end);
+}
+
 export function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);

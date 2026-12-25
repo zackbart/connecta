@@ -3,7 +3,8 @@
 import { authorizationParamsFor } from "../../auth/oauth-authorization-params.js";
 import { assertRemoteOAuthClient, type RemoteOAuthClient } from "../../auth/downstream-client-metadata.js";
 import { assertOAuthScope } from "../../auth/downstream-oauth.js";
-import { shortSecretWarning } from "../../sent-secrets.js";
+import { byteStringReadings, trimHttpWhitespace } from "../../bytes.js";
+import { basicCredentials, basicPayload, shortSecretWarning } from "../../sent-secrets.js";
 import { assertKnownOptions, keys, optionsOf, strings } from "../../config-schema.js";
 import type {
   AgentRequestPrincipal,
@@ -291,16 +292,15 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
   if (opts.auth?.type === "headers") {
     for (const [name, value] of Object.entries(opts.auth.headers)) {
       if (!/key|token|secret|password|auth|signature|session/i.test(name)) continue;
-      const basic = /^Basic\s+(.+)$/i.exec(value);
-      if (basic) {
-        try {
-          const decoded = atob(basic[1]!);
-          const colon = decoded.indexOf(":");
-          if (colon !== -1) warnShortSecret(decoded.slice(colon + 1), logger);
-        } catch {
-          /* Invalid Basic configuration is not a short password. */
-        }
-      } else warnShortSecret(value.replace(/^(?:Bearer|token)\s+/i, ""), logger);
+      const sent = trimHttpWhitespace(value);
+      const payload = basicPayload(sent);
+      if (payload !== undefined) {
+        const [, password] = /^[^:]*:(.*)$/s.exec(basicCredentials(payload)) ?? [];
+        for (const reading of byteStringReadings(password ?? "")) warnShortSecret(reading, logger);
+      } else {
+        for (const reading of byteStringReadings(sent))
+          warnShortSecret(reading.replace(/^(?:Bearer|token)[\t ]+/i, ""), logger);
+      }
     }
   }
 
