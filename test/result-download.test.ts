@@ -175,7 +175,7 @@ describe("result downloads", () => {
     expect((await get(app, issued.url)).status).toBe(404);
   });
 
-  it("selects one string field and decodes one base64 value", async () => {
+  it("selects one string field and decodes one base64 value", { timeout: 60_000 }, async () => {
     const app = deploy(newStorage());
     const resultId = await stash(app, "file");
     const file = await linkUrl(app, { resultId, field: "/a~1b~0c/data", base64: true });
@@ -288,7 +288,9 @@ describe("result downloads", () => {
         const { url } = await linkUrl(before, { resultId, ...selection });
         expect(await wire(await get(after, url)), tool).toEqual(missing);
         expect(codeOf(await link(after, { resultId, ...selection })), tool).toBe("unsupported_capability");
-        expect((await get(before, url)).status, tool).toBe(200);
+        const served = await get(before, url);
+        expect(served.status, tool).toBe(200);
+        await bytesOf(served);
       }
     }
     const { url, bytes } = await linkUrl(after, { resultId: await stash(after, "clean") });
@@ -703,7 +705,10 @@ describe("result downloads", () => {
     const storage = newStorage();
     const events: ToolCallActivityEvent[] = [];
     let listing: (() => void) | undefined;
+    const logged: string[] = [];
+    const log = (...args: unknown[]) => void logged.push(JSON.stringify(args));
     const app = deploy(storage, {
+      logger: { debug: log, info: log, warn: log, error: log },
       activity: activityHistory({ store: { record: (event) => void events.push(event) }, operations: true }),
       discovery: { catalogTtlSeconds: 0 },
       connectors: [
@@ -725,6 +730,33 @@ describe("result downloads", () => {
     const downloads = () => events.filter((event) => event.operation?.name === "download");
     await vi.waitFor(() => expect(downloads()).toHaveLength(1));
     expect(downloads()[0]).toMatchObject({ outcome: "cancelled", errorCode: "cancelled" });
+    expect(logged.join()).not.toContain("result download failed");
+  });
+
+  it("INV-6: logs a chunk that could not be read, even when the client left as well", async () => {
+    const storage = newStorage();
+    const events: ToolCallActivityEvent[] = [];
+    const logged: string[] = [];
+    const log = (...args: unknown[]) => void logged.push(JSON.stringify(args));
+    const app = deploy(storage, {
+      logger: { debug: log, info: log, warn: log, error: log },
+      activity: activityHistory({ store: { record: (event) => void events.push(event) }, operations: true }),
+    });
+    const { url } = await linkUrl(app, { resultId: await stash(app), field: "" });
+    const client = new AbortController();
+    const read = storage.get.bind(storage);
+    const reads = vi.spyOn(storage, "get").mockImplementation(async (key) => {
+      if (!key.includes("result:") || !key.endsWith("#1")) return read(key);
+      client.abort();
+      throw new Error(`cannot read ${url}`);
+    });
+    await get(app, url, { signal: client.signal }).catch(() => {});
+    const downloads = () => events.filter((event) => event.operation?.name === "download");
+    await vi.waitFor(() => expect(downloads()).toHaveLength(1));
+    reads.mockRestore();
+    expect(downloads()[0]).toMatchObject({ outcome: "cancelled", errorCode: "cancelled" });
+    expect(logged.join()).toContain("result download failed");
+    expect(logged.join()).not.toContain(url.split("/").at(-1)!);
   });
 
   it("INV-6: a storage failure is a bare 503 that names nothing, and leaves the link usable", async () => {

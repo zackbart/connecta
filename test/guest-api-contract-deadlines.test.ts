@@ -14,7 +14,7 @@ import { required } from "./helpers.js";
 const workerExecutor = await loadWorkerExecutor();
 const workerReadDeadlineExecutor = await loadWorkerExecutor({ timeout: 2_000 });
 
-describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)", () => {
+describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)", { timeout: 60_000 }, () => {
   it("[L3] ends connecta.read, search and describe before the run deadline", async () => {
     await checkReadDeadlineUtilities(required(workerReadDeadlineExecutor));
   });

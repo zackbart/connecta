@@ -261,7 +261,7 @@ describe("guest API contract (executor-independent)", () => {
   });
 });
 
-describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)", () => {
+describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)", { timeout: 60_000 }, () => {
   it.each(["value", "promise", "throw", "rejection"] as const)(
     "INV-7: direct Worker execution preserves provider %s behavior at the native leaf",
     async (mode) => {

@@ -51,8 +51,9 @@ whole result in memory. So does a whole download when Connecta must
 | `unsupported_capability` | This result cannot be downloaded; the message says why. Page it.             |
 | `unavailable`            | Storage or memory is busy. Try again.                                        |
 
-A link that answers 404 is used, expired or revoked. Ask for a new one while
-the result is still stored; if that is refused, page it. Never repeat a write to get its output again.
+A link that answers 404 is used, out of starts, expired or revoked. Ask for a
+new one while the result is still stored; if that is refused, page it. Never
+repeat a write to get its output again.
 
 Programs cannot make a link: `connecta` has no function for it, and
 `connecta.call` has no address for it. Return the `resultId`, then call the tool.
@@ -135,8 +136,9 @@ that paging would now redact further is refused, not served.
 It gives nothing else: no other result or field, no list, no longer lifetime,
 no tool call, no credential. The caller's identity is not in it.
 
-- An unexpected 404 may mean someone else completed the download: treat it as a
-  possible leak. No 404 does not mean there was none. With operation history on,
+- An unexpected 404 may mean someone else completed the download or used up its
+  five starts: treat it as a possible leak, unless your own retries used them.
+  No 404 does not mean there was none. With operation history on,
   look for `download` rows the caller did not make.
 - To stop agent links early, rotate or revoke the agent's token, or remove its
   pool membership or the connector. A person's link stops when their pool
@@ -182,7 +184,7 @@ short file.
 
 **Requests.** `GET` only. Every other method answers 405, and a request marked
 as a prefetch answers 404; neither uses the link. Unknown, malformed, used,
-expired and revoked links get the same 404. 503 means capacity or storage is
+expired and revoked links, and links out of starts, get the same 404. 503 means capacity or storage is
 unavailable, with `Retry-After` when known. A 503 for lack of memory carries
 `Retry-After: 5` and gives its start back, up to 24 times per link.
 

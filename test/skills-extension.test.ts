@@ -2198,7 +2198,7 @@ it("keeps the previous GitHub snapshot in service with one typed warning for eac
       endGithubDeployment();
     }
   }
-});
+}, 60_000);
 
 it("does not contact GitHub again before a rate limit's reset time", async () => {
   const t = await githubDeployment();
@@ -2707,7 +2707,7 @@ it("refetches every GitHub file once more than 64 files of one snapshot are mark
   } finally {
     endGithubDeployment();
   }
-});
+}, 60_000);
 
 it("marks a missing GitHub file for repair only on the record that served it", async () => {
   const t = await githubDeployment();

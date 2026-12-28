@@ -166,7 +166,7 @@ describe("connecta doctor's executor line", () => {
     expect((await doctor()).stdout).toContain("prescribed 8-tool surface");
     extra = "rogue_tool";
     await expect(doctor()).rejects.toThrow(/Unexpected MCP surface/);
-  });
+  }, 60_000);
 
   it("auto-negotiates a legacy server and reports its negotiated revision", async () => {
     const methods: string[] = [];

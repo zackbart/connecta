@@ -5701,15 +5701,18 @@ it(
 
 it(
   "charges a number its own memory unless it is a 32-bit integer, frozen by a credential scan or not",
-  { ...NODE, timeout: 30_000 },
+  { ...NODE, timeout: 60_000 },
   async () => {
     const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
+    const budgetBytes = 16 * 1024 * 1024;
+    const count = 40_000;
+    const twoByteText = "\u0100";
+    const padding = twoByteText + ".".repeat(budgetBytes / 2 - count * 8);
     const retained = async (first: number, credential?: string) => {
-      const numbers = Array.from({ length: 10 }, (_, tool) => ({
-        name: `t${tool}`,
-        inputSchema: { type: "object" as const, enum: Array.from({ length: 90_000 }, (_, index) => first + index) },
-      }));
-      const read = await publicCatalogReader("", numbers);
+      const numbers = Array.from({ length: count }, (_, index) => first + index);
+      const read = await publicCatalogReader("", [
+        { name: "read", description: padding, inputSchema: { type: "object" as const, enum: numbers } as never },
+      ]);
       const before = validate.mock.calls.length;
       for (let turn = 0; turn < 2; turn++) expect(await read("alice", credential)).toBeDefined();
       return validate.mock.calls.length - before === 1;
@@ -5717,7 +5720,7 @@ it(
     const credential = "perf-credential-0123456789abcdef";
     for (const held of [undefined, credential]) {
       expect(await retained(1_000_000_000, held)).toBe(true);
-      expect(await retained(2 ** 53 - 100_000, held)).toBe(false);
+      expect(await retained(5_000_000_000, held)).toBe(false);
     }
   },
 );

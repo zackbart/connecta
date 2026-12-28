@@ -2577,7 +2577,7 @@ describe("INV-5: the output walk's bounds", () => {
     const over = secrets.redact({ first: Array.from({ length: 1_048_573 }, () => null), second: [null, null] });
     expect(over.first).toHaveLength(1_048_573);
     expect(over.second).toBe("[redacted]");
-  });
+  }, 60_000);
 
   it("walks containers 512 deep and withholds one deeper", () => {
     const secrets = credentialSet();

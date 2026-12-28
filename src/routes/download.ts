@@ -123,12 +123,12 @@ async function download(context: RouteContext, token: string): Promise<Response>
   } catch (error) {
     const cancelled = context.request.signal.aborted;
     record?.(Promise.resolve(ended(cancelled ? "cancelled" : "unavailable")));
-    if (cancelled) return unavailable();
     if (error instanceof SelectionBusyError) {
       await started?.returnStart().catch(() => {});
       return unavailable(BUSY_RETRY_MS);
     }
-    logFailure(opts.config.logger, "result download failed", failureRecord({}, error));
+    if (!cancelled || error !== transfer.signal.reason)
+      logFailure(opts.config.logger, "result download failed", failureRecord({}, error));
     return unavailable();
   } finally {
     if (!streaming) transfer.end();
