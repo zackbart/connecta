@@ -112,6 +112,7 @@ export function remoteMcpConnection(
   | "requestOptions"
   | "cachedCatalog"
   | "peekCatalog"
+  | "readStoredCredential"
   | "cacheOwner"
   | "retire"
   | "states"
@@ -488,6 +489,12 @@ export function remoteMcpConnection(
       const read = (yield authCall(readCatalog, [ctx, "peek"])) as Preread & { peek?: CatalogPeekEntry };
       peeks.set(ctx.requestScope ?? ctx, { identity: retainedCatalogIdentity(ctx), read });
       return read.peek;
+    }),
+  );
+  const readStoredCredential = authMethod((ctx: ConnectorContext) =>
+    authFlow<void>(function* () {
+      if (credentialAuth && ctx.credential) yield authInvoke(ctx.credential, "get", []);
+      else if (isOauth) yield authInvoke(newProvider(ctx), "peekGrant", []);
     }),
   );
   const cachedCatalog = authMethod((ctx: ConnectorContext) =>
@@ -927,6 +934,7 @@ export function remoteMcpConnection(
     requestOptions,
     cachedCatalog,
     peekCatalog,
+    readStoredCredential,
     cacheOwner,
     retire,
     states,

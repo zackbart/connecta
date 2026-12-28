@@ -1659,6 +1659,33 @@ describe("credential reads honor vault overrides", () => {
     expect(saved).toBe(true);
   });
 
+  it("reads the credentials one request asks for together in one statement, each request on its own", async () => {
+    const d1 = counted();
+    const storage = d1.storage();
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
+    for (const id of ["crm", "notes"]) await vault.set(id, `${id}-secret-123456`, "operator");
+    const ask = async (request: object, ...ids: string[]) =>
+      (await Promise.all(ids.map((id) => readStoredCredential(vault, requestReads(request), id, undefined, true)))).map(
+        (stored) => stored?.values.value,
+      );
+    const first = {};
+    d1.reset();
+    expect(await ask(first, "crm", "absent", "notes", "crm")).toEqual([
+      "crm-secret-123456",
+      undefined,
+      "notes-secret-123456",
+      "crm-secret-123456",
+    ]);
+    expect(d1.count.log).toHaveLength(1);
+    await new CredentialVault(d1.storage(), TEST_VAULT_KEY).set("crm", "rotated-secret-123456", "operator");
+    d1.reset();
+    expect(await Promise.all([ask(first, "crm"), ask({}, "crm", "notes")])).toEqual([
+      ["rotated-secret-123456"],
+      ["rotated-secret-123456", "notes-secret-123456"],
+    ]);
+    expect(d1.count.log).toHaveLength(2);
+  });
+
   it("still memoizes the built-in vault and sends its stored credential", async () => {
     const { rpc, writes } = await overridden(CredentialVault as typeof RefusingVault);
     expect(await rpc("execute_code", { code: "async () => connecta.call('crm.save', {})" })).toMatch(SAVED);

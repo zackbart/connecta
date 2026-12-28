@@ -61,7 +61,9 @@ function cloneSchema(schema: JsonSchema): JsonSchema | undefined {
 
 function definitionIdentity(definition: ToolDef): string | undefined {
   try {
-    const serialized = JSON.stringify(definition);
+    const serialized = JSON.stringify(
+      Object.fromEntries(Object.entries(definition).sort(([a], [b]) => (a < b ? -1 : 1))),
+    );
     return encoder.encode(serialized).byteLength <= MAX_DEFINITION_BYTES ? serialized : undefined;
   } catch {
     return undefined;

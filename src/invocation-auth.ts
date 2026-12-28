@@ -34,6 +34,27 @@ export function resolveInvocationAuthEffect(
   });
 }
 
+const storedCredentialReads = new WeakMap<Connector, (ctx: ConnectorContext) => Promise<void>>();
+
+/** `read` reads the credential `peekCatalog` would read for this caller, and nothing a deployment function resolves. */
+export function registerStoredCredentialRead(
+  connector: Connector,
+  read: (ctx: ConnectorContext) => Promise<void>,
+): void {
+  storedCredentialReads.set(connector, read);
+}
+
+/**
+ * Put the credential a peek at this connector will read into the request's secret set, so scans of
+ * other catalogs that start afterwards already look for it. The peek itself reports any failure.
+ */
+export function readStoredCredentialEffect(connector: Connector, ctx: ConnectorContext): Effect.Effect<void> {
+  return Effect.suspend(() => {
+    const read = storedCredentialReads.get(connector);
+    return read ? authCall<void>(read, [ctx]) : Effect.void;
+  }).pipe(Effect.catchCause(() => Effect.void));
+}
+
 export const RECONCILE_CALL_RETRY =
   "This call may have partially run. Reconcile its target before retrying after the operator completes recovery.";
 

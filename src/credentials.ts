@@ -13,6 +13,8 @@ import { deriveOAuthHandoffKey, deriveRequestStateKey, deriveStorageDigestKey } 
 import { credentialKeys } from "./storage/keys.js";
 import type { RequestReads } from "./runtime/request-reads.js";
 import { registerCredentialReads } from "./credential-reads.js";
+import { authStorageMany, readsKeysAtomically } from "./auth/native.js";
+import { runEdge } from "./runtime/run.js";
 
 export { checkSecretSource, type SecretSourceConformanceCases } from "./secret-source-conformance.js";
 export { SecretSourceError } from "./secret-source.js";
@@ -212,6 +214,7 @@ export class CredentialVault implements Vault {
   private readonly handoffKey: Promise<CryptoKey>;
   private readonly retryKey: Promise<Uint8Array>;
   private readonly digestKey: Promise<CryptoKey>;
+  private readonly batches = new WeakMap<RequestReads, { keys: string[]; values: Promise<(string | null)[]> }>();
 
   constructor(
     private readonly storage: KVStorage,
@@ -270,10 +273,30 @@ export class CredentialVault implements Vault {
     );
   }
 
+  private readTogether(key: string, request: RequestReads): Promise<string | null> {
+    if (!readsKeysAtomically(this.storage)) return this.storage.get(key);
+    let batch = this.batches.get(request);
+    if (!batch) {
+      const keys: string[] = [];
+      batch = {
+        keys,
+        values: Promise.resolve().then(() => {
+          this.batches.delete(request);
+          return keys.length === 1
+            ? this.storage.get(keys[0]!).then((value) => [value])
+            : runEdge(authStorageMany(this.storage, keys));
+        }),
+      };
+      this.batches.set(request, batch);
+    }
+    const position = batch.keys.push(key) - 1;
+    return batch.values.then((values) => values[position] ?? null);
+  }
+
   private async read(connectorId: string, owner?: string, memo?: MemoRead): Promise<CredentialPlaintext | null> {
     const key = storageKey(connectorId, owner);
     const raw = memo
-      ? await memo.reads.readPromise(this.storage, key, () => this.storage.get(key), memo.fresh)
+      ? await memo.reads.readPromise(this.storage, key, () => this.readTogether(key, memo.reads), memo.fresh)
       : await this.storage.get(key);
     if (!raw) return null;
     const envelope = parseEnvelope(raw);

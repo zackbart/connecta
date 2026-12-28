@@ -17,7 +17,7 @@ import { oauthPartitionFor, retainOAuthPartition } from "../oauth-partition.js";
 import { RequestScope } from "../runtime/request-scope.js";
 import { registerCallEntry } from "../runtime/call-entry.js";
 import { Context } from "effect";
-import { registerInvocationAuth } from "../invocation-auth.js";
+import { registerInvocationAuth, registerStoredCredentialRead } from "../invocation-auth.js";
 import { assertDownstreamOutputSafe } from "../downstream-input-context.js";
 import { runEdge } from "../runtime/run.js";
 import { credentialProbe } from "../runtime/credential-probe.js";
@@ -411,6 +411,7 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
     liveListings,
     listToolsOperation,
     peekCatalogOperation,
+    readStoredCredential,
     callToolOperation,
     readResourceOperation,
     entryFor,
@@ -833,6 +834,16 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
   providerBoundary(connector);
   const ownCall = connector.callTool;
   registerCallEntry(connector, (name, args, ctx, options) => authCall(ownCall, [name, args, ctx, options]));
+  const readCredential = settlingOperation(
+    authMethod((ctx: ConnectorContext) =>
+      authCall<void>(withActiveSecrets, [ctx, authMethod(() => authCall<void>(readStoredCredential, [ctx])), false]),
+    ),
+    0,
+  );
+  registerStoredCredentialRead(
+    connector,
+    isOauth ? pinOAuthPartitionBeforeFirstRead(readCredential, 0) : readCredential,
+  );
   if (isOauth)
     registerInvocationAuth(
       connector,

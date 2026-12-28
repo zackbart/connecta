@@ -4135,6 +4135,18 @@ describe("the sent-secret set and what registers in it", () => {
       expect(secrets.redact(blob, "envelope")).toEqual(blob);
       expect(secrets.redact(blob)).toEqual({ uri: "file:///report", blob: MARKER });
     });
+
+    it("joins a binary field an envelope walk passed to its neighbor in a later payload walk", () => {
+      for (let cut = 1; cut < CRED.length; cut++) {
+        const image = { uri: "file:///report", blob: `${"QUJD".repeat(1_100)}${CRED.slice(0, cut)}` };
+        const split = () => [{ ...image }, { note: CRED.slice(cut) }];
+        const secrets = credential(CRED);
+        expect(secrets.redact(image, "envelope"), String(cut)).toEqual(
+          cut < 8 ? image : { ...image, blob: expect.any(String) },
+        );
+        expect(secrets.redact(split()), String(cut)).toEqual(credential(CRED).redact(split()));
+      }
+    });
   });
 
   describe("INV-5: a catalog scan another request already found clean", () => {
@@ -4345,8 +4357,9 @@ describe("the sent-secret set and what registers in it", () => {
 
     it("checks a stored catalog's text about once in an isolate's first search, and a catalog two connectors share once", async () => {
       const listing = (team: string) =>
-        Array.from({ length: 60 }, (_, index) => ({
+        Array.from({ length: 20 }, (_, index) => ({
           name: `list_${team}_records_${index}`,
+          icons: [{ src: "https://team.example/icon.png" }],
           description: `Lists ${team} records in collection ${index}. ${`Filters by owner ${index} of ${team}. `.repeat(8)}`,
           inputSchema: {
             type: "object",
@@ -4354,18 +4367,24 @@ describe("the sent-secret set and what registers in it", () => {
           },
           annotations: { readOnlyHint: true },
         }));
-      const catalogs = {
-        sales: listing("sales"),
-        support: listing("support"),
+      const teams = Array.from({ length: 22 }, (_, index) => `team${index + 10}`);
+      const catalogs: Record<string, ReturnType<typeof listing>> = {
+        ...Object.fromEntries(teams.map((team) => [team, listing(team)])),
         first: listing("twin"),
         second: listing("twin"),
       };
+      const credentialOf = (team: string) => {
+        const at = Object.keys(catalogs).indexOf(team);
+        return `${CRED.slice(at % CRED.length)}${team}${CRED.slice(0, at % CRED.length)}`;
+      };
+      const OUTSIDE = "outside";
+      const inVault = (team: string) => Object.keys(catalogs).indexOf(team) % 2 === 1;
       const downstream = async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(input, init);
         if (request.method !== "POST") return new Response(null, { status: 405 });
         const { id, method } = (await request.json()) as { id?: number; method: string };
         if (id === undefined) return new Response(null, { status: 202 });
-        const team = new URL(request.url).pathname.slice(1) as keyof typeof catalogs;
+        const team = new URL(request.url).pathname.slice(1);
         const result =
           method === "initialize"
             ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: team, version: "1" } }
@@ -4373,15 +4392,25 @@ describe("the sent-secret set and what registers in it", () => {
         return Response.json({ jsonrpc: "2.0", id, result });
       };
       const stored = memoryStorage();
+      const keysRead: string[] = [];
       const isolate = () => {
-        const storage = { ...stored };
+        const storage = {
+          ...stored,
+          get: (key: string) => {
+            keysRead.push(key);
+            return stored.get(key);
+          },
+        };
         return createTestConnecta({
-          connectors: Object.keys(catalogs).map((team) =>
+          connectors: [...Object.keys(catalogs), OUTSIDE].map((team) =>
             remoteMcp(team, {
               url: `https://team.example/${team}`,
               fetch: downstream,
               versionNegotiation: "legacy",
-              auth: { type: "headers", headers: { Authorization: `Bearer ${team}-${CRED}` } },
+              auth:
+                inVault(team) || team === OUTSIDE
+                  ? { type: "credential", credential: { label: "API token" } }
+                  : { type: "headers", headers: { Authorization: `Bearer ${credentialOf(team)}` } },
             }),
           ),
           storage,
@@ -4393,6 +4422,9 @@ describe("the sent-secret set and what registers in it", () => {
           pools: { team: { tools: Object.keys(catalogs), members: ["agent:assistant"] } },
         });
       };
+      const vault = new CredentialVault(stored, TEST_VAULT_KEY);
+      for (const team of [...Object.keys(catalogs).filter(inVault), OUTSIDE])
+        await vault.set(team, credentialOf(team), "operator");
       const token = await issueAgentToken(stored, "assistant");
       const search = async (app: ReturnType<typeof isolate>) => {
         const message = mcpRpc(
@@ -4402,7 +4434,9 @@ describe("the sent-secret set and what registers in it", () => {
         );
         const answer = JSON.stringify(await readJsonRpc(await app.fetch(message)));
         expect(answer).toContain("records_");
-        expect(answer).not.toContain("not_asked");
+        expect(answer).toContain('"catalogErrors":[]');
+        expect(answer).not.toContain("staleListings");
+        expect(answer).toContain(`"total":${(teams.length + 1) * 20}`);
       };
       const writer = isolate();
       await search(writer);
@@ -4420,18 +4454,19 @@ describe("the sent-secret set and what registers in it", () => {
         const held = (tools: { description: string }[], marker: string) =>
           tools.reduce((units, { description }) => units + (description.includes(marker) ? description.length : 0), 0);
         for (const [team, marker] of [
-          ["sales", " of sales. "],
-          ["support", " of support. "],
+          ...teams.map((team) => [team, ` of ${team}. `]),
           ["first", " of twin. "],
         ] as const) {
-          const passes = read(marker) / held(catalogs[team], marker);
+          const passes = read(marker!) / held(catalogs[team!]!, marker!);
           expect(passes, team).toBeGreaterThanOrEqual(1);
           expect(passes, team).toBeLessThan(1.5);
         }
+        expect(keysRead).toContain(`${scopes.connector(teams[1]!)}credential:v1`);
+        expect(keysRead).not.toContain(`${scopes.connector(OUTSIDE)}credential:v1`);
       } finally {
         await reader.close();
       }
-    });
+    }, 20_000);
 
     it("spares a warm search every catalog walk with the operator UI and a public URL configured", async () => {
       const listed = Array.from({ length: 40 }, (_, index) => ({

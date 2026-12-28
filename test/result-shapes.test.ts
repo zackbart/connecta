@@ -186,6 +186,19 @@ describe("observed output schemas", () => {
     expect(shapes.get("linear", original)).toBeUndefined();
   });
 
+  it.each([{ icons: [{ src: "https://team.example/icon.png" }] }, { execution: { taskSupport: "optional" as const } }])(
+    "keeps a learned shape when a stored copy of the definition orders $0 differently",
+    (extra) => {
+      const shapes = new ObservedOutputSchemas();
+      const { name, ...rest } = shapeTool();
+      const live = { name, ...extra, ...rest } as ToolDef;
+      const stored = { name, ...rest, ...extra } as ToolDef;
+      shapes.observe("linear", live, { issues: [{ id: "one" }] });
+      expect(shapes.get("linear", stored)).toBeDefined();
+      expect(shapes.get("linear", live)).toBeDefined();
+    },
+  );
+
   it("caps the LRU and returns copies that callers cannot use to poison it", () => {
     const shapes = new ObservedOutputSchemas();
     for (let index = 0; index < 256; index++) {

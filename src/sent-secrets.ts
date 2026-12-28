@@ -1444,7 +1444,7 @@ export class SentSecrets {
     }
     const reached: object[] | undefined = freeze ? [] : undefined;
     const walk = (cleanUnder?: RedactMode) =>
-      this.project(value, this.scan(mode !== "envelope"), mode === "values", reached, cleanUnder);
+      this.project(value, this.scan(requested !== "envelope"), mode === "values", reached, cleanUnder);
     let result = walk(known && mode);
     if (result.changed && result.skipped) {
       reached?.splice(0);

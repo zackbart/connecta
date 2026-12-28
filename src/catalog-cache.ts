@@ -585,9 +585,7 @@ function storedTool<T extends ListToolsResult["tools"][number]>({ _meta: _ignore
 }
 function isStoredTool(tool: ListToolsResult["tools"][number]): boolean {
   if (Object.hasOwn(tool, "_meta")) return false;
-  if (!Object.hasOwn(tool, "icons")) return true;
-  const keys = Object.keys(tool);
-  return Array.isArray(tool.icons) && keys[keys.length - 1] === "icons" && !tool.icons.some(inlineIcon);
+  return !Object.hasOwn(tool, "icons") || (Array.isArray(tool.icons) && !tool.icons.some(inlineIcon));
 }
 function catalogCeiling(): ConnectorCallError {
   return new ConnectorCallError("connector_call_failed", "Downstream catalog exceeds the complete-catalog ceiling.", {

@@ -508,6 +508,24 @@ describe("discovery health across requests", () => {
     }
   }
 
+  it("keeps an unscoped search inside its budget while two stored credentials never arrive", async () => {
+    const storage = memoryStorage();
+    const vault = new (class extends CredentialVault {
+      override getAll = () => new Promise<never>(() => {});
+    })(storage, TEST_VAULT_KEY);
+    const waiting = ["crm", "tasks"].map((id) =>
+      remoteMcp(id, {
+        url: `https://${id}.example/mcp`,
+        auth: { type: "credential", credential: { label: "Token" } },
+      }),
+    );
+    const registry = makeRegistry([...waiting, healthy], { storage, credentialVault: vault });
+    const { page, ms } = await searchOnce(registry, { query: "read" }, { discoveryBudgetMs: 200 });
+    expect(page.entries.length).toBeGreaterThan(0);
+    expect(page.catalogErrors.map((error) => error.connector).sort()).toEqual(["crm", "tasks"]);
+    expect(ms).toBeLessThan(2_500);
+  });
+
   it("INV-6 INV-8: skips a hung connector on later unscoped searches and reports it with retryAfterMs", async () => {
     const storage = memoryStorage();
     const state = { healthy: false, listings: 0 };

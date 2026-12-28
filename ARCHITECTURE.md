@@ -169,7 +169,9 @@ records. A warm isolate also keeps validated catalogs as deeply frozen JSON
 under a 16 MiB budget, keyed by owner and content so one owner's connectors
 that list the same tools share one, and per-slot revision hints so a warm read
 takes manifest and chunks in one statement. Both hold no request context and
-are accepted only through the same fences as a cold read.
+are accepted only through the same fences as a cold read. An unscoped
+search reads every visible connector's stored credential beside its first peeks:
+one that registered after a catalog was scanned would have it scanned again.
 
 **Result stash.** Its bounds are the deployment's, not an isolate's: every
 charge is a row in one ledger record booked by CAS before any chunk is
