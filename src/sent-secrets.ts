@@ -1028,6 +1028,7 @@ export class SentSecrets {
   private walked = new WeakMap<object, WalkMark>();
   private walkedText: { text: string; mark: WalkMark } | undefined;
   private identity: { inputs: string; digest: string } | undefined;
+  private readonly formTags = new Map<string, Promise<string>>();
   private privateChars = 0;
   /** The longest form; whether any comes from a value shorter than K; whether any is not ASCII. */
   private widestForm = 0;
@@ -1393,6 +1394,35 @@ export class SentSecrets {
       JSON.stringify([credentialSetSalt, forms, [...held.mintedStates].sort(), [...held.mintedKeys].sort()]),
     );
     if (held.inputs() === inputs) held.identity = { inputs, digest };
+  }
+
+  /** One tag per registered credential form, unless this request also holds private arguments. A form
+   * is found in a text or not whatever else is registered, so text clean of some forms is clean of
+   * fewer. */
+  async credentialTags(
+    tag: (form: string) => Promise<string>,
+  ): Promise<{ tags: string[]; current: () => boolean } | undefined> {
+    const { revision } = this;
+    const current = () => this.revision === revision && this.unmatched === Infinity && !this.holdsPrivate();
+    if (!current()) return undefined;
+    const tags = await Promise.all(
+      [...this.forms].map(([form, kind]) => {
+        const named = JSON.stringify([form, kind, String(this.frames.get(form) ?? 0)]);
+        let tagged = this.formTags.get(named);
+        if (!tagged) this.formTags.set(named, (tagged = tag(named)));
+        return tagged;
+      }),
+    );
+    return { tags, current };
+  }
+
+  /** Whether a full walk finds nothing registered in `value`, with no minted state or key passed over. */
+  holdsNoneIn(value: object): boolean {
+    if (!this.mintedStates.size && !this.mintedKeys.size) return !this.changes(value);
+    const view = new SentSecrets();
+    view.include(this);
+    this.recipients.delete(view);
+    return !view.changes(value);
   }
 
   /** Freezes parsed data Connecta owns, so this request's scan of it is the first later ones reuse. */

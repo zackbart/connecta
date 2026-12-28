@@ -2466,7 +2466,7 @@ describe("request budgets", () => {
         ),
         search: await over("Echo text back", () => d.tool(app, "search_tools", { query: "echo text" })),
       };
-      expect(counts).toEqual({ call: 7, value: 8, program: 9, search: 7 });
+      expect(counts).toEqual({ call: 7, value: 8, program: 9, search: 4 });
     } finally {
       walks.restore();
     }
@@ -2502,6 +2502,7 @@ describe("request budgets", () => {
       for (const address of ["legacy.echo", "modern.echo", "oauth.echo", "rest.echo"]) expect(text).toContain(address);
     };
     await search();
+    await d.settle();
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 10 * 60_000 });
     try {
       let beforeAnswer: string[] = [];

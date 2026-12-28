@@ -24,6 +24,7 @@ import {
   type CatalogPeekEntry,
 } from "../../catalog-cache.js";
 import { listsCatalogLive } from "../../catalog-policy.js";
+import { carryRankedPeek } from "../../stored-search.js";
 import { ConnectorCallError, isAccessRefusal, msg } from "../../errors.js";
 import { carryFailureFacts, failureRecord, logFailure } from "../../operator-record.js";
 import { isImmutable } from "../../immutable-data.js";
@@ -408,6 +409,7 @@ export function remoteMcpCatalog(
     authFlow<ConnectorCatalogPeek | undefined>(function* () {
       const entry = (yield authCall(rt.peekCatalog, [ctx])) as CatalogPeekEntry | undefined;
       if (!entry) return undefined;
+      if (entry.search) return carryRankedPeek({ ...entry, tools: entry.search });
       yield authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
       return peekOf(storedDefinitions(redactCatalog(ctx, entry.result.tools, "freeze")), entry);
     }),

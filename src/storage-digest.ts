@@ -34,8 +34,14 @@ export function attachStorageDigestKey(ctx: ConnectorContext, vault: CredentialV
  * `hmac:<hex>` of a secret-bearing value, for a stored key only. Stable for one
  * deployment key, so equal inputs still address the same entry.
  */
-export async function secretDigest(ctx: ConnectorContext, value: string): Promise<string> {
-  return hmacDigest(await (serviceFor(ctx, StorageDigestKey) ?? fallbackKey)(), value);
+export function secretDigest(ctx: ConnectorContext, value: string): Promise<string> {
+  return secretDigester(ctx)(value);
+}
+
+/** {@link secretDigest} for later use, holding the key alone and nothing else of `ctx`. */
+export function secretDigester(ctx: ConnectorContext): (value: string) => Promise<string> {
+  const key = serviceFor(ctx, StorageDigestKey) ?? fallbackKey;
+  return async (value) => hmacDigest(await key(), value);
 }
 
 /** {@link secretDigest} under the vault's storage digest key directly, for code that holds no connector context. */

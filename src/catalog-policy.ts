@@ -24,6 +24,15 @@ export class LiveCatalogListing extends Context.Service<LiveCatalogListing, true
   "connecta/operation/LiveCatalogListing",
 ) {}
 
+/** Set on a read that only ranks, so it may take a catalog's search record in place of its schemas. */
+export class SearchRecordRead extends Context.Service<SearchRecordRead, true>()(
+  "connecta/operation/SearchRecordRead",
+) {}
+
+export function readsSearchRecord(ctx: ConnectorContext): boolean {
+  return serviceFor(ctx, SearchRecordRead) === true;
+}
+
 export function listsCatalogLive(ctx: ConnectorContext): boolean {
   return serviceFor(ctx, LiveCatalogListing) === true;
 }

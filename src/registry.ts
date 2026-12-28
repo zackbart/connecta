@@ -34,7 +34,8 @@ import {
   markCatalogFreshness,
   markCatalogStale,
 } from "./catalog-freshness.js";
-import { LiveCatalogListing } from "./catalog-policy.js";
+import { LiveCatalogListing, SearchRecordRead } from "./catalog-policy.js";
+import { rankedPeekOf } from "./stored-search.js";
 import { foldedName } from "./catalog.js";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "./catalog-limits.js";
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
@@ -315,6 +316,9 @@ function namespaced(storage: KVStorage, prefix: string): KVStorage {
 
 export type ConnectorOperationOptions = Pick<ConnectorContext, "signal" | "timeoutMs" | "defer" | "routes">;
 
+/** `ranksOnly` accepts a catalog's search record, whose tools carry no schemas. */
+export type CatalogPeekOptions = ConnectorOperationOptions & { ranksOnly?: boolean };
+
 /**
  * The registry surface a per-connection MCP server consumes: every meta-tool
  * (`src/meta-tools.ts`) and the `execute_code` sandbox bridge (`src/execute.ts`)
@@ -352,6 +356,8 @@ export interface CatalogPeek {
   expiresAt: number;
   /** Whether the connector's own cache would serve this now, with no failure to report. */
   fresh: boolean;
+  /** Its tools carry no schemas: rank with them, then read the catalog for what is returned. */
+  ranksOnly?: boolean;
 }
 
 export type CatalogRefresh =
@@ -422,7 +428,7 @@ export interface RegistryView {
     id: string,
     baseUrl: string,
     requestScope?: object,
-    callOptions?: ConnectorOperationOptions,
+    callOptions?: CatalogPeekOptions,
   ): Promise<CatalogPeek | undefined>;
   refreshCatalog(
     id: string,
@@ -1402,13 +1408,14 @@ export class Registry implements RegistryView {
     id: string,
     baseUrl: string,
     requestScope?: object,
-    callOptions: ConnectorOperationOptions = {},
+    { ranksOnly = false, ...callOptions }: CatalogPeekOptions = {},
     scope?: RegistryScope,
   ): Effect.Effect<CatalogPeek | undefined, unknown> {
     return Effect.gen({ self: this }, function* () {
       const connector = this.connectors.get(id);
       if (!connector || connector.staticTools) return undefined;
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
+      if (ranksOnly) setViewService(ctx, SearchRecordRead, true);
       yield* attachForwardedCredential(ctx, connector);
       const peek = connector.peekCatalog
         ? yield* authInvoke<ConnectorCatalogPeek | undefined>(connector, "peekCatalog", [ctx])
@@ -1416,6 +1423,18 @@ export class Registry implements RegistryView {
           ? undefined
           : yield* authCall<ConnectorCatalogPeek | undefined>(customCatalogPeek, [ctx, id]);
       if (!peek) return undefined;
+      const ranked = rankedPeekOf(peek);
+      if (ranked) {
+        const { tools, fetchedAt, expiresAt } = ranked;
+        const fresh = expiresAt > Date.now();
+        return {
+          tools: () => this.servedForSearch(connector, tools, fetchedAt, fresh),
+          fetchedAt,
+          expiresAt,
+          fresh,
+          ranksOnly: true,
+        };
+      }
       yield* authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
       const listing = () => {
         if (
@@ -1436,6 +1455,25 @@ export class Registry implements RegistryView {
         fresh: connector.peekCatalog !== undefined && peek.expiresAt > Date.now(),
       };
     });
+  }
+
+  private servedForSearch(
+    connector: Connector,
+    search: readonly ToolDef[],
+    fetchedAt: number,
+    fresh: boolean,
+  ): ToolDef[] {
+    const { id } = connector;
+    const accepted = this.acceptToolNames([...search]);
+    const overrides = this.classification[id];
+    if (fresh) {
+      this.validateClassification(id, accepted, overrides, true);
+      if (!forwardsPrincipal(connector)) {
+        this.catalogObservedAt.set(id, fetchedAt);
+        this.catalogAccess.set(id, { state: "fresh", observedAt: new Date().toISOString() });
+      }
+    }
+    return accepted.filter((tool) => overrides?.[tool.name] !== "hidden").map((tool) => this.publishTool(id, tool));
   }
 
   /** The served catalog excludes control-character names; raw caches stay complete. */
@@ -1539,7 +1577,7 @@ export class Registry implements RegistryView {
     id: string,
     baseUrl: string,
     requestScope?: object,
-    callOptions: ConnectorOperationOptions = {},
+    callOptions: CatalogPeekOptions = {},
     scope?: RegistryScope,
   ): Promise<CatalogPeek | undefined> {
     return runEdge(

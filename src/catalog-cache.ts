@@ -37,6 +37,7 @@ import { serviceFor, setViewService, viewServices } from "./runtime/call.js";
 import { ConnectorCallError } from "./errors.js";
 import { deepFreeze, isImmutable } from "./immutable-data.js";
 import { assertListedHeaderDeclarations } from "./header-declarations.js";
+import { carryRankedPeek, queueStoredSearch, readStoredSearch, wantStoredSearches } from "./stored-search.js";
 import { fingerprintSerializedCatalog } from "./catalog-fingerprint.js";
 import {
   CATALOG_CHUNKS_PER_READ as CHUNKS_PER_READ,
@@ -48,7 +49,7 @@ import { assertToolsKept, redactCatalog, sentSecretsForRequest } from "./sent-se
 import { failureRecord, logFailure } from "./operator-record.js";
 import { secretDigest } from "./storage-digest.js";
 import { responseCacheKeys } from "./storage/keys.js";
-import { CatalogPolicy, type CatalogCacheSettings } from "./catalog-policy.js";
+import { CatalogPolicy, readsSearchRecord, type CatalogCacheSettings } from "./catalog-policy.js";
 import type { ConnectorCatalogPeek, ConnectorContext, ConnectorCredentialValues, KVStorage, ToolDef } from "./types.js";
 
 export interface CompletedCatalogRefresh {
@@ -375,9 +376,16 @@ const observeUncachedCatalogRefreshNative = /* @__PURE__ */ registerAuth(
 /** One complete cached tools/list entry and the times its manifest recorded. */
 export interface CatalogPeekEntry {
   result: ListToolsResult;
+  /** Set when `result` was left in storage: its tools as ranking reads them. */
+  search?: ToolDef[] | undefined;
   fetchedAt: number;
   expiresAt: number;
 }
+const toolsRead = (tools: ListToolsResult["tools"]) => async () => tools;
+const toolsOf = (text: string) => async () => {
+  const validated = await catalogSchema("tools/list")["~standard"].validate(JSON.parse(text));
+  return validated.issues ? undefined : (validated.value as ListToolsResult).tools;
+};
 export type CatalogMethod = "tools/list" | "resources/list" | "resources/templates/list";
 export type CatalogResult = ListToolsResult | ListResourcesResult | ListResourceTemplatesResult;
 export function catalogItems(method: CatalogMethod, result: CatalogResult) {
@@ -688,29 +696,39 @@ const storeIdentityOf = (storage: KVStorage): string => {
 interface ChunkHint {
   revision: string;
   chunkCount: number;
+  validatedAs?: string;
+  recorded?: boolean;
 }
 const chunkHints = new Map<string, ChunkHint>();
 const CHUNK_HINTS = 256;
 const chunkHintKey = (storage: KVStorage, connectorId: string, configHash: string, digest: string) =>
   JSON.stringify([storeIdentityOf(storage), connectorId, configHash, digest]);
-function rememberChunkHint(key: string, hint: ChunkHint): void {
+function rememberChunkHint(key: string, found: ChunkHint): void {
+  const earlier = chunkHints.get(key);
+  const hint = earlier?.revision === found.revision ? { ...earlier, ...found } : found;
   chunkHints.delete(key);
   if (chunkHints.size >= CHUNK_HINTS) chunkHints.delete(chunkHints.keys().next().value!);
   chunkHints.set(key, hint);
 }
-function hintedChunkSuffixes(
+function hintedSuffixes(
   storage: KVStorage,
   connectorId: string,
   configHash: string,
   digests: readonly string[],
-): string[] {
+  ranksOnly = false,
+): { chunks: string[]; records: string[] } {
   const suffixes: string[] = [];
+  const records: string[] = [];
   for (const digest of digests) {
     const hint = chunkHints.get(chunkHintKey(storage, connectorId, configHash, digest));
+    if (ranksOnly && !validatedCatalogs.has(hint?.validatedAs ?? "")) {
+      records.push(responseCacheKeys.search(digest));
+      continue;
+    }
     for (let index = 0; hint && index < hint.chunkCount && suffixes.length < CHUNKS_PER_READ; index++)
       suffixes.push(responseCacheKeys.chunkSuffix(digest, hint.revision, index));
   }
-  return suffixes;
+  return { chunks: suffixes, records };
 }
 const hintedReads = new WeakMap<RequestReads, Map<string, Map<string, CatalogMethod>>>();
 const hintedGroup = (storage: KVStorage, connectorId: string, configHash: string) =>
@@ -749,6 +767,7 @@ interface Listing {
   manifests?: Map<string, string | null>;
   missed: Set<string>;
   fence?: string | null | undefined;
+  ranksOnly?: boolean;
 }
 /**
  * What a downstream attempt was dispatched under, captured before it leaves.
@@ -831,10 +850,17 @@ export const prefetchCatalog = authMethod(
           ])).fingerprint,
         );
       const storage = serviceFor(ctx, CatalogPolicy)?.storage ?? ctx.storage;
-      const hinted = hintedChunkSuffixes(storage, connectorId, configHash, digests);
+      const { chunks: hinted, records } = hintedSuffixes(
+        storage,
+        connectorId,
+        configHash,
+        digests,
+        readsSearchRecord(ctx),
+      );
       const suffixes: string[] = [
         (yield catalogFenceFingerprint(sharing, partition, authPartition, credentialIdentity)).fingerprint,
         ...digests,
+        ...records,
         ...hinted,
       ];
       const reads = ownerReads(Context.get(viewServices(ctx), RequestScope));
@@ -998,6 +1024,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
       };
       let lastStamp = 0;
       const servedListings = new WeakMap<CacheEntry, ListToolsResult>();
+      const searchTools = new WeakMap<ListToolsResult, ToolDef[]>();
       let staleTools:
         | {
             result: ListToolsResult;
@@ -1285,6 +1312,28 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           }
         }),
       );
+      const readRankedCatalog = requestOwnerMethod((ranked: CacheOperation, root: string, m: Manifest) =>
+        authFlow<string | undefined>(function* () {
+          const operation: CacheOperation = {
+            ctx: ranked.ctx,
+            generation: { value: ranked.generation.value },
+            credentialIdentity: ranked.credentialIdentity,
+            stopped: () => scope.closed,
+            io: (read) => read(),
+          };
+          const [current, chunks] = (yield Effect.all(
+            [
+              authCall(namespace, [operation]) as Effect.Effect<string | undefined, unknown>,
+              authStorageMany(
+                storage,
+                Array.from({ length: m.chunkCount }, (_, index) => responseCacheKeys.chunk(root, m.revision, index)),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          )) as [string | undefined, (string | null)[]];
+          return current === undefined ? undefined : chunks.join("");
+        }),
+      );
       const store: ResponseCacheStore = {
         get: requestOwnerMethod((key: CacheKey) => {
           const decided: { root?: string; served?: boolean; listing?: Listing | undefined } = {};
@@ -1321,9 +1370,10 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 );
               const roots = digests.map((digest) => responseCacheKeys.entry(namespace, digest));
               const fence = (yield authCall(fenceKey, [operation, operation.generation.value!])) as string;
-              const chunks = hintedChunkSuffixes(storage, connectorId, configHash, digests).map((suffix) =>
-                responseCacheKeys.entry(namespace, suffix),
-              );
+              const hinted = hintedSuffixes(storage, connectorId, configHash, digests, listing.ranksOnly);
+              const located = (suffixes: string[]) =>
+                suffixes.map((suffix) => responseCacheKeys.entry(namespace, suffix));
+              const [chunks, records] = [located(hinted.chunks), located(hinted.records)];
               trackHintedChunks(
                 reads,
                 hintedGroup(storage, connectorId, configHash),
@@ -1331,7 +1381,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 key.method as CatalogMethod,
               );
               yield reads.prefetch(
-                [...roots, fence, ...chunks].map((key) => ({ storage, key })),
+                [...roots, fence, ...chunks, ...records].map((key) => ({ storage, key })),
                 (storage, keys) => authStorageMany(storage, keys),
               );
               (yield authCall(readListingFence, [operation])) as void;
@@ -1364,6 +1414,58 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 (key.method !== "tools/list" || m.expiresAt + STALE_DISCOVERY_MS <= Date.now()))
             )
               return undefined;
+            const method = key.method as CatalogMethod;
+            const reuseKey = JSON.stringify([...validatedOwner, method, m.fingerprint]);
+            const searchKey = responseCacheKeys.search(root);
+            if (listing?.ranksOnly && method === "tools/list" && !validatedCatalogs.has(reuseKey)) {
+              const held = reads.take(storage, searchKey);
+              const raw =
+                held !== undefined
+                  ? held
+                  : ((yield authCall(io, [
+                      requestOwnerMethod(
+                        () => authStorage(storage, "get", [searchKey]) as Effect.Effect<string | null, unknown>,
+                      ),
+                    ])) as string | null);
+              const tools =
+                raw === null
+                  ? undefined
+                  : ((yield authCall(readStoredSearch, [
+                      ctx,
+                      storage,
+                      searchKey,
+                      raw,
+                      m.fingerprint,
+                      () => readRankedCatalog(operation, root, m),
+                    ])) as ToolDef[] | undefined);
+              if (stopped()) return undefined;
+              const hint = hintKey(root, operation.generation.value!);
+              if (hint)
+                rememberChunkHint(hint, {
+                  revision: m.revision,
+                  chunkCount: m.chunkCount,
+                  recorded: tools !== undefined,
+                });
+              if (tools) {
+                const expiredWhenRead = m.expiresAt <= Date.now();
+                if (!(expiredWhenRead || ((yield authCall(namespace, [operation])) as string | undefined)) || stopped())
+                  return undefined;
+                trace?.record("catalog.search.hit", 0, raw!.length);
+                const result: ListToolsResult = { tools: [], ttlMs: m.expiresAt - m.fetchedAt, cacheScope: m.scope };
+                searchTools.set(result, tools);
+                if (expiredWhenRead) {
+                  if (!staleTools || staleTools.manifest.fetchedAt < m.fetchedAt) staleTools = { result, manifest: m };
+                  return undefined;
+                }
+                observeCatalogFetch(ctx, m.fetchedAt, method);
+                observeCatalogExpiry(ctx, method, m.expiresAt - m.fetchedAt, m.expiresAt);
+                decided.served = true;
+                const entry = { value: "", stamp: m.stamp, expiresAt: m.expiresAt, scope: m.scope };
+                servedListings.set(entry, result);
+                return entry;
+              }
+              trace?.record("catalog.search.miss");
+            }
             const chunks: string[] = [];
             for (let first = 0; first < m.chunkCount; first += CHUNKS_PER_READ) {
               if (stopped()) return undefined;
@@ -1398,9 +1500,8 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             )
               return undefined;
             const hint = hintKey(root, operation.generation.value!);
-            if (hint) rememberChunkHint(hint, { revision: m.revision, chunkCount: m.chunkCount });
-            const method = key.method as CatalogMethod;
-            const reuseKey = JSON.stringify([...validatedOwner, method, m.fingerprint]);
+            if (hint)
+              rememberChunkHint(hint, { revision: m.revision, chunkCount: m.chunkCount, validatedAs: reuseKey });
             let accepted = validatedCatalog(reuseKey);
             trace?.record(accepted ? "catalog.validated.hit" : "catalog.validated.miss");
             if (!accepted) {
@@ -1424,7 +1525,20 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             }
             yield authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
             if (stopped()) return undefined;
+            const body = sharing === "private" ? privateBody(accepted, true) : accepted;
             const clean = intake(ctx, method, accepted, true);
+            if (
+              method === "tools/list" &&
+              (clean as ListToolsResult).tools === (body.tools as unknown) &&
+              !(hint && chunkHints.get(hint)?.recorded) &&
+              queueStoredSearch(ctx, storage, searchKey, {
+                fingerprint: m.fingerprint,
+                text: value,
+                tools: toolsRead((body as ListToolsResult).tools),
+              }) &&
+              hint
+            )
+              rememberChunkHint(hint, { revision: m.revision, chunkCount: m.chunkCount, recorded: true });
             trace?.record("catalog.intake");
             trace?.record("catalog.chunks", 0, fingerprint.byteLength, 0, 0, m.chunkCount);
             if (expiredWhenRead || m.expiresAt <= Date.now()) {
@@ -1606,6 +1720,12 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                     }
                   }
                   if (method === "tools/list") (yield authCall(liftFence, [operation])) as void;
+                  if (method === "tools/list")
+                    queueStoredSearch(ctx, storage, responseCacheKeys.search(root), {
+                      fingerprint: fingerprint.fingerprint,
+                      text: value,
+                      tools: toolsOf(value),
+                    });
                   trace?.record("catalog.store", 0, bytes.length, 0, 0, chunkCount);
                   return stamp;
                 }
@@ -1763,7 +1883,10 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           listingCtx,
           requestOwnerMethod(() =>
             authFlow<CatalogPeekEntry | undefined>(function* () {
+              const ranksOnly = readsSearchRecord(listingCtx);
+              if (ranksOnly) wantStoredSearches(listingCtx);
               if (!active?.generationStored) return undefined;
+              active.ranksOnly = ranksOnly;
               const read = (slot: string) =>
                 authInvoke<CacheEntry | undefined>(store, "get", [
                   { method: "tools/list", params: "", partition: JSON.stringify([serverIdentity, slot]) },
@@ -1786,6 +1909,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 if (!result) return undefined;
                 return {
                   result,
+                  search: searchTools.get(result),
                   fetchedAt: catalogFetchedAt(listingCtx) ?? Date.now(),
                   expiresAt: entry.expiresAt,
                 };
@@ -1797,7 +1921,12 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 stale.manifest.expiresAt + STALE_DISCOVERY_MS <= Date.now()
               )
                 return undefined;
-              return { result: stale.result, fetchedAt: stale.manifest.fetchedAt, expiresAt: stale.manifest.expiresAt };
+              return {
+                result: stale.result,
+                search: searchTools.get(stale.result),
+                fetchedAt: stale.manifest.fetchedAt,
+                expiresAt: stale.manifest.expiresAt,
+              };
             }),
           ),
         ]),
@@ -2033,6 +2162,7 @@ const customCatalogPeekNative = /* @__PURE__ */ registerAuth(
       if (!callerOf(ctx)?.authenticated) return;
       const { cache } = (yield authCall(customCatalogCache, [ctx, connectorId])) as CustomCatalogCache;
       const entry = (yield authInvoke(cache, "peekTools", [ctx, "custom-connector"])) as CatalogPeekEntry | undefined;
+      if (entry?.search) return carryRankedPeek({ ...entry, tools: entry.search });
       return entry
         ? { tools: entry.result.tools as ToolDef[], fetchedAt: entry.fetchedAt, expiresAt: entry.expiresAt }
         : undefined;

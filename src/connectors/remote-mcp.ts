@@ -9,6 +9,7 @@ import type { FetchLike, OAuthTokens, Transport } from "@modelcontextprotocol/cl
 import { Duration, Effect } from "effect";
 import { byteReadResponse } from "../byte-read-response.js";
 import { redactSentSecrets, requestSentSecrets, sentSecretsFor } from "../sent-secrets.js";
+import { rankedPeekOf } from "../stored-search.js";
 import { closeCatalogCacheScope } from "../catalog-cache.js";
 import { connectorScopeCleanupClaimed } from "../connector-scope.js";
 import { ConnectorCallError, msg, unavailableCallError } from "../errors.js";
@@ -716,7 +717,12 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
     (ctx: ConnectorContext) =>
       authCall(withActiveSecrets, [
         ctx,
-        authMethod(() => authCall(peekCatalog, [ctx]) as Effect.Effect<ConnectorCatalogPeek | undefined, unknown>),
+        authMethod(() =>
+          Effect.map(authCall(peekCatalog, [ctx]) as Effect.Effect<ConnectorCatalogPeek | undefined, unknown>, (peek) =>
+            peek && rankedPeekOf(peek) ? peek : redactSentSecrets(ctx, peek),
+          ),
+        ),
+        false,
       ]) as Effect.Effect<ConnectorCatalogPeek | undefined, unknown>,
   );
   const readResource = connector.readResource!;

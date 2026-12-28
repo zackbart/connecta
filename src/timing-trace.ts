@@ -7,6 +7,8 @@ export type TimingFamily =
   | "catalog.chunks"
   | "catalog.validated.hit"
   | "catalog.validated.miss"
+  | "catalog.search.hit"
+  | "catalog.search.miss"
   | "catalog.intake"
   | "catalog.decode"
   | "catalog.validate"
@@ -46,6 +48,8 @@ const families = new Set<TimingFamily>([
   "catalog.chunks",
   "catalog.validated.hit",
   "catalog.validated.miss",
+  "catalog.search.hit",
+  "catalog.search.miss",
   "catalog.intake",
   "catalog.decode",
   "catalog.validate",

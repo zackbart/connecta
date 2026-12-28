@@ -1,5 +1,6 @@
 import type { JsonSchema, ToolDef } from "./types.js";
 import { orAbsent } from "./failure.js";
+import { searchToolFacts } from "./tool-safety.js";
 
 const DISCOVERY_DESCRIPTION_LENGTH = 160;
 const DISCOVERY_DESCRIPTION_MINIMUM = 40;
@@ -102,14 +103,13 @@ export function discoverySummary(text: string): { text: string; truncated: boole
 }
 
 function lexicalTokens(text: string): string[] {
-  return text
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
+  return (
+    text
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .toLowerCase()
+      .match(/[a-z0-9]+/g) ?? []
+  );
 }
 
 function normalized(text: string): string {
@@ -227,26 +227,37 @@ function toolTitle(tool: ToolDef): string {
 export const MAX_INPUT_TEXT_PER_TOOL = 512;
 export const MAX_INPUT_TEXT_PER_CATALOG = 128 * 1024;
 
+function* inputWords(tool: ToolDef): Iterable<string> {
+  const search = searchToolFacts(tool);
+  if (search) return yield* search.input;
+  const properties: unknown = tool.inputSchema?.properties;
+  if (properties === null || typeof properties !== "object" || Array.isArray(properties)) return;
+  for (const name in properties) {
+    if (!Object.hasOwn(properties, name)) continue;
+    const description = ((properties as Record<string, unknown>)[name] as { description?: unknown } | null)
+      ?.description;
+    yield name;
+    if (typeof description === "string") yield description;
+  }
+}
+
+export function inputParts(tool: ToolDef, limit = MAX_INPUT_TEXT_PER_TOOL): string[] {
+  let left = Math.min(MAX_INPUT_TEXT_PER_TOOL, limit);
+  const parts: string[] = [];
+  if (left <= 0) return parts;
+  for (const text of inputWords(tool)) {
+    const part = text.length > left ? text.slice(0, left) : text;
+    parts.push(part);
+    left -= part.length + 1;
+    if (left <= 0) break;
+  }
+  return parts;
+}
+
 function inputTexts(tools: ToolDef[]): string[] {
   let catalogLeft = MAX_INPUT_TEXT_PER_CATALOG;
   return tools.map((tool) => {
-    const properties: unknown = tool.inputSchema?.properties;
-    if (properties === null || typeof properties !== "object" || Array.isArray(properties)) return "";
-    let left = Math.min(MAX_INPUT_TEXT_PER_TOOL, catalogLeft);
-    const parts: string[] = [];
-    for (const name in properties) {
-      if (left <= 0) break;
-      if (!Object.hasOwn(properties, name)) continue;
-      const description = ((properties as Record<string, unknown>)[name] as { description?: unknown } | null)
-        ?.description;
-      for (const text of typeof description === "string" ? [name, description] : [name]) {
-        if (left <= 0) break;
-        const part = text.length > left ? text.slice(0, left) : text;
-        parts.push(part);
-        left -= part.length + 1;
-      }
-    }
-    const text = parts.join(" ");
+    const text = inputParts(tool, catalogLeft).join(" ");
     catalogLeft -= text.length;
     return text;
   });
@@ -268,10 +279,11 @@ function buildIndex(tools: ToolDef[], inputs = inputTexts(tools)): SearchIndex {
     };
     ZONES.forEach((zone, index) => {
       Object.freeze(doc[zone]);
-      for (const token of new Set(doc[zone])) {
-        const positions = postings[index]!.get(token) ?? [];
-        positions.push(position);
-        postings[index]!.set(token, positions);
+      const posted = postings[index]!;
+      for (const token of zone === "nameTokens" ? new Set(nameTokens) : doc[zone]) {
+        const positions = posted.get(token);
+        if (positions) positions.push(position);
+        else posted.set(token, [position]);
       }
     });
     return Object.freeze(doc);

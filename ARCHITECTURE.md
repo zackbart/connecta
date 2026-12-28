@@ -188,6 +188,22 @@ are accepted only through the same fences as a cold read. An unscoped
 search reads every visible connector's stored credential beside its first peeks:
 one that registered after a catalog was scanned would have it scanned again.
 
+**Search records.** Beside each manifest, at `<entry>:search`, is what ranking
+reads of that catalog: names, titles, descriptions, annotations and input field
+text, with each tool's span and schema digest in the stored text. An unscoped
+search ranks from it any catalog its isolate does not already hold, then reads
+schemas only for the rows it returns. It
+grants nothing: the manifest, grant, generation and refusal checks run as for a
+catalog read, and run again before a schema is taken. The record is sealed under
+the vault's `storageDigestKey()` for one key, package version and catalog
+fingerprint, and names, by HMAC, the credential forms its text was found clean
+of. A request holding any other form scans that text itself first, and every
+returned row is redacted under the request's own set whatever the record says.
+A missing, altered or older record, one whose text holds a credential, private
+arguments, or a row that no longer matches: each reads the catalogs whole
+instead, never fewer tools. A record is only written after a response, by a
+search that read or published that catalog whole.
+
 **Result stash.** Its bounds are the deployment's, not an isolate's: every
 charge is a row in one ledger record booked by CAS before any chunk is
 written. Pruning proves a deadline passed by writing an expiry probe and

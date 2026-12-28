@@ -42,7 +42,7 @@ import { RequestScope, requestOwner, requestReads } from "../src/runtime/request
 import { openRequest } from "../src/runtime/call.js";
 import { runEdge } from "../src/runtime/run.js";
 import { sqlStorage, type SqlStatement, type SqlDriver } from "../src/storage/sql.js";
-import { sentSecretsForRequest } from "../src/sent-secrets.js";
+import { SentSecrets, sentSecretsForRequest } from "../src/sent-secrets.js";
 import { connectorHealthKeys, oauthGrantKeys, responseCacheKeys, scopes } from "../src/storage/keys.js";
 import { startTimingTrace } from "../src/timing-trace.js";
 import { UNSCOPED_DISCOVERY_BUDGET_MS, withDeadline } from "../src/timeout.js";
@@ -50,8 +50,9 @@ import { LOCAL_CLOSE_BUDGET_MS } from "../src/connectors/remote-mcp/transport.js
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext, deferred, scriptedExecutor, waitFor } from "./fixtures/misc.js";
 import { seedGrant } from "./fixtures/oauth.js";
-import { calcConnector, makeRegistry, required, silentLogger } from "./helpers.js";
-import type { ConnectorContext, KVStorage } from "../src/types.js";
+import { calcConnector, makeRegistry, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
+import { memoryStorage } from "../src/storage/memory.js";
+import type { Connector, ConnectorContext, KVStorage } from "../src/types.js";
 
 const BASE = "https://connecta.test";
 const TOKEN_A = "pA4-k9Xm/2Vq+=";
@@ -2118,6 +2119,327 @@ describe("stored catalog reads", NODE, () => {
   );
 });
 
+describe("search records", NODE, () => {
+  const CREDENTIAL = "Kx7mQ2vR9pL4wZ8n";
+  const NEXT = "Hd3Tb6Wy1Fs5Jg0c";
+  const QUERIES: Parameters<CatalogService["search"]>[0][] = [
+    { query: "list records by owner" },
+    { query: "archived bravo", limit: 3 },
+    { query: "" },
+    { query: "", limit: 5, offset: 7 },
+    { query: "delete record", includeSchemas: "json" },
+    { query: "twin records", includeSchemas: "typescript", limit: 4 },
+    { query: "records", includeSchemas: "compact", includeSchemaKeys: true, fullDescriptions: true },
+    { query: "nothing matches zzzz" },
+  ];
+
+  async function fleet(edit: (team: string, tools: Record<string, unknown>[]) => void = () => {}) {
+    const listing = (team: string) => {
+      const tools: Record<string, unknown>[] = Array.from({ length: 8 }, (_, index) => ({
+        name: `list_${team}_records_${index}`,
+        ...(index % 2 ? { title: `Records ${index}` } : {}),
+        ...(index === 3 ? {} : { description: `Lists ${team} records page ${index}. Filters by owner.` }),
+        inputSchema: {
+          type: "object",
+          properties: {
+            owner: { type: "string", description: `Owner of ${team}.` },
+            archived: { type: "boolean" },
+            nested: { type: "object", properties: { depth: { type: "number", description: "x".repeat(900) } } },
+          },
+        },
+        ...(index === 2 ? { outputSchema: { type: "object", properties: { records: { type: "array" } } } } : {}),
+        ...(index === 5 ? {} : { annotations: { readOnlyHint: true } }),
+      }));
+      tools.push({
+        name: `delete_${team}_record`,
+        inputSchema: { type: "object", properties: { id: { type: "string" } } },
+        annotations: { destructiveHint: true },
+      });
+      edit(team, tools);
+      return tools;
+    };
+    const catalogs: Record<string, Record<string, unknown>[]> = {
+      alpha: listing("alpha"),
+      bravo: listing("bravo"),
+      twin: listing("twin"),
+      other: listing("twin"),
+    };
+    catalogs["other"]![4]!["inputSchema"] = {
+      type: "object",
+      properties: { owner: { type: "string", description: "Owner of twin.", maxLength: 9 }, archived: {}, nested: {} },
+    };
+    const lists: string[] = [];
+    const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const { id, method } = (await request.json()) as { id?: number; method: string };
+      if (id === undefined) return new Response(null, { status: 202 });
+      const team = new URL(request.url).pathname.slice(1);
+      if (method === "tools/list") lists.push(team);
+      const result =
+        method === "initialize"
+          ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: team, version: "1" } }
+          : { tools: catalogs[team], ttlMs: 3_600_000 };
+      return Response.json({ jsonrpc: "2.0", id, result });
+    };
+    const base = memoryStorage();
+    const connectors = Object.keys(catalogs).map((team) =>
+      remoteMcp(team, {
+        url: `https://team.example/${team}`,
+        fetch,
+        versionNegotiation: "legacy",
+        auth: { type: "headers", headers: { Authorization: `Bearer ${team}-${CREDENTIAL}` } },
+      }),
+    );
+    type Options = {
+      store?: KVStorage;
+      isolate?: KVStorage;
+      vaultKey?: string;
+      scope?: object;
+      defers?: boolean;
+      connectors?: Connector[];
+      beforeRead?: (key: string) => Promise<void> | void;
+    };
+    const search = async (args: Parameters<CatalogService["search"]>[0], options: Options = {}) => {
+      const { store = base, isolate, vaultKey = TEST_VAULT_KEY, scope = {}, defers = true, beforeRead } = options;
+      const read: string[] = [];
+      const storage = isolate ?? { ...store };
+      const get = storage.get;
+      storage.get = async (key) => {
+        read.push(key);
+        await beforeRead?.(key);
+        return get(key);
+      };
+      const registry = makeRegistry(options.connectors ?? connectors, {
+        storage,
+        credentialVault: new CredentialVault(storage, vaultKey),
+      });
+      const tails: Promise<unknown>[] = [];
+      const service = new CatalogService(registry, BASE, {
+        requestScope: scope,
+        ...(defers ? { defer: (work) => void tails.push(work) } : {}),
+      });
+      const page = await service.search(args);
+      const owned = openRequest(scope).close();
+      while (tails.length) await tails.shift();
+      await owned;
+      storage.get = get;
+      return { page, read, chunks: read.filter((key) => key.includes(":chunk:")) };
+    };
+    const recordKeys = async (store = base) => (await store.list("")).filter((key) => key.endsWith(":search")).sort();
+    const copy = async (edited: (key: string, value: string) => string | undefined = (_key, value) => value) => {
+      const store = memoryStorage();
+      for (const key of await base.list("")) {
+        const value = edited(key, (await base.get(key))!);
+        if (value !== undefined) await store.set(key, value, { ttlSeconds: 3_600 });
+      }
+      return store;
+    };
+    const unrecorded = () => copy((key, value) => (key.endsWith(":search") ? undefined : value));
+    await search({ query: "records" });
+    expect(await recordKeys()).toHaveLength(4);
+    lists.length = 0;
+    return { base, catalogs, connectors, lists, search, recordKeys, copy, unrecorded };
+  }
+
+  it("ranks from the records, with the answer the catalogs themselves give and only the listed rows' schemas read", async () => {
+    const f = await fleet();
+    for (const args of QUERIES) {
+      const ranked = await f.search(args);
+      const listed = await f.search(args, { store: await f.unrecorded() });
+      expect(ranked.page, JSON.stringify(args)).toEqual(listed.page);
+      expect(ranked.page.catalogErrors).toEqual([]);
+      expect(listed.chunks).toHaveLength(4);
+      const shown = new Set(args.includeSchemas ? ranked.page.entries.map((entry) => entry.connector.id) : []);
+      expect(ranked.chunks).toHaveLength(shown.size);
+    }
+    expect(f.lists).toEqual([]);
+  });
+
+  const tampered: [string, (value: string, all: string[], at: number) => string | undefined][] = [
+    ["missing", () => undefined],
+    ["cut short", (value) => value.slice(0, -40)],
+    ["edited", (value) => value.replace("Lists", "Shows")],
+    ["another catalog's", (_value, all, at) => all[(at + 1) % all.length]!],
+    ["said to name every credential", (value) => value.replace(/^(.*\n.*\n)/, `$1${"0".repeat(24)}`)],
+    ["not a record", () => "{}"],
+  ];
+  it("keeps ranking from the catalogs an isolate holds, reading and writing no record beside them", async () => {
+    const f = await fleet();
+    const store = await f.unrecorded();
+    const isolate = { ...store };
+    const first = await f.search({ query: "records" }, { isolate });
+    expect(await f.recordKeys(store)).toHaveLength(4);
+    const writes = vi.spyOn(isolate, "set");
+    const again = await f.search({ query: "records" }, { isolate });
+    expect(again.page).toEqual(first.page);
+    expect(again.chunks).toHaveLength(4);
+    expect(again.read.filter((key) => key.endsWith(":search"))).toEqual([]);
+    expect(writes.mock.calls.filter(([key]) => key.endsWith(":search"))).toEqual([]);
+  });
+
+  it("lists a catalog again when the text behind its record changed", async () => {
+    const f = await fleet();
+    const store = await f.copy((key, value) =>
+      key.includes(":chunk:") ? value.replaceAll("Owner of alpha.", "Owner of ALPHA.") : value,
+    );
+    const args = { query: "list_alpha_records_0", includeSchemas: "json" as const };
+    const { page } = await f.search(args, { store });
+    expect(page.entries[0]!.tool.inputSchema).toMatchObject({
+      properties: { owner: { description: "Owner of alpha." } },
+    });
+    expect(f.lists).toEqual(["alpha"]);
+  });
+
+  it.each(tampered)("reads the catalogs whole when a record is %s, then writes it again", async (_name, change) => {
+    const f = await fleet();
+    const keys = await f.recordKeys();
+    const all = await Promise.all(keys.map(async (key) => (await f.base.get(key))!));
+    const store = await f.copy((key, value) => (keys.includes(key) ? change(value, all, keys.indexOf(key)) : value));
+    const args = { query: "records", limit: 40, fullDescriptions: true };
+    const listed = await f.search(args, { store: await f.unrecorded() });
+    const found = await f.search(args, { store });
+    expect(found.page).toEqual(listed.page);
+    expect(found.chunks).toHaveLength(4);
+    expect((await f.search({ query: "records" }, { store })).chunks).toEqual([]);
+  });
+
+  it("takes no record another deployment key, an older catalog or a request without a tail stands behind", async () => {
+    const f = await fleet();
+    const [key] = await f.recordKeys();
+    const manifestKey = key!.slice(0, -":search".length);
+    const store = await f.copy((at, value) =>
+      at === manifestKey
+        ? JSON.stringify({
+            ...JSON.parse(value),
+            fingerprint: JSON.parse(value).fingerprint.replace(/.{8}$/, "00000000"),
+          })
+        : value,
+    );
+    await f.search({ query: "records" }, { store });
+    expect(f.lists).toEqual(["alpha"]);
+    expect((await f.search({ query: "records" }, { defers: false })).chunks).toHaveLength(4);
+    const foreign = await f.search({ query: "records" }, { vaultKey: btoa("k".repeat(32)) });
+    expect(foreign.page.entries.length).toBeGreaterThan(0);
+    expect(new Set(f.lists).size).toBe(4);
+  });
+
+  it("INV-5: rescans a record for a credential it does not name, and seals that it is clean of it", async () => {
+    const f = await fleet();
+    const holding = () => {
+      const scope = {};
+      sentSecretsForRequest(scope).add(NEXT);
+      return scope;
+    };
+    const walks = vi.spyOn(SentSecrets.prototype, "holdsNoneIn");
+    const first = await f.search({ query: "records" }, { scope: holding() });
+    expect(first.page).toEqual((await f.search({ query: "records" }, { store: await f.unrecorded() })).page);
+    expect(first.chunks).toEqual([]);
+    expect(walks.mock.calls.length).toBeGreaterThanOrEqual(4);
+    walks.mockClear();
+    expect((await f.search({ query: "records" }, { scope: holding() })).chunks).toEqual([]);
+    expect((await f.search({ query: "records" })).chunks).toEqual([]);
+    expect(walks).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (tool: Record<string, unknown>) => void, string, number?]>([
+    ["a description", (tool) => void (tool["description"] = `Lists records of ${NEXT}.`), "records"],
+    [
+      "a description matched but not listed",
+      (tool) => void (tool["description"] = `Lists records of ${NEXT}.`),
+      NEXT,
+      5,
+    ],
+    [
+      "a listed schema",
+      (tool) =>
+        void (tool["inputSchema"] = { type: "object", properties: { nested: { type: "object", title: `<${NEXT}>` } } }),
+      "alpha records",
+    ],
+  ])(
+    "INV-5: answers as the catalogs do when %s holds a credential its record does not name",
+    async (_place, put, query, offset = 0) => {
+      const f = await fleet((team, tools) => {
+        if (team === "alpha") put(tools[0]!);
+      });
+      const args = { query, includeSchemas: "json" as const, fullDescriptions: true, limit: 40, offset };
+      const scopes = [{}, {}];
+      for (const scope of scopes) sentSecretsForRequest(scope).add(NEXT);
+      const ranked = await f.search(args, { scope: scopes[0]! });
+      const listed = await f.search(args, { scope: scopes[1]!, store: await f.unrecorded() });
+      expect(ranked.page).toEqual(listed.page);
+      expect(JSON.stringify(ranked.page)).not.toContain(NEXT);
+      expect(JSON.stringify((await f.search({ ...args, offset: 0 })).page)).toContain(NEXT);
+    },
+  );
+
+  it("INV-5: reads the catalogs whole while the request holds private arguments", async () => {
+    const f = await fleet();
+    const scope = {};
+    sentSecretsForRequest(scope).arguments(
+      { pin: "bravo-7788" },
+      { type: "object", properties: { pin: { type: "string", writeOnly: true } } },
+    );
+    expect((await f.search({ query: "records" }, { scope })).chunks).toHaveLength(4);
+  });
+
+  it.each(["its text is gone", "its generation is retired"])(
+    "answers from the listings when, once a catalog is ranked, %s",
+    async (how) => {
+      const f = await fleet();
+      const args = { query: "list_alpha_records_0", includeSchemas: "json" as const, fullDescriptions: true };
+      const generation = responseCacheKeys.generation("alpha");
+      const { read, chunks } = await f.search(args);
+      const last = how === "its text is gone" ? chunks.find((key) => key.includes("alpha"))! : generation;
+      let left = read.filter((key) => key === last).length;
+      f.catalogs["alpha"]![0]!["description"] = "Lists alpha records anew.";
+      const { page } = await f.search(args, {
+        beforeRead: async (key) => {
+          if (key !== last || --left !== 0) return;
+          if (last === generation) await f.base.set(generation, crypto.randomUUID());
+          else for (const at of await f.base.list("")) if (at.includes(":chunk:")) await f.base.delete(at);
+        },
+      });
+      expect(left).toBeLessThanOrEqual(0);
+      expect(page.entries[0]!.tool.description).toBe("Lists alpha records anew.");
+      expect(page.entries[0]!.tool.inputSchema).toBeDefined();
+    },
+  );
+
+  it("INV-8: marks a catalog ranked from its record past its freshness as a stale listing, as its listing is", async () => {
+    const f = await fleet();
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now + 3_700_000);
+    const listed = await f.search({ query: "records" }, { store: await f.unrecorded() });
+    const ranked = await f.search({ query: "records" }, { store: await f.copy() });
+    expect(ranked.page).toEqual(listed.page);
+    expect(ranked.page.staleListings?.connectors).toHaveLength(4);
+  });
+
+  it("lists a connector whose peekCatalog copies the peek it wraps", async () => {
+    const f = await fleet();
+    const wrapped = f.connectors.map((connector) => ({
+      ...connector,
+      peekCatalog: async (ctx: ConnectorContext) => ({ ...(await connector.peekCatalog!(ctx))! }),
+    }));
+    const { page } = await f.search({ query: "records" }, { connectors: wrapped });
+    const listed = await f.search({ query: "records" }, { store: await f.unrecorded() });
+    expect(page.total).toBe(listed.page.total);
+    expect(page.catalogErrors).toEqual([]);
+    expect(page.entries.map((entry) => entry.tool)).toEqual(listed.page.entries.map((entry) => entry.tool));
+  });
+
+  it("stores no record for a catalog the full read rewords or refuses to rank", async () => {
+    const f = await fleet();
+    f.catalogs["alpha"]!.push({ name: "alpha_api_search", inputSchema: { type: "object" } });
+    const store = memoryStorage();
+    await f.search({ query: "records" }, { store });
+    expect((await f.recordKeys(store)).filter((key) => key.includes("alpha"))).toEqual([]);
+    expect(await f.recordKeys(store)).toHaveLength(3);
+    expect((await f.search({ query: "records" }, { store })).chunks).toHaveLength(1);
+  });
+});
+
 describe("tool schema names at catalog intake", NODE, () => {
   const SECRET = "sk9QwR4tXk2MvBLz7Yp3Nc8Hd5Jf1Gs6Te0Ua2Vb";
   const PIECES = Array.from({ length: SECRET.length - 7 }, (_, index) => SECRET.slice(index, index + 8));
@@ -2773,7 +3095,7 @@ describe("stale catalog listing", NODE, () => {
     await entered.promise;
     await vi.advanceTimersByTimeAsync(100);
     await discovery;
-    expect(tails).toHaveLength(1);
+    expect(tails).toHaveLength(2);
     f.mode("ok");
     await Promise.all(tails);
     const listings = f.listings();
@@ -4608,7 +4930,7 @@ describe("pre-connect cached catalogs", NODE, () => {
         "Not asked in this search: their tools are listed from each connector's last complete catalog. Calls still check the live catalog. Search with connector set to one of them to ask it now.",
       connectors: [d.ids.shared, d.ids.keyed, d.ids.pinned],
     });
-    expect(deferred).toHaveLength(3);
+    expect(deferred).toHaveLength(4);
     release();
     await Promise.all(deferred);
     expect(d.listings()).toBe(6);
@@ -4793,7 +5115,7 @@ describe("pre-connect cached catalogs", NODE, () => {
     } finally {
       await program.close();
     }
-    expect(deferred).toHaveLength(3);
+    expect(deferred).toHaveLength(4);
     await Promise.all(deferred);
     const next = await d.search(undefined, { defer: (work) => void deferred.push(work) });
     expect(names(next)).toEqual([]);
