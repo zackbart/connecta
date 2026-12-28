@@ -575,7 +575,7 @@ class HostCallBudgetExceeded extends InvocationFailure {
   ) {
     super({
       code: "budget_exceeded",
-      message: `${route} host-call budget exceeded (${maxHostCalls} calls maximum); the run returned nothing. Split the rest across programs of at most ${maxHostCalls} calls each${route === READ_PROGRAM_SOURCE ? "." : "; do not resend any write it sent."}`,
+      message: `${route} host-call budget exceeded (${maxHostCalls} calls maximum); the run returned nothing. Fetch each calls entry that has a resultId instead of repeating it. Split the rest across programs of at most ${maxHostCalls} calls each${route === READ_PROGRAM_SOURCE ? "." : "; do not resend any write it sent."}`,
       retryable: false,
     });
   }
@@ -1919,7 +1919,8 @@ export function createExecuteTool(
         );
       });
       const retained = Effect.tap(answered, (result) => {
-        if (budgetFailure || failureCode(result) === "budget_exceeded") return Effect.void;
+        if (failureCode(result) === "budget_exceeded" && !(budgetFailure instanceof HostCallBudgetExceeded))
+          return Effect.void;
         if (!result.isError && !programWrites.outcomeUnknown) return Effect.void;
         const recovered = new HeldResults(sentSecrets, requestOwner(requestScope));
         return programCalls.retainReads({

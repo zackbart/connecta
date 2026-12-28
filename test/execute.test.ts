@@ -1022,8 +1022,8 @@ describe.each([
     expect(hostCalls).toMatchObject({ code: "budget_exceeded", retryable: false });
     expect(hostCalls.message).toBe(
       route === "execute_code"
-        ? "execute_code host-call budget exceeded (20 calls maximum); the run returned nothing. Split the rest across programs of at most 20 calls each; do not resend any write it sent."
-        : "execute_read_code host-call budget exceeded (20 calls maximum); the run returned nothing. Split the rest across programs of at most 20 calls each.",
+        ? "execute_code host-call budget exceeded (20 calls maximum); the run returned nothing. Fetch each calls entry that has a resultId instead of repeating it. Split the rest across programs of at most 20 calls each; do not resend any write it sent."
+        : "execute_read_code host-call budget exceeded (20 calls maximum); the run returned nothing. Fetch each calls entry that has a resultId instead of repeating it. Split the rest across programs of at most 20 calls each.",
     );
 
     const notice = errorOf(
@@ -2144,24 +2144,49 @@ describe("program call log", () => {
     expect(body(out).note ?? "").not.toContain("calls[].resultId");
   });
 
-  it("keeps budget_exceeded terminal with the log and no retained result", async () => {
+  it("keeps budget_exceeded terminal but leaves its completed reads pageable, and no write", async () => {
+    const registry = makeRegistry([ledger]);
     const out = await createExecuteTool(
-      makeRegistry([ledger]),
+      registry,
       BASE,
       scriptedExecutor(async (fns) => {
-        for (let i = 0; i < 3; i++) await required(fns.call)("ledger.get", {});
+        const call = required(fns.call);
+        await call("ledger.get", { id: "first" });
+        await call("ledger.record", { id: "written" });
+        await call("ledger.get", { id: "second" });
+        await call("ledger.get", { id: "over budget" }).catch(() => {});
         return "unreachable";
       }),
       silentLogger,
       undefined,
-      { maxHostCalls: 2 },
+      { readOnly: false, maxHostCalls: 3 },
     )({ code: "" });
     expect(out.isError).toBe(true);
     expect(body(out).error?.code).toBe("budget_exceeded");
     expect(out.structuredContent).not.toHaveProperty("result");
-    expect(body(out).calls).toEqual([
-      { address: "ledger.get", outcome: "success", durationMs: expect.any(Number) },
-      { address: "ledger.get", outcome: "success", durationMs: expect.any(Number) },
+    const { calls, note } = body(out);
+    expect(calls).toEqual([
+      { address: "ledger.get", outcome: "success", durationMs: expect.any(Number), resultId: expect.any(String) },
+      { address: "ledger.record", outcome: "success", durationMs: expect.any(Number) },
+      { address: "ledger.get", outcome: "success", durationMs: expect.any(Number), resultId: expect.any(String) },
+    ]);
+    expect(note).toContain("calls[].resultId values, in the order the calls started, are retained for 15 minutes.");
+    const fetched = await createExecuteTool(
+      registry,
+      BASE,
+      scriptedExecutor(async (fns) => {
+        const texts: unknown[] = [];
+        for (const { resultId } of required(calls)) {
+          if (resultId !== undefined)
+            texts.push(JSON.parse(((await required(fns.result)(resultId, { all: true })) as { text: string }).text));
+        }
+        return texts;
+      }),
+      silentLogger,
+    )({ code: "" });
+    expect(required(fetched.structuredContent).result).toEqual([
+      { tool: "get", echo: "first" },
+      { tool: "get", echo: "second" },
     ]);
   });
 });
