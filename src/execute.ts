@@ -558,6 +558,7 @@ interface SandboxLimits {
   transferMemory: TransferMemory;
   dispatchController?: AbortController | undefined;
   unawaited?: { read: boolean } | undefined;
+  succeeded?: Set<string> | undefined;
   heldResults?: HeldResults | undefined;
   programCalls?: ProgramCalls | undefined;
 }
@@ -1522,6 +1523,7 @@ function sandboxProvider(
             const settled = running.then(
               (value) => {
                 if (counted) hostCalls.succeeded++;
+                limits.succeeded?.add(name);
                 return budgetFailure ? stopped : redactAgentOutput(sentSecrets, value);
               },
               (err: unknown) => {
@@ -1708,6 +1710,7 @@ export function createExecuteTool(
     programWrites: ProgramWrites,
     programCalls: ProgramCalls,
     unawaited: { read: boolean },
+    succeeded: Set<string>,
     retention: { note?: string },
     ceiling: ResponseCeiling,
     stop: { budget: boolean },
@@ -1792,6 +1795,7 @@ export function createExecuteTool(
                 resultDependencies,
                 dispatchController,
                 unawaited,
+                succeeded,
                 heldResults,
                 programCalls,
               },
@@ -1947,6 +1951,7 @@ export function createExecuteTool(
         const programWrites = new ProgramWrites();
         const programCalls = new ProgramCalls();
         const unawaited = { read: false };
+        const succeeded = new Set<string>();
         const retention: { note?: string } = {};
         const stop = { budget: false };
         const ceiling = responseCeiling(
@@ -1973,6 +1978,7 @@ export function createExecuteTool(
             programWrites,
             programCalls,
             unawaited,
+            succeeded,
             retention,
             ceiling,
             stop,
@@ -1991,7 +1997,7 @@ export function createExecuteTool(
               );
               const counts = { ...hostCalls, failed: hostCalls.attempted - hostCalls.succeeded };
               const note = [
-                finishedRunNote(result, hostCalls.attempted, programWrites.sent, unawaited.read),
+                finishedRunNote(result, hostCalls.attempted, programWrites.sent, unawaited.read, succeeded),
                 result.isError && programCalls.retained ? RETAINED_READS_NOTE : undefined,
                 retention.note,
               ]
@@ -2028,19 +2034,32 @@ const UNAWAITED_HINT =
   "Await the connecta call before reading its result fields, for example const result = await connecta.call(address, args).";
 const SENT_NOTE =
   "Its writes were already sent. Do not rerun it, even with a fix: read their targets in a new program.";
+const RETURN_SHAPES = [
+  [
+    "call",
+    'connecta.call returns { data, format }, so its fields are under .data, such as .data.results; format "paged" has no data.',
+  ],
+  ["search", "connecta.search returns { tools }."],
+  ["describe", "connecta.describe returns { tools }, so a schema is at .tools[0].inputSchema."],
+] as const;
 
 function finishedRunNote(
   result: ToolResult,
   attempted: number,
   wrote: boolean,
   unawaited: boolean,
+  succeeded: ReadonlySet<string>,
 ): string | undefined {
   if (result.isError) return undefined;
   if (unawaited) return wrote ? `${UNAWAITED_HINT} ${SENT_NOTE}` : UNAWAITED_HINT;
   const body = result.structuredContent;
   if (body?.result !== undefined || body?.emitted !== undefined) return undefined;
-  if (wrote) return `Program returned nothing. ${SENT_NOTE}`;
-  return `Program returned nothing${attempted > 0 ? ", though its calls ran" : " and made no host calls"}. Add a return.`;
+  const shapes = RETURN_SHAPES.filter(([name]) => succeeded.has(name)).map(([, shape]) => shape);
+  if (wrote) return ["Program returned nothing.", ...shapes, SENT_NOTE].join(" ");
+  const lead = `Program returned nothing${attempted > 0 ? ", though its calls ran" : " and made no host calls"}.`;
+  return shapes.length > 0
+    ? [lead, "Add a return, or correct a field that was undefined.", ...shapes].join(" ")
+    : `${lead} Add a return.`;
 }
 
 interface RunReport {

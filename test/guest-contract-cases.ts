@@ -1725,8 +1725,9 @@ function record(outcome: ContractOutcome): Record<string, unknown> {
   return outcome.result as Record<string, unknown>;
 }
 
-const RETURNED_NOTHING_AFTER_WRITE =
-  "Program returned nothing. Its writes were already sent. Do not rerun it, even with a fix: read their targets in a new program.";
+const CALL_SHAPE =
+  'connecta.call returns { data, format }, so its fields are under .data, such as .data.results; format "paged" has no data.';
+const RETURNED_NOTHING_AFTER_WRITE = `Program returned nothing. ${CALL_SHAPE} Its writes were already sent. Do not rerun it, even with a fix: read their targets in a new program.`;
 
 const HOOKED_OBJECT_MEMBERS = `toJSON() { note("toJSON"); return "forged json"; }, toString() { note("toString"); return "forged text"; }, valueOf() { note("valueOf"); return "forged value"; }, [Symbol.toPrimitive]() { note("toPrimitive"); return "forged primitive"; }`;
 const PROXY_TRAPS = `{ get(t, k) { note("get"); return Reflect.get(t, k); }, has(t, k) { note("has"); return Reflect.has(t, k); }, getOwnPropertyDescriptor(t, k) { note("descriptor"); return Reflect.getOwnPropertyDescriptor(t, k); }, getPrototypeOf(t) { note("prototype"); return Reflect.getPrototypeOf(t); }, ownKeys(t) { note("keys"); return Reflect.ownKeys(t); } }`;
@@ -1935,12 +1936,50 @@ const CONTRACT_CASES: ContractCase[] = [
   {
     clauses: "R1",
     name: "INV-9: a program that read and returned nothing may safely add a return",
-    code: `async () => { await connecta.call("reader.read", { value: "x" }); }`,
+    code: `async () => { await connecta.skill("usage"); }`,
     check(outcome) {
       expect(outcome.isError).toBe(false);
       expect(outcome.value.note).toBe("Program returned nothing, though its calls ran. Add a return.");
     },
   },
+  ...(
+    [
+      ["a call field read beside data", `(await connecta.call("reader.read", { value: "x" })).echo`, [CALL_SHAPE]],
+      [
+        "a schema read off a describe page",
+        `(await connecta.describe({ address: "reader.read" })).inputSchema`,
+        ["connecta.describe returns { tools }, so a schema is at .tools[0].inputSchema."],
+      ],
+      [
+        "tools read off a search page's result",
+        `(await connecta.search({ query: "read" })).result?.tools`,
+        ["connecta.search returns { tools }."],
+      ],
+      [
+        "a program using all three",
+        `(await Promise.all([connecta.describe({ address: "reader.read" }), connecta.search({ query: "read" }), connecta.call("reader.read", { value: "x" })])).missing`,
+        [
+          CALL_SHAPE,
+          "connecta.search returns { tools }.",
+          "connecta.describe returns { tools }, so a schema is at .tools[0].inputSchema.",
+        ],
+      ],
+      ["a failed call", `(await connecta.call("reader.flaky").catch(() => ({}))).data`, undefined],
+    ] as const
+  ).map(([label, expression, shapes]): ContractCase => ({
+    clauses: "R1",
+    name: `${label} that returns undefined is told the shapes its successful calls returned`,
+    code: `async () => ${expression}`,
+    check(outcome) {
+      expect(outcome.isError, outcome.text).toBe(false);
+      expect(outcome.value).not.toHaveProperty("result");
+      expect(outcome.value.note).toBe(
+        shapes
+          ? `Program returned nothing, though its calls ran. Add a return, or correct a field that was undefined. ${shapes.join(" ")}`
+          : "Program returned nothing, though its calls ran. Add a return.",
+      );
+    },
+  })),
   {
     clauses: "R1",
     name: "a program with no calls and no return is told to add one",

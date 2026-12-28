@@ -545,6 +545,11 @@ nothing was emitted, the response carries a fixed `note`:
 - after reads only: `Program returned nothing, though its calls ran. Add a return.`
 - with no calls: `Program returned nothing and made no host calls. Add a return.`
 
+When a `call`, `search` or `describe` succeeded, the note also names what it
+returns (`{ data, format }` or `{ tools }`) and says to correct a field that was
+undefined, since reading `.results` for `.data.results` returns nothing too.
+After a write it states the shapes and still forbids a rerun.
+
 A returned `null` is a return. A missing-await hint (`E6`) goes in `note` even
 beside a value, followed by the write sentence when a write was sent.
 
