@@ -35,7 +35,7 @@ import { ownerReads, RequestScope } from "./runtime/request-scope.js";
 import type { RequestReads } from "./runtime/request-reads.js";
 import { serviceFor, setViewService, viewServices } from "./runtime/call.js";
 import { ConnectorCallError } from "./errors.js";
-import { isImmutable } from "./immutable-data.js";
+import { deepFreeze, isImmutable } from "./immutable-data.js";
 import { assertListedHeaderDeclarations } from "./header-declarations.js";
 import { fingerprintSerializedCatalog } from "./catalog-fingerprint.js";
 import {
@@ -635,13 +635,16 @@ const VALIDATED_BYTES = 16 * 1024 * 1024;
 const [SLOT_BYTES, CONTAINER_BYTES, STRING_BYTES, NUMBER_BYTES, KEY_SHAPE_BYTES] = [8, 48, 32, 16, 120];
 const INTERNED_UNITS = 10;
 const twoByteText = /[\u0100-\uffff]/;
-function rememberValidated(key: string, value: CatalogResult, text: string): void {
+function validatedCatalog(key: string): CatalogResult | undefined {
   const retained = validatedCatalogs.get(key);
-  if (retained) {
-    validatedCatalogs.delete(key);
-    validatedCatalogs.set(key, retained);
-    return;
-  }
+  if (!retained) return undefined;
+  validatedCatalogs.delete(key);
+  validatedCatalogs.set(key, retained);
+  return retained.value;
+}
+function rememberValidated(key: string, value: CatalogResult, text: string): void {
+  if (validatedCatalogs.has(key)) return;
+  deepFreeze(value);
   const unitBytes = twoByteText.test(text) ? 2 : 1;
   const stringBytes = (item: string) => STRING_BYTES + item.length * unitBytes;
   const interned = new Set<string>();
@@ -660,7 +663,6 @@ function rememberValidated(key: string, value: CatalogResult, text: string): voi
       if (!Object.is(item | 0, item)) bytes += NUMBER_BYTES;
     } else if (item && typeof item === "object") {
       bytes += CONTAINER_BYTES;
-      Object.freeze(item);
       for (const name of Array.isArray(item) ? [] : Object.keys(item))
         if (!interned.has(name)) {
           interned.add(name);
@@ -958,7 +960,12 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
         configHash: string;
       }>(catalogLocation, [ctx, config, authPartition]);
       const storage = policy?.storage ?? ctx.storage;
-      const storeIdentity = storeIdentityOf(storage);
+      const validatedOwner = [
+        storeIdentityOf(storage),
+        policy?.partition ?? JSON.stringify(callerOf(ctx) ?? null),
+        ctx.baseUrl,
+        ctx.publicUrl,
+      ];
       const hintKey = (root: string, generation: string) => {
         const namespace = responseCacheKeys.namespace(connectorId, configHash, generation);
         return root.startsWith(namespace)
@@ -1395,8 +1402,8 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             const hint = hintKey(root, operation.generation.value!);
             if (hint) rememberChunkHint(hint, { revision: m.revision, chunkCount: m.chunkCount });
             const method = key.method as CatalogMethod;
-            const reuseKey = JSON.stringify([storeIdentity, root, partition, m.fingerprint]);
-            let accepted = validatedCatalogs.get(reuseKey)?.value;
+            const reuseKey = JSON.stringify([...validatedOwner, method, m.fingerprint]);
+            let accepted = validatedCatalog(reuseKey);
             trace?.record(accepted ? "catalog.validated.hit" : "catalog.validated.miss");
             if (!accepted) {
               const result = JSON.parse(value) as CatalogResult;
@@ -1415,13 +1422,13 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               trace?.record("catalog.validate");
               if (stopped() || validated.issues) return undefined;
               accepted = validated.value;
+              rememberValidated(reuseKey, accepted, value);
             }
             yield authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
             if (stopped()) return undefined;
             const clean = intake(ctx, method, accepted, true);
             trace?.record("catalog.intake");
             trace?.record("catalog.chunks", 0, fingerprint.byteLength, 0, 0, m.chunkCount);
-            rememberValidated(reuseKey, accepted, value);
             if (expiredWhenRead || m.expiresAt <= Date.now()) {
               trace?.record("catalog.cache.expired");
               if (method === "tools/list" && (!staleTools || staleTools.manifest.fetchedAt < m.fetchedAt))

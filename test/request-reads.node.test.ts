@@ -2439,7 +2439,7 @@ describe("request budgets", () => {
         ),
         search: await over("Echo text back", () => d.tool(app, "search_tools", { query: "echo text" })),
       };
-      expect(counts).toEqual({ call: 7, value: 8, program: 9, search: 13 });
+      expect(counts).toEqual({ call: 7, value: 8, program: 9, search: 7 });
     } finally {
       walks.restore();
     }
