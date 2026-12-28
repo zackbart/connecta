@@ -27,6 +27,7 @@ const WORKERS_SUITES = [
   "test/auth-admission-workerd.test.ts",
   "test/clerk-organization-workerd.test.ts",
   "test/remote-mcp-principal-forwarding.test.ts",
+  "test/result-download.test.ts",
   "test/unhandled-rejections.test.ts",
 ];
 for (const suite of WORKERS_SUITES) {

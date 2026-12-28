@@ -78,6 +78,26 @@ export const resultKeys = {
   chunk: (id: string, index: number) => validateStorageKey(index === 0 ? `result:${id}` : `result:${id}#${index}`),
 } as const satisfies Keyed;
 
+/** Seconds a download link accepts new transfers. */
+export const RESULT_LINK_TTL_SECONDS = 300;
+
+/**
+ * A download link to one stashed result, under the SHA-256 of its token. The
+ * value names the result and the caller it was issued to, never the token.
+ */
+export const resultLinkKeys = {
+  family: {
+    name: "result-link",
+    scope: "root",
+    prefixes: ["result-link:v1:"],
+    version: { number: 1, in: "key" },
+    codec: jsonCodec,
+    ttl: { kind: "configured", by: "five minutes, or the stashed result's expiry once a transfer starts" },
+    durable: false,
+  },
+  link: (tokenHash: string) => validateStorageKey(`result-link:v1:${tokenHash}`),
+} as const satisfies Keyed;
+
 /** Random key for opaque operator viewer partitions; never leaves storage. */
 export const operatorViewerKeys = {
   family: {

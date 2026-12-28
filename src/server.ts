@@ -3,6 +3,7 @@ import { authenticationSnapshot } from "./auth-admission.js";
 import { aggregateCallAdmissionSnapshots } from "./call-admission.js";
 import { isAdmittingExecutor } from "./executor-admission.js";
 import { createMcpRoute } from "./routes/mcp.js";
+import { routeDownload } from "./routes/download.js";
 import { createRouteDispatcher } from "./routes/dispatch.js";
 import { runEdge } from "./runtime/run.js";
 import {
@@ -69,7 +70,12 @@ export function createFetchHandler(
     });
   };
 
-  const route = createRouteDispatcher(routeMcp.handle, metadata, health);
+  const route = createRouteDispatcher(
+    routeMcp.handle,
+    metadata,
+    health,
+    registry.resultDownloads ? routeDownload : undefined,
+  );
 
   const serve = (
     request: Request,

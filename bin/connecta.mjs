@@ -3,7 +3,7 @@
 import { lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
 import { copyFile, cp, lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { CONNECTA_VERSION } from "./version.mjs";
-import { META_TOOL_NAMES, READ_PROGRAM_TOOL } from "./meta-tool-names.mjs";
+import { DOWNLOAD_TOOL, META_TOOL_NAMES, READ_PROGRAM_TOOL } from "./meta-tool-names.mjs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
@@ -604,7 +604,7 @@ async function checkMcp({ health, executorName, agent, pool, token, authHeaders,
     readRoute = !native && actual.includes(READ_PROGRAM_TOOL);
     const expected = native
       ? ["authorize_connector", "skills", executeCode ? "execute_code" : "read_result"].sort()
-      : [...META_TOOL_NAMES, ...(readRoute ? [READ_PROGRAM_TOOL] : [])].sort();
+      : [...META_TOOL_NAMES, ...[READ_PROGRAM_TOOL, DOWNLOAD_TOOL].filter((name) => actual.includes(name))].sort();
     toolCount = expected.length;
     if (
       native

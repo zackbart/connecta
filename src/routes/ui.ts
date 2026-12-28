@@ -1,7 +1,7 @@
 import { accountRestrictionOf } from "../oauth-account.js";
 import { withDeadlineEffect } from "../runtime/run.js";
 import { operatorAsset } from "../operator-ui/assets.js";
-import { operatorActivityContext } from "./activity-context.js";
+import { routeActivityContext } from "./activity-context.js";
 import { isSafeHttpsUrl } from "../branding.js";
 import { htmlSecurityHeaders } from "../html-security.js";
 import { oauthConnectUrl, oauthConnectUnavailable } from "../oauth-handoff.js";
@@ -149,7 +149,7 @@ function connectorDetail(context: RouteContext, id: string): Effect.Effect<Respo
       baseUrl,
       {
         serverInfo: opts.config.serverInfo,
-        activityContext: operatorActivityContext(context, authz),
+        activityContext: routeActivityContext(context, authz),
         credentialVault: opts.config.vault,
         secretSources: opts.config.secretSources,
         activityEnabled,

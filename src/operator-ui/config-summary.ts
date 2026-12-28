@@ -186,6 +186,7 @@ const LIMITS: Record<string, { label: string; short?: string; headline?: number 
   "discovery.probeTimeoutMs": { label: "Probe timeout" },
   "results.maxStashBytes": { label: "Stash size" },
   "results.maxStashEntries": { label: "Stash entries" },
+  "results.downloads": { label: "Download links" },
   "execute.maxEmittedBytes": { label: "Program output", short: "Output" },
   "execute.maxEmittedBlocks": { label: "Output blocks" },
   "execute.hostCallTimeoutMs": { label: "Host call timeout", short: "Host call" },

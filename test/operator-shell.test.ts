@@ -1489,7 +1489,7 @@ describe("activity and settings pages", () => {
         "Discovery",
         ["Concurrency: 4", "Min refresh: 0 s", "Zero-hint refresh: 0 s", "Max refresh: 1 day", "Probe timeout: 30 s"],
       ],
-      ["Results", ["Stash size: 8.4 MB", "Stash entries: 64"]],
+      ["Results", ["Stash size: 8.4 MB", "Stash entries: 64", "Download links: Off"]],
       [
         "Programs",
         [

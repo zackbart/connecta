@@ -24,6 +24,7 @@ import {
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server";
 import { withAuthorizationHandoff } from "./authorization-handoff.js";
+import { DOWNLOAD_TOOL } from "./result-download.js";
 import { classifyCallError, type CallErrorDetails } from "./errors.js";
 import { nativeRecovery } from "./native-recovery.js";
 import { CatalogService } from "./catalog-service.js";
@@ -59,7 +60,13 @@ const WRITE_CONNECTOR_HEAD = 24;
 const PLAIN_TOOL = /^[A-Za-z0-9-](?:[A-Za-z0-9-]|_(?!_))*$/;
 const NATIVE_NAME = new RegExp(`^[A-Za-z][A-Za-z0-9_-]{0,${NATIVE_NAME_MAX - 1}}$`);
 
-const NATIVE_OWN_TOOLS: ReadonlySet<string> = new Set(["execute_code", "skills", "read_result", "authorize_connector"]);
+const NATIVE_OWN_TOOLS: ReadonlySet<string> = new Set([
+  "execute_code",
+  "skills",
+  "read_result",
+  "authorize_connector",
+  DOWNLOAD_TOOL,
+]);
 
 const enc = new TextEncoder();
 

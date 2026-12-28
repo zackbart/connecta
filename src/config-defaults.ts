@@ -14,6 +14,7 @@ export const CONFIG_DEFAULTS = {
   results: {
     maxStashBytes: 8 * 1024 * 1024,
     maxStashEntries: 64,
+    downloads: false,
   },
   execute: {
     maxEmittedBytes: 4_000_000,

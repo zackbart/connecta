@@ -507,6 +507,7 @@ export type FailureEvent =
   | "operator status"
   | "operator agent slots read failed"
   | "result paging unavailable"
+  | "result download failed"
   | "native catalog unavailable"
   | "native name collision"
   | "native tools/list refused a pool over the 1,000-tool native cap"

@@ -33,6 +33,7 @@ import type { Connector, Executor, InboundAuth, KVStorage, Logger } from "./type
 import { CONNECTA_VERSION } from "./version.js";
 import { quotedForLogLine } from "./tool-name.js";
 import { isWorkspaceAddress } from "./workspace-address.js";
+import { classifyHost } from "./url-safety.js";
 
 const STORAGE_METHODS = ["get", "set", "delete", "list", "compareAndSet"] as const;
 
@@ -139,6 +140,16 @@ const results = {
   maxStashBytes: whole({ min: 0, default: D.results.maxStashBytes }),
   /** Stored or in-flight entries. Default 64. Zero disables stashing. */
   maxStashEntries: whole({ min: 0, default: D.results.maxStashEntries }),
+  /**
+   * `true` lists `download_result`, which gives a caller a five-minute link to
+   * one of their own stored results at `/download/<token>`. The link needs no
+   * sign-in, so whoever holds it can fetch that result once. Requires
+   * `publicUrl` on https, or http on a loopback host. Default false.
+   */
+  downloads: opaque<boolean, boolean>({
+    check: assertFlag,
+    resolve: (value) => value ?? D.results.downloads,
+  }),
 };
 
 const execute = {
@@ -779,6 +790,12 @@ function rejectUnknownOptions(paths: string[]): void {
   );
 }
 
+function carriesBearerLinks(publicUrl: string | undefined): boolean {
+  if (!publicUrl) return false;
+  const { protocol, hostname } = new URL(publicUrl);
+  return protocol === "https:" || classifyHost(hostname) === "loopback";
+}
+
 function assertCoherent(config: Parsed): void {
   if (
     config.discovery.catalogMinTtlSeconds > config.discovery.catalogMaxTtlSeconds ||
@@ -819,6 +836,12 @@ function assertCoherent(config: Parsed): void {
     throw new ConfigError(
       "ConnectaConfig.agents needs accessTokens: accessTokens(storage) from @zackbart/connecta/auth/access-tokens " +
         "holds each agent's token slot.",
+    );
+  }
+  if (config.results.downloads && !carriesBearerLinks(config.publicUrl)) {
+    throw new ConfigError(
+      "ConnectaConfig.results.downloads needs publicUrl on https, or http on a loopback host for local development: " +
+        "a download link is a secret, so its origin is never taken from a request and it never crosses a network in the clear.",
     );
   }
   if (!config.publicUrl && config.auth.some((provider) => provider.requiresPublicUrl)) {

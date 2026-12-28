@@ -11,6 +11,8 @@ A [native pool](./meta-tools.md#native-tool-surface) lists individual operations
 Use your host's tool search, call a known operation directly, and follow its
 repair or authorization handoff. Use `execute_code` for combined work when
 listed; without code, page results through the listed `read_result` tool.
+Where `download_result` is listed, it [saves a stored result](./downloads.md)
+to a file instead of paging it into context.
 
 Meta endpoints expose seven top-level tools, plus `execute_read_code` on an
 effectively writable endpoint unless `execute.readRoute` is disabled.

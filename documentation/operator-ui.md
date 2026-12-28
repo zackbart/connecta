@@ -593,8 +593,8 @@ path on Node), which costs a storage write and retention cleanup per operation.
 Existing D1 and SQLite tables need no new columns.
 
 Rows use `kind: "operation"` and a fixed name (`search`, `describe`, `result`,
-`skill`, `program`, `authorize`, `refresh`), with `source` `execute_read_code` for a read
-program and its operations and `execute_code` otherwise. They hold duration,
+`skill`, `program`, `authorize`, `refresh`, `link`, `download`), with `source` `execute_read_code` for a read
+program and its operations, else `execute_code`. They hold duration,
 outcome, a checked error code, measured page bytes, and for a program its
 host-call counts (`attempted`, `admitted`, `succeeded`, `failed`) and write
 counts (`succeeded`, `failed`, `unknown`). No query, caller-supplied address,

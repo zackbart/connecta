@@ -70,7 +70,7 @@ export function operationActivity<A, E, R>(
                 );
           try {
             const page =
-              name === "result" && Exit.isSuccess(exit)
+              (name === "result" || name === "download") && Exit.isSuccess(exit)
                 ? (exit.value as { bytes?: unknown; structuredContent?: { bytes?: unknown } } | undefined)
                 : undefined;
             const bytes = page?.structuredContent?.bytes ?? page?.bytes;
@@ -138,7 +138,17 @@ const countsValid = (counts: object | undefined, keys: readonly string[]) =>
 const HOST_CALL_KEYS = ["attempted", "admitted", "succeeded", "failed"] as const;
 const WRITE_KEYS = ["succeeded", "failed", "unknown"] as const;
 
-const OPERATION_NAMES = new Set(["search", "describe", "result", "skill", "program", "authorize", "refresh"]);
+const OPERATION_NAMES = new Set([
+  "search",
+  "describe",
+  "result",
+  "skill",
+  "program",
+  "authorize",
+  "refresh",
+  "link",
+  "download",
+]);
 export function checkedActivityOperation(value: unknown): ActivityOperation | undefined {
   if (!value || typeof value !== "object") return undefined;
   const input = value as ActivityOperation;

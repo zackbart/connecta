@@ -19,6 +19,15 @@ export function agentEndpointPool(path: string): string | undefined {
  * path the edge bypasses can fall through to a human route.
  */
 export function isAgentPath(path: string): boolean {
+  return isUnder("/agent", path);
+}
+
+/** The same wide match for downloads, whose edge also lets every caller through. */
+export function isDownloadPath(path: string): boolean {
+  return isUnder("/download", path);
+}
+
+function isUnder(prefix: string, path: string): boolean {
   let value = path;
   for (let round = 0; value.includes("%"); round++) {
     if (round === MAX_DECODE_ROUNDS) return true;
@@ -30,5 +39,5 @@ export function isAgentPath(path: string): boolean {
     .replace(/\\/g, "/")
     .replace(/\/{2,}/g, "/")
     .toLowerCase()
-    .startsWith("/agent");
+    .startsWith(prefix);
 }
