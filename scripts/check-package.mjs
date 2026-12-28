@@ -348,6 +348,7 @@ try {
     "dist/executors/quickjs-child.js",
     "dist/executors/quickjs-protocol.js",
     "dist/executors/quickjs-runtime.js",
+    "dist/executors/quickjs-text.js",
     "dist/auth/cloudflare-access.js",
     "dist/auth/cloudflare-access.d.ts",
     ...providers.flatMap(({ name }) => [`dist/providers/${name}/index.js`, `dist/providers/${name}/index.d.ts`]),

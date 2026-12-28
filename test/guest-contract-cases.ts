@@ -1897,6 +1897,37 @@ const DESCRIBED_REJECTION_CASES: ContractCase[] = [
 
 const CONTRACT_CASES: ContractCase[] = [
   {
+    clauses: "P2",
+    name: "a program converts base64 and UTF-8 with the platform functions and catches invalid input",
+    code: `async () => {
+      const failure = (run) => { try { return run(); } catch (error) { return error.name; } };
+      const bytes = new TextEncoder().encode("né✓😀");
+      const base64 = btoa(String.fromCharCode(...bytes));
+      const decoder = new TextDecoder();
+      return {
+        base64,
+        text: new TextDecoder().decode(Uint8Array.from(atob(base64), (unit) => unit.charCodeAt(0))),
+        streamed: decoder.decode(bytes.subarray(0, 8), { stream: true }) + decoder.decode(bytes.subarray(8)),
+        replaced: new TextDecoder().decode(new Uint8Array([97, 255])),
+        refused: [
+          failure(() => atob("not base64!")),
+          failure(() => btoa("✓")),
+          failure(() => new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array([255]))),
+          failure(() => new TextDecoder("nope")),
+        ],
+      };
+    }`,
+    check(outcome) {
+      expect(outcome.result, outcome.text).toEqual({
+        base64: "bsOp4pyT8J+YgA==",
+        text: "né✓😀",
+        streamed: "né✓😀",
+        replaced: "a\ufffd",
+        refused: ["InvalidCharacterError", "InvalidCharacterError", "TypeError", "RangeError"],
+      });
+    },
+  },
+  {
     clauses: "R9",
     name: "a program that throws after a completed read keeps that read pageable in its call log",
     code: `async () => {

@@ -133,8 +133,9 @@ comments, and recovers one JavaScript fence (even inside prose),
 declaration with simple parameters. Multiple fences, extra statements
 (`async () => 1; 2`) and bare statement bodies are not recovered.
 
-**P2.** The only capabilities are the `connecta` functions and captured
-`console.log`/`warn`/`error`. Anything else a runtime exposes is outside the
+**P2.** The only capabilities are the `connecta` functions, captured
+`console.log`/`warn`/`error`, and the platform's `atob`, `btoa`, `TextEncoder`
+and `TextDecoder` (UTF-8). They convert values and reach nothing. Anything else a runtime exposes is outside the
 portable contract and must not be used; QuickJS grants none of it, and a
 loader-only Dynamic Worker denies egress and filesystem access but exposes the
 builtins in `X5`. Denied egress does not stop a read tool's arguments from
@@ -1149,7 +1150,10 @@ that can never settle; the Dynamic Worker waits for its deadline.
 
 **X8. Unknown properties.** Both expose only [the surface](#the-surface);
 calling anything else is a guest `TypeError` (`E6`). Engine text is not
-contract.
+contract. QuickJS has no `DOMException`: invalid `atob` or `btoa` input throws an
+`Error` named `InvalidCharacterError`, and its `TextDecoder` refuses every
+encoding but UTF-8 with `RangeError`. Conversions count toward its CPU budget
+(`L5`), and a per-byte loop over the output costs far more than the conversion.
 
 **X9. Values outside JSON.** The Dynamic Worker ends the run; QuickJS converts
 lossily (a cyclic object returns `"[object Object]"`). Neither returns the
