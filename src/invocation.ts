@@ -65,6 +65,7 @@ import {
   knownProviderFailure,
   openLogicalCall,
 } from "./provider-call.js";
+import { REPEATABLE_CALL_FAILED } from "./program-writes.js";
 import { classifyWriteOutcome, settleWrite, settleWriteResult } from "./write-outcome.js";
 import {
   classificationDigest,
@@ -465,7 +466,7 @@ export class InvocationService {
                   retry: !error.toolAnswered
                     ? "No safe replay action exists. Re-read the target to reconcile whether the write took effect."
                     : resolved && acceptsRepeat(resolved.definition)
-                      ? "This deployment serves this tool as a read that may be repeated, although its source declares that it can write. Connecta will not resend it. Correct the call and send it again; if it could have changed data, read its target first."
+                      ? REPEATABLE_CALL_FAILED
                       : "Its outcome is unknown: its handler ran before it answered, so check its target before acting. Give the user any approval link or request id in the message. Connecta will not resend it; a call the tool's words ask for is a new call.",
                 }
               : {}),

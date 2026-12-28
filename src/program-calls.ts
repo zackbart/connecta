@@ -3,7 +3,7 @@ import type { InvocationOutcome } from "./invocation.js";
 import type { HeldResults } from "./result-seal.js";
 import { withDeadlineEffect } from "./runtime/run.js";
 import { RESULT_TTL_SECONDS } from "./storage/keys.js";
-import { acceptsRepeat, isWriteLike } from "./tool-safety.js";
+import { isWriteLike } from "./tool-safety.js";
 import { classifyWriteOutcome } from "./write-outcome.js";
 
 export type CallOutcome = "success" | "failure" | "unknown" | "refused";
@@ -39,7 +39,6 @@ export function callOutcome(outcome: InvocationOutcome<unknown>): CallOutcome {
   if (!outcome.dispatched) return "refused";
   const writeLike = outcome.resolved === undefined || isWriteLike(outcome.resolved.definition);
   if (!writeLike && outcome.error.writeOutcome !== "unknown") return "failure";
-  if (outcome.error.toolAnswered && outcome.resolved && acceptsRepeat(outcome.resolved.definition)) return "failure";
   const state = classifyWriteOutcome(outcome);
   return state === "ok" ? "success" : state === "unknown" ? "unknown" : "failure";
 }

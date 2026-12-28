@@ -35,8 +35,10 @@ const UNKNOWN_WRITE_ARGS = "Echoed arguments may be partial or absent; use your 
 const NO_PROGRAM_RERUN =
   "Do not rerun this program: writes it already sent would repeat. If a tool's words call for a further call, send only that operation, as a new call.";
 
-const REPEATABLE_READ_FAILED =
-  "The tool answered with an error. This deployment serves it as a read that may be repeated, although its source declares that it can write. Connecta will not resend it, and the program's return was discarded. Correct the call and run the program again; if a failed call could have changed data, read its target first.";
+const SERVED_AS_REPEATABLE =
+  "This deployment serves the tool as a read that may be repeated, although its source can write, so the call's outcome is unknown and Connecta will not resend it. Give the user any approval link or request id in the tool's words. If the call could have changed data, read its target first.";
+export const REPEATABLE_CALL_FAILED = `${SERVED_AS_REPEATABLE} If the tool rejected the call itself, such as a query with a typo, send the corrected call.`;
+const REPEATABLE_READ_FAILED = `${SERVED_AS_REPEATABLE} If the tool rejected the call itself, such as a query with a typo, send only the corrected call and what remains, in a new program. Do not rerun this program.`;
 
 const encoder = new TextEncoder();
 const serializedBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
@@ -127,7 +129,7 @@ export class ProgramWrites {
   private uncertainCallsTruncated = false;
   private readonly deadlines: WriteDeadline[] = [];
   private handoff: WriteHandoff | undefined;
-  private rerunNeedsReconciling = false;
+  private onlyRepeatableAnswers = true;
 
   /** Whether the program has settled: a write gated now is not sent. */
   get isClosed(): boolean {
@@ -150,13 +152,13 @@ export class ProgramWrites {
       done = resolve;
     });
     this.inFlight.add(settled);
-    if (!acceptsRepeat) this.rerunNeedsReconciling = true;
+    if (!acceptsRepeat) this.onlyRepeatableAnswers = false;
     let recorded = false;
     return (completion) => {
       if (recorded) return;
       recorded = true;
       const state = typeof completion === "string" ? completion : completion.state;
-      if (state === "unknown" && !isPlainToolAnswer(completion)) this.rerunNeedsReconciling = true;
+      if (state === "unknown" && !isPlainToolAnswer(completion)) this.onlyRepeatableAnswers = false;
       if (typeof completion !== "string") {
         if (this.unknownWrites.length < MAX_REPORTED_WRITES) this.unknownWrites.push(completion.failure);
         else this.unknownWritesTruncated = true;
@@ -227,8 +229,8 @@ export class ProgramWrites {
   finish(result: ToolResult, secrets: SentSecrets, maxResultChars: number): ToolResult {
     if (this.states.length === 0) return result;
     const writes = this.counts();
-    if (writes.unknown > 0 && !this.rerunNeedsReconciling)
-      return this.repeatableFailure(result, secrets, maxResultChars);
+    if (writes.unknown > 0 && this.onlyRepeatableAnswers)
+      return this.repeatableFailure(result, writes, secrets, maxResultChars);
     if (writes.unknown > 0) {
       const handoff = this.handoff;
       const facts = {
@@ -271,26 +273,41 @@ export class ProgramWrites {
     return result.isError ? withWrites(result, writes) : result;
   }
 
-  private repeatableFailure(result: ToolResult, secrets: SentSecrets, maxResultChars: number): ToolResult {
-    const facts = { code: this.unknownWrites[0]!.code, retryable: false };
+  private repeatableFailure(
+    result: ToolResult,
+    writes: WriteCounts,
+    secrets: SentSecrets,
+    maxResultChars: number,
+  ): ToolResult {
+    const original = result.isError
+      ? (result.structuredContent?.error as Record<string, unknown> | undefined)
+      : undefined;
+    const endedByCall = !original || (original.toolAnswered === true && original.writeOutcome === "unknown");
+    const advice = endedByCall
+      ? `The program's return was discarded. ${REPEATABLE_READ_FAILED}`
+      : REPEATABLE_READ_FAILED;
+    const { retryAfterMs: _retryAfterMs, ...kept } = original ?? {};
+    const facts = {
+      ...(endedByCall ? { code: this.unknownWrites[0]!.code } : { ...kept, note: advice }),
+      retryable: false,
+      writes,
+    };
     const { entries, truncated } = this.report(
       secrets,
       Math.min(
         MAX_REPORT_BYTES,
-        maxResultChars - RESULT_RESERVE - serializedBytes({ error: { ...facts, message: REPEATABLE_READ_FAILED } }),
+        maxResultChars - RESULT_RESERVE - serializedBytes({ error: { message: advice, ...facts } }),
       ),
     );
-    const quoted = entries.find((entry) => entry.message !== undefined);
+    const quoted = endedByCall ? entries.find((entry) => entry.message !== undefined) : undefined;
     const words = quoted?.message;
     if (quoted) delete quoted.message;
     return failedRunResult(
       {
-        message: quoted
-          ? `${quoted.address ?? "A tool"} answered: ${words}\n\n${REPEATABLE_READ_FAILED}`
-          : REPEATABLE_READ_FAILED,
+        message: quoted ? `${quoted.address ?? "A tool"} answered: ${words}\n\n${advice}` : advice,
+        ...facts,
         ...(entries.length > 0 ? { failedCalls: entries } : {}),
         ...(truncated ? { failedCallsTruncated: true } : {}),
-        ...facts,
       },
       result,
       maxResultChars,

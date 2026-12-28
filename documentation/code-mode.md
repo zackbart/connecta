@@ -660,9 +660,8 @@ are not listed; `hostCalls` counts everything.
   refused before dispatch, the program's own text cut at 256 UTF-8 bytes with
   `…`.
 - `outcome`: `success`; `failure` (dispatched and failed, for a write proven
-  unapplied, or a `read-repeatable` call whose tool answered with an error);
-  `unknown` (a write of unknown outcome, or a call still open); `refused`
-  (never sent).
+  unapplied); `unknown` (a write of unknown outcome, or a call still open);
+  `refused` (never sent).
 - `durationMs`: from entry to outcome.
 
 When the run fails other than by a budget refusal, each completed read (source
@@ -1053,14 +1052,12 @@ before acting; give the user any approval link or request id. Never rerun the
 program. If the words call for a further call, such as one carrying an
 approval token, send only that, as a new call.
 
-A source write the deployment serves as `read-repeatable` is reported as a
-failed read when its tool answered with an error, for example a query a
-database rejected. The run still fails and discards the return, but the error
-keeps the call's own code, lists the calls in `failedCalls` instead of
-`unknownWrites` and `writes`, and says to correct the call and run the program
-again, reading the target first if a call could have changed data. Connecta
-still sends it once. A lost answer, an authorization failure or any other write
-in the same program keeps the whole `write_outcome_unknown` report.
+Exception: when every source write a run sent is served as `read-repeatable`
+and each unknown one is a tool's own error, such as a rejected query, the run
+fails with that call's code, or with the other error that ended it, and lists
+them in `failedCalls`, not `unknownWrites`. They still count in
+`writes.unknown`: check the target if they could have changed data, then send
+only the corrected call and what remains, never the program.
 
 A tool's words reach the agent up to 4,096 UTF-8 bytes, cut between tokens with
 `… [truncated]`, so a link arrives whole or not at all; a tighter direct-call
