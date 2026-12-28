@@ -1022,8 +1022,8 @@ describe.each([
     expect(hostCalls).toMatchObject({ code: "budget_exceeded", retryable: false });
     expect(hostCalls.message).toBe(
       route === "execute_code"
-        ? "execute_code host-call budget exceeded (20 calls maximum); the run returned nothing. Fetch each calls entry that has a resultId instead of repeating it. Split the rest across programs of at most 20 calls each; do not resend any write it sent."
-        : "execute_read_code host-call budget exceeded (20 calls maximum); the run returned nothing. Fetch each calls entry that has a resultId instead of repeating it. Split the rest across programs of at most 20 calls each.",
+        ? "execute_code host-call budget exceeded (20 calls maximum); the run returned nothing. Split the rest across programs of at most 20 calls each; do not resend any write it sent."
+        : "execute_read_code host-call budget exceeded (20 calls maximum); the run returned nothing. Split the rest across programs of at most 20 calls each.",
     );
 
     const notice = errorOf(
@@ -2142,6 +2142,30 @@ describe("program call log", () => {
       { address: "ledger.record", outcome: "refused", durationMs: expect.any(Number) },
     ]);
     expect(body(out).note ?? "").not.toContain("calls[].resultId");
+  });
+
+  it("keeps reads from looping budget stops out of the half of the stash that oversized results use", async () => {
+    const registry = makeRegistry([ledger], { results: { maxStashEntries: 8 } });
+    const run = (program: Parameters<typeof scriptedExecutor>[0]) =>
+      createExecuteTool(registry, BASE, scriptedExecutor(program), silentLogger, undefined, { maxHostCalls: 3 })({
+        code: "",
+      });
+    const kept: number[] = [];
+    const notes: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const out = await run(async (fns) => {
+        for (;;) await required(fns.call)("ledger.get", { id: `read-${i}` });
+      });
+      const report = body(out);
+      expect(report.error?.code).toBe("budget_exceeded");
+      kept.push(required(report.calls).filter(({ resultId }) => resultId !== undefined).length);
+      notes.push(JSON.stringify([report.error, report.note]));
+    }
+    expect(kept).toEqual([3, 1, 0, 0]);
+    expect(notes[0]).toContain("resultId");
+    expect(notes[3]).not.toContain("resultId");
+    const oversized = await run(async () => "x".repeat(100_000));
+    expect(oversized.structuredContent).toMatchObject({ result: { truncated: true, resultId: expect.any(String) } });
   });
 
   it("keeps budget_exceeded terminal but leaves its completed reads pageable, and no write", async () => {

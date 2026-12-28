@@ -398,7 +398,12 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
       const held = results.held;
       if (held && !held.results.accepts()) throw new Error("The run already sealed its results");
       const stashed = yield* upwardStep(
-        authInvoke<boolean>(results, "set", [id, chunks, RESULT_TTL_SECONDS, ...(held ? [{ holdFirst: true }] : [])]),
+        authInvoke<boolean>(results, "set", [
+          id,
+          chunks,
+          RESULT_TTL_SECONDS,
+          ...(held ? [{ holdFirst: true, recovery: held.results.recovery }] : []),
+        ]),
       );
       if (!stashed) throw new Error("Result stash capacity exhausted");
       if (
@@ -541,8 +546,9 @@ const pageProgramResultNative = /* @__PURE__ */ registerAuth(
             write,
             cap,
             ...(held ? { held: { results: held, passed, format, binary: serialized.binary } } : {}),
-            set: authMethod((id: string, chunks: string[], ttl: number, options?: { holdFirst?: boolean }) =>
-              registryProgram(registry, "stashResult", id, chunks, ttl, options),
+            set: authMethod(
+              (id: string, chunks: string[], ttl: number, options?: { holdFirst?: boolean; recovery?: boolean }) =>
+                registryProgram(registry, "stashResult", id, chunks, ttl, options),
             ),
             warn: () =>
               logFailure(
@@ -660,13 +666,14 @@ const guardProgramReturnNative = /* @__PURE__ */ registerAuth(
         ...(programChars !== undefined ? { programChars } : {}),
         ...(readBytes !== undefined ? { readBytes } : {}),
         ...(held ? { held: { results: held, passed, format: "json" as const, binary: serialized.binary } } : {}),
-        set: authMethod((id: string, chunks: string[], ttl: number, options?: { holdFirst?: boolean }) =>
-          storeBy === undefined
-            ? registryProgram(registry, "stashResult", id, chunks, ttl, options)
-            : withDeadlineEffect(() => registryProgram(registry, "stashResult", id, chunks, ttl, options), {
-                timeoutMs: Math.max(1, storeBy - Date.now()),
-                timeoutError: new Error("Result storage did not answer."),
-              }),
+        set: authMethod(
+          (id: string, chunks: string[], ttl: number, options?: { holdFirst?: boolean; recovery?: boolean }) =>
+            storeBy === undefined
+              ? registryProgram(registry, "stashResult", id, chunks, ttl, options)
+              : withDeadlineEffect(() => registryProgram(registry, "stashResult", id, chunks, ttl, options), {
+                  timeoutMs: Math.max(1, storeBy - Date.now()),
+                  timeoutError: new Error("Result storage did not answer."),
+                }),
         ),
         warn: () => logFailure(logger, "result paging unavailable", failureRecord({})),
       };

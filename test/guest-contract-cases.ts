@@ -3553,7 +3553,7 @@ return fs;
         error: {
           code: "budget_exceeded",
           message:
-            "execute_code host-call budget exceeded (20 calls maximum); the run returned nothing. Fetch each calls entry that has a resultId instead of repeating it. Split the rest across programs of at most 20 calls each; do not resend any write it sent.",
+            "execute_code host-call budget exceeded (20 calls maximum); the run returned nothing. Split the rest across programs of at most 20 calls each; do not resend any write it sent.",
           retryable: false,
         },
         hostCalls: {

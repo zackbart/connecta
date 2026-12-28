@@ -674,7 +674,9 @@ checking `connecta.budget()` and returning the partial reduction and
 offset in a new program. An id appears in `calls` only once its entry is
 stored, and the note only when one did. The first 20 completed reads are kept,
 sharing one storage deadline (1 s, or a quarter of the time left to answer); an
-entry not stored by then gets no id, so slow storage costs the retention, never the response. A write
+entry not stored by then gets no id, so slow storage costs the retention, never the response.
+They are stored only while the deployment's stash is under half full, in entries and bytes, so
+oversized results keep the other half. A write
 never gets a `resultId`; a successful run, or one ended by any other
 budget, returns none. A read whose handle the program already saw reuses that stash at no
 storage cost, and its id appears only once the run's sealing publishes it.
@@ -885,8 +887,8 @@ Each counted function spends its host call on entry, before resolution or
 validation; a refusal refunds nothing, an executor-side refusal before that
 gate spends none, and automatic transfer pages spend none.
 The first call past the budget ends the run with non-retryable
-`budget_exceeded`, saying the run ended with nothing returned, to fetch each `calls` entry that
-has a `resultId`, to split the rest across programs, and not to resend writes already sent. Guest `try/catch`
+`budget_exceeded`, saying the run ended with nothing returned, to split the
+work across programs, and not to resend writes already sent. Guest `try/catch`
 cannot swallow it, and later host access, `emit` included, stops with pending
 replies withheld. It reaches no connector, returns no result, discards
 accepted emits (`M4`), cancels calls not yet sent (writes past their gate
