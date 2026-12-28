@@ -181,9 +181,12 @@ response enters a stored key only through HMAC under the vault's
 `storageDigestKey()`. Without a vault the key is process-random: partitions
 stay exact, but no isolate reuses another's catalogs, verdicts or health
 records. A warm isolate also keeps validated catalogs as deeply frozen JSON
-under a 16 MiB budget, and per-slot revision hints so a warm read takes
-manifest and chunks in one statement. Both hold no request context and are
-accepted only through the same fences as a cold read.
+under a 16 MiB budget, keyed by owner and content so one owner's connectors
+that list the same tools share one, and per-slot revision hints so a warm read
+takes manifest and chunks in one statement. Both hold no request context and
+are accepted only through the same fences as a cold read. An unscoped
+search reads every visible connector's stored credential beside its first peeks:
+one that registered after a catalog was scanned would have it scanned again.
 
 **Result stash.** Its bounds are the deployment's, not an isolate's: every
 charge is a row in one ledger record booked by CAS before any chunk is
@@ -278,8 +281,13 @@ builds one text projection of a value so a form split across adjacent leaves is
 found, replaces only the leaves a match touches, and rechecks until nothing
 changes, all charged to the call's work budget; content the budget cannot check
 is withheld. It reads every field once from its descriptor, never invokes an
-accessor, and returns verified plain data or a checked copy. The exact limits
-and out-of-scope encodings are an operator contract in
+accessor, and returns verified plain data or a checked copy. A deeply frozen
+value found clean is not walked again under the same set. Met among other
+fields, a clean list is read only at its two ends: a match its own walk missed
+crosses an end, so whole items longer than the widest registered form cover it,
+and a finding there walks everything. Private arguments, escaped or JSON text at
+an end, and a form past a matcher's capacity always take the full walk. The
+exact limits and out-of-scope encodings are an operator contract in
 [auth.md](./documentation/auth.md#output-redaction-limits).
 `test/sent-secrets.test.ts` and `test/provider-privacy-journey.node.test.ts`
 pin it.

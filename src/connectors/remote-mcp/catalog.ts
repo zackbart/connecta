@@ -26,6 +26,7 @@ import {
 import { listsCatalogLive } from "../../catalog-policy.js";
 import { ConnectorCallError, isAccessRefusal, msg } from "../../errors.js";
 import { carryFailureFacts, failureRecord, logFailure } from "../../operator-record.js";
+import { isImmutable } from "../../immutable-data.js";
 import { assertDownstreamOutputSafe } from "../../downstream-input-context.js";
 import type { ConnectorCatalogPeek, ConnectorContext, ToolDef } from "../../types.js";
 import type { RemoteMcpRuntime, RemoteMcpShared } from "./runtime.js";
@@ -400,7 +401,7 @@ export function remoteMcpCatalog(
       }
       if (!rt.isClosed(state)) state.toolDefinitions = new Map(clean.map((tool: Tool) => [tool.name, tool]));
       yield authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
-      return toolDefinitions(clean);
+      return cached.tools ? storedDefinitions(clean) : toolDefinitions(clean);
     }),
   );
   const peekCatalogOperation = authMethod((ctx: ConnectorContext) =>
@@ -408,7 +409,7 @@ export function remoteMcpCatalog(
       const entry = (yield authCall(rt.peekCatalog, [ctx])) as CatalogPeekEntry | undefined;
       if (!entry) return undefined;
       yield authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
-      return peekOf(toolDefinitions(redactCatalog(ctx, entry.result.tools, "freeze")), entry);
+      return peekOf(storedDefinitions(redactCatalog(ctx, entry.result.tools, "freeze")), entry);
     }),
   );
   return { installCatalogIntake, listingContexts, liveListings, listToolsOperation, peekCatalogOperation };
@@ -427,6 +428,12 @@ function peekOf(tools: ToolDef[], { fetchedAt, expiresAt }: CatalogPeekEntry): C
 }
 
 const definitionsOfFrozenCatalog = new WeakMap<readonly Tool[], ToolDef[]>();
+
+function storedDefinitions(tools: Tool[]): ToolDef[] {
+  if (!isImmutable(tools) || !tools.every(isDefinition)) return toolDefinitions(tools);
+  reuseCleanScans(tools);
+  return tools as unknown as ToolDef[];
+}
 
 function toolDefinitions(tools: readonly Tool[]): ToolDef[] {
   const shared = definitionsOfFrozenCatalog.get(tools);
@@ -447,6 +454,24 @@ function toolDefinitions(tools: readonly Tool[]): ToolDef[] {
   reuseCleanScans(Object.freeze(definitions));
   definitionsOfFrozenCatalog.set(tools, definitions);
   return definitions;
+}
+
+const DEFINITION_FIELDS: ReadonlySet<string> = new Set([
+  "name",
+  "title",
+  "icons",
+  "execution",
+  "description",
+  "inputSchema",
+  "outputSchema",
+  "annotations",
+]);
+
+function isDefinition(tool: Tool): boolean {
+  return (
+    Object.entries(tool).every(([field, value]) => value !== undefined && DEFINITION_FIELDS.has(field)) &&
+    !tool.icons?.some((icon) => /^data:/i.test(icon.src))
+  );
 }
 
 function definitionsOf(tools: readonly Tool[]): ToolDef[] {

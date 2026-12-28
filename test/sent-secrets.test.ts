@@ -862,11 +862,18 @@ describe("call-scoped sent credentials", () => {
     };
     const LATER = "later-credential-0123456789";
 
-    it("walks a deeply frozen clean object once per mode, and an open or shallow one every time", () => {
+    it("walks a deeply frozen clean object once, or once per mode beside private arguments, and an open or shallow one every time", () => {
       const secrets = new SentSecrets();
       secrets.add(SECRET);
       const walk = walks(secrets);
       const value = frozen({ rows: [{ text: "ordinary row", count: 3 }] });
+      for (const mode of ["payload", "envelope", "payload"] as const) expect(secrets.redact(value, mode)).toBe(value);
+      expect(walk).toHaveBeenCalledTimes(1);
+      secrets.arguments(
+        { note: "private-note-value" },
+        { type: "object", properties: { note: { type: "string", writeOnly: true } } },
+      );
+      walk.mockClear();
       expect(secrets.redact(value)).toBe(value);
       expect(secrets.redact(value)).toBe(value);
       expect(walk).toHaveBeenCalledTimes(1);
@@ -4128,6 +4135,18 @@ describe("the sent-secret set and what registers in it", () => {
       expect(secrets.redact(blob, "envelope")).toEqual(blob);
       expect(secrets.redact(blob)).toEqual({ uri: "file:///report", blob: MARKER });
     });
+
+    it("joins a binary field an envelope walk passed to its neighbor in a later payload walk", () => {
+      for (let cut = 1; cut < CRED.length; cut++) {
+        const image = { uri: "file:///report", blob: `${"QUJD".repeat(1_100)}${CRED.slice(0, cut)}` };
+        const split = () => [{ ...image }, { note: CRED.slice(cut) }];
+        const secrets = credential(CRED);
+        expect(secrets.redact(image, "envelope"), String(cut)).toEqual(
+          cut < 8 ? image : { ...image, blob: expect.any(String) },
+        );
+        expect(secrets.redact(split()), String(cut)).toEqual(credential(CRED).redact(split()));
+      }
+    });
   });
 
   describe("INV-5: a catalog scan another request already found clean", () => {
@@ -4157,7 +4176,7 @@ describe("the sent-secret set and what registers in it", () => {
       const listed = shared(tools(`Lists notes for ${OTHER}.`));
       const first = await holding(CRED);
       for (const mode of MODES) expect(first.secrets.redact(listed, mode)).toBe(listed);
-      expect(first.walk).toHaveBeenCalledTimes(2);
+      expect(first.walk).toHaveBeenCalledTimes(1);
 
       const again = await holding(CRED);
       for (const mode of MODES) expect(again.secrets.redact(listed, mode)).toBe(listed);
@@ -4262,6 +4281,192 @@ describe("the sent-secret set and what registers in it", () => {
           }
       }
     });
+
+    it("checks a list it found clean only at its ends when it meets it among other fields, and answers as a full walk", async () => {
+      let seed = 17_480;
+      const pick = (count: number) => {
+        seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+        return Math.floor(((seed >>> 4) / 2 ** 28) * count);
+      };
+      const from = <T>(items: readonly T[]): T => items[pick(items.length)]!;
+      const text = (size: number) =>
+        Array.from({ length: size }, () => from([..."ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"])).join(
+          "",
+        );
+      const escaped = (value: string) =>
+        [...value].map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+      const disguises: ((key: string) => string)[] = [
+        (key) => key,
+        (key) => `Bearer ${key}`,
+        (key) => encodeURIComponent(key),
+        (key) => utf8Base64(key),
+        (key) => utf8Base64(utf8Base64(`k=${key}`)),
+        escaped,
+        (key) => key.slice(pick(4), 8 + pick(6)),
+      ];
+      const spread = (value: string, count: number) => {
+        const size = Math.ceil(value.length / count);
+        return Array.from({ length: count }, (_, index) => {
+          const part = value.slice(index * size, (index + 1) * size);
+          return pick(2) ? { v: part } : { v: part.slice(0, part.length >> 1), w: part.slice(part.length >> 1) };
+        });
+      };
+      const counts = { edgesOnly: 0, caughtAcrossAnEnd: 0, full: 0 };
+      for (let round = 0; round < 120; round++) {
+        const long = pick(3) ? undefined : text(280 + pick(300));
+        const keys = [text(16 + pick(20)), `p%s/w+"\\u00e9\u00e9-${text(5)}`, `client:${text(12)}`];
+        const form = from(disguises)(long && pick(2) ? long : from(keys));
+        const cut = 1 + pick(form.length - 1);
+        const items: unknown[] = Array.from({ length: 8 + pick(16) }, (_, index) => ({
+          name: `tool_${index}`,
+          description: "plain text about notes and folders ".repeat(1 + pick(4)),
+          inputSchema: { type: "object", properties: { id: { type: "string", description: text(6) } } },
+        }));
+        const wrapped: Record<string, unknown> = { before: "ordinary words", tools: items, after: "ordinary words" };
+        const placed = pick(3);
+        if (placed === 0) {
+          wrapped["before"] = form.slice(0, cut);
+          items.unshift(...spread(form.slice(cut), 1 + pick(4)));
+        } else if (placed === 1) {
+          wrapped["after"] = form.slice(cut);
+          items.push(...spread(form.slice(0, cut), 1 + pick(4)));
+        }
+        const register = async () => {
+          const secrets = new SentSecrets();
+          for (const key of keys) secrets.secret(key);
+          if (long) secrets.identifier(long);
+          await secrets.identify();
+          return secrets;
+        };
+        const copy = structuredClone(wrapped);
+        const value = shared(wrapped);
+        reuseCleanScans(items);
+        const secrets = await register();
+        const cleanAlone = secrets.redact(items, from(MODES)) === items;
+        const walk = vi.spyOn(secrets as unknown as Walker, "project");
+        const mode = from(MODES);
+        const actual = secrets.redact(value, mode);
+        expect(actual).toEqual((await register()).redact(copy, mode));
+        const edgesOnly = walk.mock.results.some((result) => (result.value as { skipped: boolean }).skipped);
+        if (!edgesOnly) counts.full++;
+        else if (actual === value) counts.edgesOnly++;
+        else if (cleanAlone) counts.caughtAcrossAnEnd++;
+      }
+      expect(Math.min(...Object.values(counts)), JSON.stringify(counts)).toBeGreaterThan(5);
+    }, 20_000);
+
+    it("checks a stored catalog's text about once in an isolate's first search, and a catalog two connectors share once", async () => {
+      const listing = (team: string) =>
+        Array.from({ length: 20 }, (_, index) => ({
+          name: `list_${team}_records_${index}`,
+          icons: [{ src: "https://team.example/icon.png" }],
+          description: `Lists ${team} records in collection ${index}. ${`Filters by owner ${index} of ${team}. `.repeat(8)}`,
+          inputSchema: {
+            type: "object",
+            properties: { owner: { type: "string", description: `Owner ${index} of ${team}.` } },
+          },
+          annotations: { readOnlyHint: true },
+        }));
+      const teams = Array.from({ length: 22 }, (_, index) => `team${index + 10}`);
+      const catalogs: Record<string, ReturnType<typeof listing>> = {
+        ...Object.fromEntries(teams.map((team) => [team, listing(team)])),
+        first: listing("twin"),
+        second: listing("twin"),
+      };
+      const credentialOf = (team: string) => {
+        const at = Object.keys(catalogs).indexOf(team);
+        return `${CRED.slice(at % CRED.length)}${team}${CRED.slice(0, at % CRED.length)}`;
+      };
+      const OUTSIDE = "outside";
+      const inVault = (team: string) => Object.keys(catalogs).indexOf(team) % 2 === 1;
+      const downstream = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        const { id, method } = (await request.json()) as { id?: number; method: string };
+        if (id === undefined) return new Response(null, { status: 202 });
+        const team = new URL(request.url).pathname.slice(1);
+        const result =
+          method === "initialize"
+            ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: team, version: "1" } }
+            : { tools: catalogs[team], ttlMs: 3_600_000 };
+        return Response.json({ jsonrpc: "2.0", id, result });
+      };
+      const stored = memoryStorage();
+      const keysRead: string[] = [];
+      const isolate = () => {
+        const storage = {
+          ...stored,
+          get: (key: string) => {
+            keysRead.push(key);
+            return stored.get(key);
+          },
+        };
+        return createTestConnecta({
+          connectors: [...Object.keys(catalogs), OUTSIDE].map((team) =>
+            remoteMcp(team, {
+              url: `https://team.example/${team}`,
+              fetch: downstream,
+              versionNegotiation: "legacy",
+              auth:
+                inVault(team) || team === OUTSIDE
+                  ? { type: "credential", credential: { label: "API token" } }
+                  : { type: "headers", headers: { Authorization: `Bearer ${credentialOf(team)}` } },
+            }),
+          ),
+          storage,
+          logger: silentLogger,
+          publicUrl: BASE,
+          vault: new CredentialVault(storage, TEST_VAULT_KEY),
+          agents: ["assistant"],
+          accessTokens: accessTokens(storage),
+          pools: { team: { tools: Object.keys(catalogs), members: ["agent:assistant"] } },
+        });
+      };
+      const vault = new CredentialVault(stored, TEST_VAULT_KEY);
+      for (const team of [...Object.keys(catalogs).filter(inVault), OUTSIDE])
+        await vault.set(team, credentialOf(team), "operator");
+      const token = await issueAgentToken(stored, "assistant");
+      const search = async (app: ReturnType<typeof isolate>) => {
+        const message = mcpRpc(
+          "tools/call",
+          { name: "search_tools", arguments: { query: "records", limit: 2 } },
+          { token, agentPool: "team", id: 1 },
+        );
+        const answer = JSON.stringify(await readJsonRpc(await app.fetch(message)));
+        expect(answer).toContain("records_");
+        expect(answer).toContain('"catalogErrors":[]');
+        expect(answer).not.toContain("staleListings");
+        expect(answer).toContain(`"total":${(teams.length + 1) * 20}`);
+      };
+      const writer = isolate();
+      await search(writer);
+      await writer.close();
+
+      const checked = vi.spyOn(SentSecrets.prototype as unknown as { checked(parts: string[]): string[] }, "checked");
+      const reader = isolate();
+      try {
+        await search(reader);
+        const read = (marker: string) =>
+          checked.mock.calls
+            .flatMap(([parts]) => parts)
+            .filter((part) => part.includes(marker))
+            .reduce((units, part) => units + part.length, 0);
+        const held = (tools: { description: string }[], marker: string) =>
+          tools.reduce((units, { description }) => units + (description.includes(marker) ? description.length : 0), 0);
+        for (const [team, marker] of [
+          ...teams.map((team) => [team, ` of ${team}. `]),
+          ["first", " of twin. "],
+        ] as const) {
+          const passes = read(marker!) / held(catalogs[team!]!, marker!);
+          expect(passes, team).toBeGreaterThanOrEqual(1);
+          expect(passes, team).toBeLessThan(1.5);
+        }
+        expect(keysRead).toContain(`${scopes.connector(teams[1]!)}credential:v1`);
+        expect(keysRead).not.toContain(`${scopes.connector(OUTSIDE)}credential:v1`);
+      } finally {
+        await reader.close();
+      }
+    }, 20_000);
 
     it("spares a warm search every catalog walk with the operator UI and a public URL configured", async () => {
       const listed = Array.from({ length: 40 }, (_, index) => ({

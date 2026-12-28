@@ -2,6 +2,7 @@ import type { TimingTrace } from "../timing-trace.js";
 import { utf8Length } from "../bytes.js";
 import { Effect } from "effect";
 import { getNativeStorage } from "./native-storage.js";
+import { runEdge } from "./run.js";
 import type { KVStorage } from "../types.js";
 
 /** One physical store's identity. */
@@ -106,6 +107,7 @@ export class RequestReads {
   }
   private closed = false;
   private readonly stores = new Map<StoreIdentity, StoreEntries>();
+  private readonly batches = new Map<KVStorage, { keys: string[]; values: Promise<(string | null)[]> }>();
   private readonly ref: WeakRef<RequestReads> | undefined = weakReferences() ? new WeakRef(this) : undefined;
 
   private entriesFor(store: StoreIdentity): StoreEntries {
@@ -303,6 +305,27 @@ export class RequestReads {
     const address = this.closed || !this.ref ? undefined : physicalStorageAddress(storage, key);
     const map = address && this.stores.get(address.store)?.values;
     return map ? { map, key: address!.key } : undefined;
+  }
+
+  /** One read from storage, never from the memo. Those a request starts at the same moment go to a
+   * store that can take them as one statement. */
+  readTogether(storage: KVStorage, key: string): Promise<string | null> {
+    const address = this.closed ? undefined : physicalStorageAddress(storage, key);
+    const root = address && roots.get(address.store);
+    const getMany = root && getNativeStorage(root)?.getMany;
+    if (!getMany) return storage.get(key);
+    let batch = this.batches.get(root);
+    if (!batch) {
+      const keys: string[] = [];
+      const values = Promise.resolve().then(() => {
+        this.batches.delete(root);
+        return keys.length === 1 ? root.get(keys[0]!).then((value) => [value]) : runEdge(getMany(keys));
+      });
+      this.batches.set(root, (batch = { keys, values }));
+    }
+    const asked = batch.keys.indexOf(address.key);
+    const position = asked === -1 ? batch.keys.push(address.key) - 1 : asked;
+    return batch.values.then((values) => values[position] ?? null);
   }
 
   /** `read` for a Promise-shaped caller, without another Effect edge. */

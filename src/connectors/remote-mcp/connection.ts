@@ -31,7 +31,7 @@ import { deriveContext } from "../../derived-context.js";
 import { carryFailureFacts, failureRecord, logFailure } from "../../operator-record.js";
 import { CONNECTA_VERSION } from "../../version.js";
 import { oauthSealerFor } from "../../oauth-sealing.js";
-import { RequestScope } from "../../runtime/request-scope.js";
+import { requestReads, RequestScope } from "../../runtime/request-scope.js";
 import { Context } from "effect";
 import { downstreamInputCapabilities } from "../../downstream-input-context.js";
 import { detach, runEdge } from "../../runtime/run.js";
@@ -112,6 +112,7 @@ export function remoteMcpConnection(
   | "requestOptions"
   | "cachedCatalog"
   | "peekCatalog"
+  | "readStoredCredential"
   | "cacheOwner"
   | "retire"
   | "states"
@@ -388,6 +389,12 @@ export function remoteMcpConnection(
       ]),
     );
 
+  const readGrant = authMethod((ctx: ConnectorContext, provider: KvOAuthProvider) =>
+    authInvoke(provider, "peekGrant", [
+      undefined,
+      () => requestReads(ctx.requestScope ?? ctx).readTogether(ctx.storage, oauthGrantKeys.grant),
+    ]),
+  );
   const readCatalog = authMethod((ctx: ConnectorContext, use: "list" | "peek") =>
     authFlow<Preread & { tools?: Tool[]; peek?: CatalogPeekEntry }>(function* () {
       const principal = principalPolicy
@@ -412,7 +419,7 @@ export function remoteMcpConnection(
         let pinnedIdentity: string | undefined;
         if (isOauth) {
           const provider = newProvider(ctx);
-          const snapshot = (yield authInvoke(provider, "peekGrant", [])) as { epoch: string; tokens?: OAuthTokens };
+          const snapshot = (yield authCall(readGrant, [ctx, provider])) as { epoch: string; tokens?: OAuthTokens };
           epoch = snapshot.epoch;
           if (provider.isOperatorDisconnectedEpoch(epoch) || !snapshot.tokens) return preread;
           const snapshotIdentity = (yield authCall<string>(secretDigest, [
@@ -488,6 +495,12 @@ export function remoteMcpConnection(
       const read = (yield authCall(readCatalog, [ctx, "peek"])) as Preread & { peek?: CatalogPeekEntry };
       peeks.set(ctx.requestScope ?? ctx, { identity: retainedCatalogIdentity(ctx), read });
       return read.peek;
+    }),
+  );
+  const readStoredCredential = authMethod((ctx: ConnectorContext) =>
+    authFlow<void>(function* () {
+      if (credentialAuth && ctx.credential) yield authInvoke(ctx.credential, "get", []);
+      else if (isOauth) yield authCall(readGrant, [ctx, newProvider(ctx)]);
     }),
   );
   const cachedCatalog = authMethod((ctx: ConnectorContext) =>
@@ -927,6 +940,7 @@ export function remoteMcpConnection(
     requestOptions,
     cachedCatalog,
     peekCatalog,
+    readStoredCredential,
     cacheOwner,
     retire,
     states,

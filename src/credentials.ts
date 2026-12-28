@@ -273,7 +273,7 @@ export class CredentialVault implements Vault {
   private async read(connectorId: string, owner?: string, memo?: MemoRead): Promise<CredentialPlaintext | null> {
     const key = storageKey(connectorId, owner);
     const raw = memo
-      ? await memo.reads.readPromise(this.storage, key, () => this.storage.get(key), memo.fresh)
+      ? await memo.reads.readPromise(this.storage, key, () => memo.reads.readTogether(this.storage, key), memo.fresh)
       : await this.storage.get(key);
     if (!raw) return null;
     const envelope = parseEnvelope(raw);

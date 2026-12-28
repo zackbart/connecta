@@ -26,6 +26,7 @@ export const MIN_SECRET_LENGTH = 8;
 const FRAGMENT_LENGTH = MIN_SECRET_LENGTH;
 const PUBLIC_LABEL = /^(?:[Ee]yJ[\w-]*\.|(?:[A-Za-z][A-Za-z0-9]{1,6}[-_]){1,3})/;
 const SUBSTRING_LENGTH = 4;
+const UNMATCHED = "\uffff";
 const TINY = 1;
 const SHORT = 2;
 const PRIVATE = 3;
@@ -55,6 +56,8 @@ const MAX_DECODE_LEVELS = 8;
 const ESCAPE_UNITS = 6;
 const MAX_WINDOW_UNITS = 4_096;
 const SEAM_UNITS = 512;
+const EDGE_CONTEXT_UNITS = 64;
+const MAX_EDGE_DEPTH = 64;
 const ENCODED_FIELD_UNITS = 6;
 const SHORT_RUN_UNITS = 6;
 const FRAGMENT_RUN_UNITS = 11;
@@ -80,6 +83,7 @@ const TAGS = new Set(
 );
 const FACTS = new Set(["isError", "ok", "retryable", "truncated", "hasMore", "toolAnswered"]);
 const ERROR_ACCESSORS = new Set(["stack", "message", "cause", "code", "name"]);
+const BINARY_FIELDS = new Set(["blob", "data", "content", "base64"]);
 const TEXT = 0;
 const NUMBER = 1;
 const BINARY = 2;
@@ -1427,7 +1431,8 @@ export class SentSecrets {
    * every container it read was frozen or, with `freeze`, once they are. A registration, memo
    * write or minted state during the walk, or an array hole, which reads through Array.prototype,
    * leaves it unmarked. */
-  private redactValue<T>(value: T, mode: RedactMode, freeze: boolean): T {
+  private redactValue<T>(value: T, requested: RedactMode, freeze: boolean): T {
+    const mode = requested === "envelope" && !this.holdsPrivate() ? "payload" : requested;
     if (this.idle() || this.settled(value, mode)) return value;
     const revision = this.revision;
     const memo = this.memoWrites;
@@ -1438,7 +1443,13 @@ export class SentSecrets {
       return value;
     }
     const reached: object[] | undefined = freeze ? [] : undefined;
-    const result = this.project(value, this.scan(mode !== "envelope"), mode === "values", reached);
+    const walk = (cleanUnder?: RedactMode) =>
+      this.project(value, this.scan(requested !== "envelope"), mode === "values", reached, cleanUnder);
+    let result = walk(known && mode);
+    if (result.changed && result.skipped) {
+      reached?.splice(0);
+      result = walk();
+    }
     if (result.value !== value) {
       if (freeze) frozenData(result.value);
     } else if (this.revision === revision && this.memoWrites === memo && this.mintedStates.size === minted) {
@@ -1573,6 +1584,40 @@ export class SentSecrets {
       this.views.folded = view;
     }
     return this.views.folded;
+  }
+
+  private cleanMiddle(items: readonly unknown[], scan: Scan): { start: number; end: number } | undefined {
+    if (this.holdsPrivate() || this.limit(scan) < Infinity) return undefined;
+    const reach = Math.max(FRAGMENT_LENGTH, this.wholeMatcher()?.widest ?? 0) + EDGE_CONTEXT_UNITS;
+    const edge = (step: 1 | -1): number | undefined => {
+      let units = 0;
+      for (let kept = 1; kept * 2 < items.length; kept++) {
+        const held = this.plainUnits(items[step > 0 ? kept - 1 : items.length - kept]);
+        if (held === undefined) return undefined;
+        units += held;
+        if (units >= reach) return kept;
+      }
+      return undefined;
+    };
+    const head = edge(1);
+    const tail = head === undefined ? undefined : edge(-1);
+    return tail === undefined ? undefined : { start: head!, end: items.length - tail };
+  }
+
+  private plainUnits(value: unknown, key = "", depth = 0): number | undefined {
+    if (typeof value === "string") {
+      if (value.includes("\\") || /^\s*["[{]/.test(value)) return undefined;
+      return TAGS.has(`${key}:${value}`) || BINARY_FIELDS.has(key) || this.mintedStates.has(value) ? 0 : value.length;
+    }
+    if (value === null || typeof value !== "object") return 0;
+    if (depth >= MAX_EDGE_DEPTH) return undefined;
+    let units = 0;
+    for (const [name, item] of Object.entries(value)) {
+      const held = this.plainUnits(item, name, depth + 1);
+      if (held === undefined) return undefined;
+      units += held;
+    }
+    return units;
   }
 
   /** The shortest text that might hold something this set cannot check, which is withheld: a
@@ -1903,7 +1948,7 @@ export class SentSecrets {
     const withhold = (at: number) => (matched[viewGroups[at]!] = 1);
     try {
       if (scan.payload && this.smallForms) views.forEach((view, at) => this.whole(view, scan) && withhold(at));
-      const lane = views.join("￿");
+      const lane = views.join(UNMATCHED);
       const matches = this.spansOf(lane, scan, scan.payload);
       if (!matches) return views.forEach((_, at) => withhold(at));
       if (matches.deep) views.forEach((view, at) => view.includes("\\") && withhold(at));
@@ -2169,7 +2214,8 @@ export class SentSecrets {
     scan: Scan,
     keepKeys = false,
     reached?: object[],
-  ): { value: unknown; changed: boolean; frozen: boolean; dense: boolean } {
+    cleanUnder?: RedactMode,
+  ): { value: unknown; changed: boolean; frozen: boolean; dense: boolean; skipped: boolean } {
     type Holder = Record<PropertyKey, unknown>;
     interface Frame {
       target: object;
@@ -2205,6 +2251,7 @@ export class SentSecrets {
     let changed = false;
     let frozen = true;
     let dense = true;
+    let skipped = false;
     const touch = (owner: number) => {
       changed = true;
       if (owner >= 0) nested[owner]!.dirty = true;
@@ -2427,7 +2474,13 @@ export class SentSecrets {
       const own = walked(frame, item, slot, owned);
       const read: unknown[] | undefined = owned ? undefined : (own.read = []);
       if (read) read.length = length;
+      const middle = cleanUnder && !owned && this.settled(item, cleanUnder) ? this.cleanMiddle(item, scan) : undefined;
       for (let index = 0; index < length; index++) {
+        if (index === middle?.start) {
+          leaf(UNMATCHED, TEXT, own, index, owner);
+          index = middle.end;
+          skipped = true;
+        }
         const descriptor = Object.getOwnPropertyDescriptor(item, index);
         if (read) read[index] = descriptor ? ("value" in descriptor ? descriptor.value : REDACTED) : undefined;
         if (!descriptor) {
@@ -2612,7 +2665,7 @@ export class SentSecrets {
       touch(entry.owner);
     }
     for (const entry of named) if (entry.withheld) put(entry.copy, entry.slot, REDACTED);
-    return { value: (root.target as Holder)["value"], changed, frozen, dense };
+    return { value: (root.target as Holder)["value"], changed, frozen, dense, skipped };
   }
 }
 

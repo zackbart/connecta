@@ -3,6 +3,7 @@ import { traceFor } from "./timing-trace.js";
 import { utf8Length } from "./bytes.js";
 import { catalogOwnerPartition } from "./catalog-policy.js";
 import { registerAuthMethod } from "./auth/native.js";
+import { readStoredCredentialEffect } from "./invocation-auth.js";
 import { META_ROUTES, rewordsTools, routeToolInPlace } from "./agent-routes.js";
 import { readProgramRefuses } from "./tool-safety.js";
 import type { AgentRouteNames } from "./types.js";
@@ -92,6 +93,7 @@ interface SearchProbe {
 const SETTLE_RESERVE_MS = 500;
 const CATALOG_PEEK_CONCURRENCY = 16;
 const STALE_READ_TIMEOUT_MS = 1_000;
+const CREDENTIALS_FIRST_MS = 500;
 // Upstream: https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil waitUntil work is cancelled 30 s after the response, so a refresh's whole tail stays under it
 const CATALOG_REFRESH_TIMEOUT_MS = 20_000;
 const REFRESH_SETTLE_MS = 1_000;
@@ -1530,6 +1532,37 @@ export class CatalogService {
     return shown;
   }
 
+  /** Only `CATALOG_PEEK_CONCURRENCY` peeks run at once, and a credential registered after a catalog
+   * was scanned has it scanned again, so every peek's credential is read beside the first of them. */
+  private readStoredCredentials(ids: readonly string[], budgetEnd: number): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      const unread = ids.flatMap((id) => {
+        const connector = this.registry.getConnector(id);
+        return connector?.peekCatalog && !connector.staticTools && !this.holdsCatalog(id) ? [connector] : [];
+      });
+      if (unread.length < 2) return Effect.void;
+      return Effect.forEach(
+        unread,
+        (connector) =>
+          readStoredCredentialEffect(
+            connector,
+            this.registry.contextFor(
+              connector.id,
+              this.baseUrl,
+              this.requestScope,
+              this.requestSignal ? { signal: this.requestSignal } : {},
+            ),
+          ),
+        { concurrency: "unbounded", discard: true },
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: Math.max(0, Math.min(CREDENTIALS_FIRST_MS, budgetEnd - Date.now())),
+          orElse: () => Effect.void,
+        }),
+      );
+    });
+  }
+
   private searchCatalogs(
     ids: readonly string[],
     mode: "scoped" | "unscoped" | "native",
@@ -1773,12 +1806,13 @@ export class CatalogService {
           return { id, result };
         });
       if (!scoped) {
-        const [, probed] = yield* Effect.all(
+        const [, , probed] = yield* Effect.all(
           [
             Effect.ensuring(readHealth, Deferred.succeed(healthRead, undefined)),
+            this.readStoredCredentials(ids, budgetEnd),
             Effect.forEach(ids, probeOne, { concurrency: "unbounded" }),
           ],
-          { concurrency: 2 },
+          { concurrency: 3 },
         );
         return probed.map((outcome) => outcome.result);
       }
