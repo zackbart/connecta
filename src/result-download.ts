@@ -23,7 +23,7 @@ const BASE64_SLICE_CHARS = 32 * 1024;
 
 type RetainedResult = Extract<StoredResultHeader, { refused: false }>;
 
-export interface DownloadSelection {
+interface DownloadSelection {
   readonly field?: string | undefined;
   readonly base64?: boolean | undefined;
 }
