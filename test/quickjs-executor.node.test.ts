@@ -1136,24 +1136,73 @@ describe("the QuickJS runtime inside the child", () => {
     const started = Date.now();
     let elapsed = 0;
     vi.spyOn(Date, "now").mockImplementation(() => started + elapsed);
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
     vi.spyOn(process, "threadCpuUsage").mockImplementation(() => ({ user: elapsed * 1_000, system: 0 }));
     return (ms: number) => {
       elapsed += ms;
     };
   };
 
-  it("L5: charges a guest its CPU time, not the time it waits for a busy machine's cores", async () => {
-    const started = Date.now();
-    let waited = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => started + waited);
-    const options = { ...OPTIONS, cpuTimeMs: 1_000 };
-    const code = `async () => { console.log("wait"); let n = 0; for (let i = 0; i < 100000; i++) n++; return n; }`;
-    const wait = () => {
-      waited += 20_000;
+  const modelCore = ({ tickMs, refreshedByProcessTotal }: { tickMs: number; refreshedByProcessTotal: boolean }) => {
+    let time = 0;
+    let used = 0;
+    let visible = 0;
+    const busy = (ms: number) => {
+      const lastTick = Math.floor((time + ms) / tickMs) * tickMs;
+      if (lastTick > time) visible = used + (lastTick - time);
+      time += ms;
+      used += ms;
     };
-    const { tornDown, ...outcome } = await executeQuickJs(code, [], options, wait);
-    expect(await tornDown).toBe(true);
-    expect(outcome).toEqual({ result: 100_000, logs: ["wait"] });
+    const wait = (ms: number) => {
+      visible = used;
+      time += ms;
+    };
+    const usage = () => ({ user: visible * 1_000, system: 0 });
+    vi.spyOn(performance, "now").mockImplementation(() => time);
+    vi.spyOn(process, "cpuUsage").mockImplementation(() => {
+      busy(0.001);
+      if (refreshedByProcessTotal) visible = used;
+      return usage();
+    });
+    vi.spyOn(process, "threadCpuUsage").mockImplementation(usage);
+    return { busy, wait, used: () => used };
+  };
+
+  it.each(
+    [1, 4, 10].flatMap((tickMs) =>
+      [0.3, 0.7, 3, 9.9].flatMap((burstMs) =>
+        [true, false].map((refreshedByProcessTotal) => ({ tickMs, burstMs, refreshedByProcessTotal })),
+      ),
+    ),
+  )("L5: charges bursts between host calls in full on a clock that ticks: %o", async ({ burstMs, ...clock }) => {
+    const core = modelCore(clock);
+    const burst = async () => {
+      core.busy(burstMs);
+      await Promise.resolve();
+      core.wait(0.05);
+    };
+    const outcome = await finished(
+      `async () => { for (let i = 0; i < 1000; i++) await h.burst(); }`,
+      [{ name: "h", fns: { burst } }],
+      { cpuTimeMs: 100 },
+    );
+    expect(outcome.error).toBe("Execution exceeded the 100ms guest CPU budget.");
+    expect(core.used()).toBeLessThan(100 + 2 * burstMs);
+  });
+
+  it("L5: charges a guest its CPU time, not the time it waits for a busy machine's cores", async () => {
+    const core = modelCore({ tickMs: 4, refreshedByProcessTotal: true });
+    const burst = async () => {
+      core.busy(0.3);
+      core.wait(5);
+      await Promise.resolve();
+    };
+    const outcome = await finished(
+      `async () => { for (let i = 0; i < 100; i++) await h.burst(); return "done"; }`,
+      [{ name: "h", fns: { burst } }],
+      { cpuTimeMs: 100 },
+    );
+    expect(outcome).toEqual({ result: "done" });
   });
 
   it("L5: still ends a guest that spins on a Node without a thread CPU clock", async () => {

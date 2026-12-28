@@ -36,10 +36,34 @@ export async function prepareQuickJs(): Promise<void> {
   await tornDown;
 }
 
-function guestClockMs(): number {
-  if (typeof process.threadCpuUsage !== "function") return Date.now();
+const LONGEST_CLOCK_TICK_MS = 10;
+const CLOCK_PROBE_READINGS = 20;
+
+function threadCpuMs(): number {
+  if (typeof process.threadCpuUsage !== "function") return 0;
+  // Upstream: https://github.com/torvalds/linux/blob/v6.12/kernel/sched/cputime.c#L320-L329 brings the running thread's CPU time up to date only when its process total is read.
+  process.cpuUsage();
   const { user, system } = process.threadCpuUsage();
   return (user + system) / 1_000;
+}
+
+function threadCpuLagMs(): number {
+  if (typeof process.threadCpuUsage !== "function") return Infinity;
+  const readings = new Set(Array.from({ length: CLOCK_PROBE_READINGS }, threadCpuMs));
+  return readings.size > CLOCK_PROBE_READINGS / 2 ? 0 : LONGEST_CLOCK_TICK_MS;
+}
+
+function guestStopwatch(): { start(): void; chargedMs(): number } {
+  const lagMs = threadCpuLagMs();
+  let startedAt = 0;
+  let cpuAtStart = 0;
+  return {
+    start: () => {
+      startedAt = performance.now();
+      cpuAtStart = threadCpuMs();
+    },
+    chargedMs: () => Math.min(performance.now() - startedAt, threadCpuMs() - cpuAtStart + lagMs),
+  };
 }
 
 const MAX_LOG_ENTRIES = 200;
@@ -309,7 +333,7 @@ export async function executeQuickJs(
   const timeoutError = `Execution timed out after ${timeoutMs}ms.`;
   const cpuTimeoutError = `Execution exceeded the ${cpuTimeMs}ms guest CPU budget.`;
   let cpuUsedMs = 0;
-  let segmentStarted = 0;
+  const segment = guestStopwatch();
   let inGuest = false;
   let watched = false;
   const pauseWatch = () => {
@@ -323,12 +347,12 @@ export async function executeQuickJs(
       watchGuest?.(Math.max(0, cpuTimeMs - cpuUsedMs));
       watched = true;
     }
-    segmentStarted = guestClockMs();
+    segment.start();
     inGuest = true;
     try {
       return operation();
     } finally {
-      cpuUsedMs += guestClockMs() - segmentStarted;
+      cpuUsedMs += segment.chargedMs();
       inGuest = false;
     }
   };
@@ -337,7 +361,7 @@ export async function executeQuickJs(
   ctx.runtime.setInterruptHandler(() => {
     if (!inGuest) return false;
     wallInterrupted = Date.now() >= deadline;
-    cpuInterrupted = cpuUsedMs + (guestClockMs() - segmentStarted) >= cpuTimeMs;
+    cpuInterrupted = cpuUsedMs + segment.chargedMs() >= cpuTimeMs;
     return wallInterrupted || cpuInterrupted;
   });
 

@@ -900,9 +900,10 @@ error carries `hostCalls` (`attempted` normally 21, `admitted` 20,
 the run with an error and never degrades the host. QuickJS enforces an explicit
 heap (64 MiB by default), stack (128 KiB maximum) and guest-CPU budget (250 ms of
 the guest's own CPU time: host waits, engine start-up and waits for a busy
-machine's cores excluded, though before Node 22.19 core waits count). A guest
-that stops reporting, such as one inside a long native operation, is killed once
-its remaining budget has passed four times over in elapsed time. The Dynamic
+machine's cores excluded, though before Node 22.19 core waits count). Elapsed
+time still ends a guest segment that runs past four times its remaining budget,
+whether it is one long native operation or gets under about a quarter of a core.
+The Dynamic
 Worker inherits isolate limits (`X2`). A third executor must bound all three.
 
 **L6.** A `connecta.call` value up to 1 MiB crosses the bridge in bounded pages
