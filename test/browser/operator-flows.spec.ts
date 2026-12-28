@@ -32,6 +32,7 @@ type Deployment = {
   checkScope(connected: boolean): Promise<void>;
   credentialWrites(): string[];
   recordProgramOperation(): Promise<void>;
+  recordDownloadOperations(): Promise<void>;
   refuseSave(refuse: boolean): void;
   vault: ReturnType<typeof encryptedCredentialVault>;
   requests: RequestFact[];
@@ -330,6 +331,27 @@ const test = base.extend<{ deployment: Deployment }>({
           } finally {
             await client.close();
           }
+        },
+        async recordDownloadOperations() {
+          for (const name of ["link", "download"] as const)
+            await sqliteActivityStore(database).record({
+              schemaVersion: 1,
+              id: crypto.randomUUID(),
+              requestId: crypto.randomUUID(),
+              occurredAt: new Date().toISOString(),
+              kind: "operation",
+              operation: { name, connectors: ["vaulted"], personal: false },
+              connectorId: "vaulted",
+              toolName: name,
+              address: `vaulted.${name}`,
+              actor: { kind: "access_token", id: "assistant" },
+              source: "execute_code",
+              outcome: "success",
+              durationMs: 5,
+              attempts: 1,
+              serverName: "connecta",
+              serverVersion: "test",
+            });
         },
         async recordProgramOperation() {
           await sqliteActivityStore(database).record({
@@ -692,4 +714,11 @@ test("operation rows render separately without inflating calls or friction", asy
   await expect(page.locator("#activitySummary")).toHaveText("0 loaded calls · 0 failed · 0 tools · 1 operation");
   await page.getByText("Connecta · Program", { exact: true }).click();
   await expect(page.getByText("Operation · 4 host calls", { exact: true })).toBeVisible();
+});
+
+test("names download operations", async ({ page, deployment }) => {
+  await deployment.recordDownloadOperations();
+  await openShell(page, deployment, "/activity");
+  for (const label of ["Download link", "Download"])
+    await expect(page.getByText(`Connecta · ${label}`, { exact: true })).toBeVisible();
 });

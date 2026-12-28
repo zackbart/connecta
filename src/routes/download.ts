@@ -12,19 +12,23 @@ import {
   DOWNLOAD_PATH,
   isDownloadToken,
   openDownloadBody,
+  PagingRequiredError,
   startDownload,
   type DownloadBody,
   type DownloadCaller,
+  type ResultLink,
   type StartedDownload,
 } from "../result-download.js";
 import { requestOwner } from "../runtime/request-scope.js";
 import { detach } from "../runtime/run.js";
+import { sentSecretsForRequest } from "../sent-secrets.js";
 import { resultKeys } from "../storage/keys.js";
 import { routeActivityContext } from "./activity-context.js";
 import { agentEndpointPool, isAgentPath } from "./agent-path.js";
 import { endpointScope, scopeForCaller, type RouteContext } from "./shared.js";
 
 const TRANSFER_MS = 120_000;
+const BUSY_LINK_RETRY_MS = 5_000;
 
 const SAFE_HEADERS = {
   "Cache-Control": "no-store",
@@ -93,36 +97,28 @@ async function download(context: RouteContext, token: string): Promise<Response>
     Math.min(TRANSFER_MS, opts.requestAdmission.maxDurationMs ?? TRANSFER_MS),
   );
   let streaming = false;
+  let record: DownloadRecorder | undefined;
   try {
     const started = await admitStart(context, token, transfer);
     if (started instanceof Response) return started;
     const { link } = started;
-    const requestScope = {};
-    transfer.onEnd(() => requestOwner(requestScope).close());
+    record = recordDownload(context, link.caller);
     const current = await currentView(context, link.caller);
-    if (!current) return missing();
-    const { view, readOnly } = current;
-    const results = view.resultsStorage();
-    const stored = await results.get(resultKeys.chunk(link.resultId, 0));
-    const header = stored === null ? undefined : readResultHeader(stored, view.resultIdentity(), context.baseUrl);
-    if (stored === null || !header || header.refused) return missing();
-    if (!(await stillAllowed(context, view, readOnly, header.binding, requestScope, transfer.signal))) return missing();
-    const body = await openDownloadBody(results, link.resultId, stored, header, link, transfer.deadlineMs);
-    transfer.onEnd(body.release);
-    if (body.bytes !== link.bytes) return missing();
+    if (!current) return refuse(record);
+    record = recordDownload(context, link.caller, current.view);
+    const body = await openAllowedBody(context, link, current, transfer);
+    if (!body) return refuse(record);
     streaming = true;
-    return new Response(
-      withLength(streamBody(body, started, transfer, recordDownload(context, link.caller, view)), body.bytes),
-      {
-        headers: {
-          ...SAFE_HEADERS,
-          "Content-Type": "application/octet-stream",
-          "Content-Disposition": `attachment; filename="result.${link.base64 ? "bin" : "txt"}"`,
-          "Content-Length": String(body.bytes),
-        },
+    return new Response(withLength(streamBody(body, started, transfer, record), body.bytes), {
+      headers: {
+        ...SAFE_HEADERS,
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="result.${link.base64 ? "bin" : "txt"}"`,
+        "Content-Length": String(body.bytes),
       },
-    );
+    });
   } catch (error) {
+    record?.(Promise.resolve(ended("unavailable")));
     logFailure(opts.config.logger, "result download failed", failureRecord({}, error));
     return unavailable();
   } finally {
@@ -130,8 +126,39 @@ async function download(context: RouteContext, token: string): Promise<Response>
   }
 }
 
+const refuse = (record: DownloadRecorder): Response => {
+  record(Promise.resolve(ended("not_found")));
+  return missing();
+};
+
+async function openAllowedBody(
+  context: RouteContext,
+  link: ResultLink,
+  { view, readOnly }: CurrentAccess,
+  transfer: Transfer,
+): Promise<DownloadBody | undefined> {
+  const requestScope = {};
+  transfer.onEnd(() => requestOwner(requestScope).close());
+  const storage = view.resultsStorage();
+  const stored = await storage.get(resultKeys.chunk(link.resultId, 0));
+  const header = stored === null ? undefined : readResultHeader(stored, view.resultIdentity(), context.baseUrl);
+  if (stored === null || !header || header.refused) return undefined;
+  if (!(await stillAllowed(context, view, readOnly, header.binding, requestScope, transfer.signal))) return undefined;
+  try {
+    const { resultId, field, base64 } = link;
+    const secrets = sentSecretsForRequest(requestScope);
+    const heldUntilMs = transfer.deadlineMs;
+    const body = await openDownloadBody({ storage, resultId, field, base64, stored, header, secrets, heldUntilMs });
+    transfer.onEnd(body.release);
+    return body.bytes === link.bytes ? body : undefined;
+  } catch (error) {
+    if (error instanceof PagingRequiredError) return undefined;
+    throw error;
+  }
+}
+
 async function admitStart(
-  { opts }: RouteContext,
+  { opts, defer }: RouteContext,
   token: string,
   transfer: Transfer,
 ): Promise<StartedDownload | Response> {
@@ -143,13 +170,22 @@ async function admitStart(
     throw error;
   }
   transfer.onEnd(() => lease.release());
-  return (await startDownload(opts.config.storage, token)) ?? missing();
+  const started = await startDownload(opts.config.storage, token, transfer.deadlineMs);
+  if (started === undefined) return missing();
+  if (started === "busy") return unavailable(BUSY_LINK_RETRY_MS);
+  transfer.onEnd(() => {
+    const released = started.release().catch(() => {});
+    defer?.(released);
+  });
+  return started;
 }
 
-async function currentView(
-  { opts }: RouteContext,
-  caller: DownloadCaller,
-): Promise<{ view: RegistryView; readOnly: boolean } | undefined> {
+interface CurrentAccess {
+  readonly view: RegistryView;
+  readonly readOnly: boolean;
+}
+
+async function currentView({ opts }: RouteContext, caller: DownloadCaller): Promise<CurrentAccess | undefined> {
   const { identity, authenticated, owner, tokenRevision } = caller;
   if (authenticated !== opts.config.auth.length > 0) return undefined;
   if (authenticated && !opts.config.auth.some((provider) => provider.kind === identity.actor.kind)) return undefined;
@@ -190,18 +226,24 @@ async function stillAllowed(
 
 type TransferOutcome =
   | { readonly bytes: number }
-  | { readonly isError: true; readonly structuredContent: { readonly error: { readonly code: ClassificationCode } } };
+  | {
+      readonly isError: true;
+      readonly bytes?: number;
+      readonly structuredContent: { readonly error: { readonly code: ClassificationCode } };
+    };
+type DownloadRecorder = (outcome: Promise<TransferOutcome>) => void;
 
-const ended = (code: ClassificationCode): TransferOutcome => ({
+const ended = (code: ClassificationCode, bytes?: number): TransferOutcome => ({
   isError: true,
+  ...(bytes !== undefined ? { bytes } : {}),
   structuredContent: { error: { code } },
 });
 
 function recordDownload(
   context: RouteContext,
   { identity, owner }: DownloadCaller,
-  registry: RegistryView,
-): (outcome: Promise<TransferOutcome>) => void {
+  view?: RegistryView,
+): DownloadRecorder {
   const activity: ActivityRequestContext | undefined = routeActivityContext(context, {
     actor: identity.actor,
     identity,
@@ -210,9 +252,10 @@ function recordDownload(
     const recorded = detach(
       operationActivity(
         activity && owner.pool !== null ? { ...activity, pool: owner.pool } : activity,
-        registry,
+        view ?? { listConnectors: () => [] },
         "download",
         Effect.promise(() => outcome),
+        { personal: view === undefined },
       ),
     );
     context.defer?.(recorded);
@@ -231,9 +274,10 @@ function streamBody(
   body: DownloadBody,
   started: StartedDownload,
   transfer: Transfer,
-  record: (outcome: Promise<TransferOutcome>) => void,
+  record: DownloadRecorder,
 ): ReadableStream<Uint8Array> {
   let next = 0;
+  let sent = 0;
   let settle!: (outcome: TransferOutcome) => void;
   record(new Promise((resolve) => (settle = resolve)));
   let over = false;
@@ -247,7 +291,7 @@ function streamBody(
     {
       start(controller) {
         onAbort = () => {
-          finish(ended("cancelled"));
+          finish(ended("cancelled", sent));
           controller.error(transfer.signal.reason);
         };
         if (transfer.signal.aborted) return onAbort();
@@ -262,16 +306,17 @@ function streamBody(
           if (last && !(await started.finish())) throw new Error("The download link was already used.");
           if (over) return;
           if (piece.length) controller.enqueue(piece);
+          sent += piece.length;
           if (!last) return;
           controller.close();
           finish({ bytes: body.bytes });
         } catch (error) {
           if (over) return;
-          finish(ended("unavailable"));
+          finish(ended("unavailable", sent));
           controller.error(error);
         }
       },
-      cancel: () => finish(ended("cancelled")),
+      cancel: () => finish(ended("cancelled", sent)),
     },
     { highWaterMark: 0 },
   );

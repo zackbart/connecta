@@ -16,13 +16,15 @@ export interface OperationActivityOptions {
   counts?: () => NonNullable<ActivityOperation["hostCalls"]>;
   writes?: () => NonNullable<ActivityOperation["writes"]>;
   source?: "execute_read_code" | undefined;
+  /** Treat the row as a personal connector's when the caller's connectors are no longer known. */
+  personal?: boolean;
   /** A terminal budget stop is recorded even when operation history is off. */
   budgetStopped?: () => boolean;
 }
 
 export function operationActivity<A, E, R>(
   context: ActivityRequestContext | undefined,
-  registry: RegistryView,
+  registry: Pick<RegistryView, "listConnectors">,
   name: ActivityOperation["name"],
   work: Effect.Effect<A, E, R>,
   options: OperationActivityOptions = {},
@@ -32,7 +34,7 @@ export function operationActivity<A, E, R>(
   return Effect.suspend(() => {
     const started = performance.now();
     const connectors = registry.listConnectors();
-    let personal = Boolean(context.principalActor);
+    let personal = options.personal === true || Boolean(context.principalActor);
     try {
       personal ||= connectors.some(
         (connector) =>

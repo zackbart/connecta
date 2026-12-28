@@ -19,17 +19,19 @@ import {
   linkExpiry,
   MAX_FIELD_POINTER_CHARS,
   openDownloadBody,
+  PagingRequiredError,
   SelectionBusyError,
   SelectionError,
 } from "./result-download.js";
+import { sentSecretsForRequest } from "./sent-secrets.js";
 import { RESULT_LINK_TTL_SECONDS, resultKeys } from "./storage/keys.js";
 import { toolError } from "./tool-error.js";
 import type { AuthenticatedIdentity, KVStorage } from "./types.js";
 import { upwardStep } from "./upward.js";
 import { utilityRecovery } from "./utility-recovery.js";
 
-const DOWNLOAD_DESC = `Get a one-use link that saves one retained result to a file, without reading it into context.
-Run curl -fsS -o <file> '<url>' within ${RESULT_LINK_TTL_SECONDS / 60} minutes; a dropped transfer can be retried. The link needs no sign-in, so whoever has it gets the file: never share or log it. field, a JSON Pointer such as "/0/data", saves one string of a JSON result ("" when the result is itself a string); base64: true decodes it.`;
+const DOWNLOAD_DESC = `Get a five-minute link that saves one retained result to a file, without reading it into context.
+Run curl -fsS -o <file> '<url>' within ${RESULT_LINK_TTL_SECONDS / 60} minutes; a dropped transfer can be retried, and the link stops once one completes. It needs no sign-in, so whoever has it can read the file: never share or log it. field, a JSON Pointer such as "/0/data", saves one string of a JSON result ("" when the result is itself a string); base64: true decodes it.`;
 
 const DOWNLOAD_INPUT = advertisedInputSchema(
   z.strictObject({
@@ -91,14 +93,15 @@ async function issueDownload(
       "This result came from a connector that needs your own sign-in on every request, which a link does not carry. Page it instead.",
     );
   const selection = { ...(field !== undefined ? { field } : {}), ...(base64 ? { base64 } : {}) };
-  const body = await openDownloadBody(
-    results,
+  const body = await openDownloadBody({
+    ...selection,
+    storage: results,
     resultId,
     stored,
     header,
-    selection,
-    Date.now() + RESULT_LINK_TTL_SECONDS * 1000,
-  );
+    secrets: sentSecretsForRequest(context.requestScope),
+    heldUntilMs: Date.now() + RESULT_LINK_TTL_SECONDS * 1000,
+  });
   body.release();
   const tokenRevision = await agentTokenRevision(context.accessTokens, context.identity);
   if (tokenRevision === null || !(await resultAccessAllowed(access))) return unknown();
@@ -129,6 +132,7 @@ const issue = async (...args: Parameters<typeof issueDownload>): Promise<ToolRes
   } catch (error) {
     args[3].throwIfAborted();
     if (error instanceof SelectionError) return failure("invalid_args", error.message);
+    if (error instanceof PagingRequiredError) return failure("unsupported_capability", error.message);
     return failure(
       "unavailable",
       error instanceof SelectionBusyError
@@ -149,7 +153,7 @@ export function registerDownloadTool(server: McpServer, registry: RegistryView, 
     {
       description: DOWNLOAD_DESC,
       inputSchema: DOWNLOAD_INPUT,
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     authMethod((args: DownloadArgs, request: ServerContext) =>
       authFlow<ToolResult>(function* () {

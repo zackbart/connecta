@@ -108,7 +108,7 @@ function bytesOf(encoded: readonly string[], total: number): Uint8Array {
   return bytes;
 }
 
-function passesStashChecks(secrets: SentSecrets, text: string, format: "json" | "text"): boolean {
+export function passesStashChecks(secrets: SentSecrets, text: string, format: "json" | "text"): boolean {
   if (format === "json") {
     if (orAbsent(() => secrets.changes(JSON.parse(text)))) return false;
   }

@@ -143,8 +143,9 @@ const results = {
   /**
    * `true` lists `download_result`, which gives a caller a five-minute link to
    * one of their own stored results at `/download/<token>`. The link needs no
-   * sign-in, so whoever holds it can fetch that result once. Requires
-   * `publicUrl` on https, or http on a loopback host. Default false.
+   * sign-in, so whoever holds it can read that result, almost all of it more
+   * than once, until one download completes. Requires `publicUrl` on https, or
+   * http on a loopback host. Default false.
    */
   downloads: opaque<boolean, boolean>({
     check: assertFlag,

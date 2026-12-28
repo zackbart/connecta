@@ -111,7 +111,12 @@ call. A fetch carries no credential, so it rebuilds the issuing caller's view
 from the identity the link recorded, through the same `endpointScope` and
 `resultAccessAllowed` the MCP route and paging use. The stream errors instead
 of closing whenever a byte is missing, and deletes the link before its last
-piece, which is what makes a retry safe and a second delivery impossible.
+piece, which is what makes a retry safe and a second complete delivery
+impossible. Partial reads stay possible, up to the start limit. Leases in the
+link's record bound its transfers at once, and expire with the transfer, so an
+isolate that dies holds a slot no longer than that. A fetch checks the whole
+stored text against the credentials its access check loaded, never chunk by
+chunk, and refuses instead of redacting: the length is already promised.
 
 ## Admission, in three places
 

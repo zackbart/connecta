@@ -5,6 +5,7 @@ import { sha256Hex } from "../src/bytes.js";
 import { ConfigError } from "../src/config-schema.js";
 import { api } from "../src/connectors/api.js";
 import { d1Storage } from "../src/d1.js";
+import { sentSecretsFor } from "../src/sent-secrets.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { resultLinkKeys } from "../src/storage/keys.js";
 import type { Connector, InboundAuth, KVStorage } from "../src/types.js";
@@ -91,7 +92,7 @@ function deploy(storage: KVStorage, options: Options = {}) {
     publicUrl: BASE,
     logger: silentLogger,
     calls: { maxResultBytes: 1_000 },
-    results: { downloads: true, maxStashBytes: 64 * 1024 * 1024 },
+    results: { downloads: true, maxStashBytes: 256 * 1024 * 1024 },
     ...options,
     storage,
     accessTokens: accessTokens(storage),
@@ -133,6 +134,10 @@ const wire = async (response: Response) => ({
   headers: [...response.headers].sort(),
   body: await response.text(),
 });
+const settledRequests = (app: App) =>
+  vi.waitFor(async () =>
+    expect(await (await get(app, `${BASE}/health`)).json()).toMatchObject({ admission: { requests: { active: 0 } } }),
+  );
 const codeOf = (result: any) => (result.structuredContent ?? JSON.parse(result.content[0].text)).error?.code;
 
 describe("result downloads", () => {
@@ -229,6 +234,65 @@ describe("result downloads", () => {
     else expect(leaks(await (await get(app, decoded.structuredContent.url)).text())).toBe(false);
   });
 
+  it("INV-2: refuses a stored value that became a credential, as paging hides it", async () => {
+    const storage = newStorage();
+    const boundary = 48 * 1024;
+    const split = `${"x".repeat(boundary - 10)}${SECRET}${"y".repeat(20_000)}`;
+    const texts: Record<string, string> = {
+      split,
+      encoded: JSON.stringify({ data: btoa(`prefix ${SECRET} suffix`), pad: "z".repeat(2_000) }),
+      escaped: JSON.stringify({ data: SECRET, pad: "z".repeat(2_000) }).replace("vendor", "\\u0076endor"),
+      clean: "nothing to hide ".repeat(4_000),
+      huge: "nothing to hide ".repeat(1_100_000),
+    };
+    let resultId = "";
+    let paged = 0;
+    const holding = (credential?: string) =>
+      deploy(storage, {
+        discovery: { catalogTtlSeconds: 0 },
+        executor: scriptedExecutor(async (fns) => {
+          const page = await fns.result!(resultId, { offset: paged, maxBytes: 1_000 });
+          return page;
+        }),
+        connectors: [
+          {
+            id: "docs",
+            kind: "mcp",
+            listTools: async (ctx) => {
+              if (credential) sentSecretsFor(ctx).secret(credential);
+              return Object.keys(texts).map((name) => ({ name, description: `Read ${name}`, ...READ }));
+            },
+            callTool: async (name) => ({ content: [{ type: "text", text: texts[name]! }] }),
+          },
+        ],
+      });
+    const before = holding();
+    const after = holding(SECRET);
+    const missing = await wire(await get(after, `${BASE}/download/${"A".repeat(43)}`));
+    for (const tool of ["split", "encoded", "escaped"]) {
+      resultId = await stash(before, tool);
+      paged = tool === "split" ? boundary - 100 : 0;
+      const page = async (app: App) =>
+        JSON.stringify(await call(app, "/mcp", "bob", "execute_code", { code: "return await connecta.result(id)" }));
+      expect(await page(after), tool).toContain("redacted");
+      expect(await page(before), tool).not.toContain("redacted");
+      const selections = tool === "split" ? [{}] : [{}, { field: "/data" }];
+      for (const selection of selections) {
+        const { url } = await linkUrl(before, { resultId, ...selection });
+        expect(await wire(await get(after, url)), tool).toEqual(missing);
+        expect(codeOf(await link(after, { resultId, ...selection })), tool).toBe("unsupported_capability");
+        expect((await get(before, url)).status, tool).toBe(200);
+      }
+    }
+    const { url, bytes } = await linkUrl(after, { resultId: await stash(after, "clean") });
+    const clean = await get(after, url);
+    expect(clean.headers.get("content-length")).toBe(String(bytes));
+    expect((await clean.text()) === texts.clean).toBe(true);
+    const huge = await stash(before, "huge");
+    expect((await link(before, { resultId: huge })).isError).toBeFalsy();
+    expect(codeOf(await link(after, { resultId: huge }))).toBe("unsupported_capability");
+  });
+
   it("INV-4: answers unknown, malformed, used, expired and revoked links with the same 404", async () => {
     const storage = newStorage();
     const app = deploy(storage);
@@ -311,7 +375,12 @@ describe("result downloads", () => {
     expect(received).toBeLessThan(expected.length);
     expect((await get(app, url)).status).toBe(404);
     const limited = await linkUrl(app, { resultId });
-    for (let start = 0; start < 5; start++) await (await get(app, limited.url)).body!.cancel();
+    for (let start = 0; start < 5; start++)
+      await vi.waitFor(async () => {
+        const response = await get(app, limited.url);
+        await response.body!.cancel();
+        expect(response.status).toBe(200);
+      });
     expect((await get(app, limited.url)).status).toBe(404);
   });
 
@@ -440,6 +509,12 @@ describe("result downloads", () => {
     expect(await names(off)).not.toContain("download_result");
     expect((await names(on)).filter((name: string) => name !== "download_result")).toEqual(await names(off));
     expect(await names(on)).toContain("download_result");
+    const listed = (await rpc(on, "/mcp", "bob", "tools/list", {})).tools;
+    expect(listed.find((tool: { name: string }) => tool.name === "download_result").annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: true,
+    });
     const notice = async (app: App) =>
       JSON.stringify(await call(app, "/mcp", "bob", "call_tool", { address: "docs.text" }));
     expect(await notice(off)).not.toContain("download_result");
@@ -510,11 +585,77 @@ describe("result downloads", () => {
       expect(refused.headers.get("retry-after")).toBe("2");
     }
     await held.body!.cancel();
-    await vi.waitFor(async () =>
-      expect(await (await get(app, `${BASE}/health`)).json()).toMatchObject({ admission: { requests: { active: 0 } } }),
-    );
+    await settledRequests(app);
     expect((await bytesOf(await get(app, second.url))).length).toBe(second.bytes);
     expect((await bytesOf(await get(app, first.url))).length).toBe(first.bytes);
+  });
+
+  it("lets one link hold two transfers, gives the rest back at once, and frees a lost one by its deadline", async () => {
+    const storage = newStorage();
+    const app = deploy(storage, { admission: { requests: { concurrency: 4, maxQueueSize: 0 } } });
+    const resultId = await stash(app);
+    const { url, bytes } = await linkUrl(app, { resultId });
+    const stalled = [await get(app, url), await get(app, url)];
+    expect(stalled.map(({ status }) => status)).toEqual([200, 200]);
+    for (let time = 0; time < 6; time++) {
+      const busy = await get(app, url);
+      expect(busy.status).toBe(503);
+      expect(busy.headers.get("retry-after")).toBe("5");
+      expect(await busy.text()).toBe("Unavailable. Retry shortly.\n");
+    }
+    expect(await (await get(app, `${BASE}/health`)).json()).toMatchObject({ admission: { requests: { active: 2 } } });
+    await stalled[0]!.body!.cancel();
+    await vi.waitFor(async () => {
+      const retried = await get(app, url);
+      if (retried.status !== 200) await retried.body?.cancel();
+      expect(retried.status).toBe(200);
+      expect((await bytesOf(retried)).length).toBe(bytes);
+    });
+    expect((await get(app, url)).status).toBe(404);
+    await stalled[1]!.body!.cancel();
+
+    const lost = await linkUrl(app, { resultId });
+    const key = resultLinkKeys.link(await sha256Hex(lost.url.split("/").at(-1)!));
+    const record = JSON.parse((await storage.get(key))!);
+    const now = Date.now();
+    const lease = (id: string) => ({ id, untilMs: now + 120_000 });
+    await storage.set(key, JSON.stringify({ ...record, starts: 2, active: [lease("a"), lease("b")] }));
+    expect((await get(app, lost.url)).status).toBe(503);
+    vi.useFakeTimers({ toFake: ["Date"], now: now + 121_000 });
+    expect((await bytesOf(await get(app, lost.url))).length).toBe(lost.bytes);
+  });
+
+  it("INV-6: records how much a dropped transfer sent, and a link refused after access was revoked", async () => {
+    const storage = newStorage();
+    const events: ToolCallActivityEvent[] = [];
+    const activity = activityHistory({ store: { record: (event) => void events.push(event) }, operations: true });
+    const downloads = () => events.filter((event) => event.operation?.name === "download");
+    const app = deploy(storage, { activity });
+    const resultId = await stash(app);
+    const dropped = await linkUrl(app, { resultId });
+    const reader = (await get(app, dropped.url)).body!.getReader();
+    const received = (await reader.read()).value!.length;
+    await reader.cancel();
+    await vi.waitFor(() => expect(downloads()).toHaveLength(1));
+    expect(downloads()[0]).toMatchObject({ outcome: "cancelled", pool: "people", actor: { id: "bob" } });
+    expect(downloads()[0]!.resultBytes).toBeGreaterThanOrEqual(received);
+    expect(downloads()[0]!.resultBytes).toBeLessThan(dropped.bytes);
+
+    const revoked = await linkUrl(app, { resultId });
+    const pools = { people: { tools: ["docs"], members: ["carol"] } };
+    expect((await get(deploy(storage, { activity, pools }), revoked.url)).status).toBe(404);
+    const narrowed = { people: { tools: ["docs.file"], members: ["bob"] } };
+    expect((await get(deploy(storage, { activity, pools: narrowed }), revoked.url)).status).toBe(404);
+    await vi.waitFor(() => expect(downloads()).toHaveLength(3));
+    for (const event of downloads().slice(1)) {
+      expect(event).toMatchObject({ outcome: "error", errorCode: "not_found", pool: "people" });
+      expect(event).not.toHaveProperty("resultBytes");
+      const row = JSON.stringify(event);
+      for (const hidden of [resultId, revoked.url.split("/").at(-1)!]) expect(row).not.toContain(hidden);
+    }
+    expect(downloads()[2]).toMatchObject({ actor: { id: "bob" } });
+    expect((await get(app, `${BASE}/download/${"A".repeat(43)}`)).status).toBe(404);
+    expect(downloads()).toHaveLength(3);
   });
 
   it("INV-6: a storage failure is a bare 503 that names nothing, and leaves the link usable", async () => {

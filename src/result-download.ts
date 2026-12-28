@@ -3,6 +3,8 @@ import { decodeBase64, encodeBase64url, sha256Hex } from "./bytes.js";
 import type { ResultBinding, StoredResultHeader } from "./result-access.js";
 import { RESULT_LINK_TTL_SECONDS, resultKeys, resultLinkKeys } from "./storage/keys.js";
 import type { ResultIdentity } from "./registry.js";
+import { passesStashChecks } from "./result-seal.js";
+import type { SentSecrets } from "./sent-secrets.js";
 import type { AuthenticatedIdentity, KVStorage } from "./types.js";
 import { isWellFormedText } from "./well-formed-text.js";
 
@@ -13,6 +15,7 @@ export const MAX_FIELD_POINTER_CHARS = 1_024;
 const TOKEN_BYTES = 32;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const MAX_STARTS = 5;
+const MAX_ACTIVE_TRANSFERS = 2;
 const CLAIM_ATTEMPTS = 8;
 const SLICE_BYTES = 64 * 1024;
 const SELECTION_BUDGET_BYTES = 16 * 1024 * 1024;
@@ -32,11 +35,17 @@ export interface DownloadCaller {
   readonly tokenRevision?: string | undefined;
 }
 
+interface TransferLease {
+  readonly id: string;
+  readonly untilMs: number;
+}
+
 export interface ResultLink extends DownloadSelection {
   readonly version: 1;
   readonly resultId: string;
   readonly bytes: number;
   readonly starts: number;
+  readonly active: readonly TransferLease[];
   readonly expiresAtMs: number;
   readonly resultExpiresAtMs: number;
   readonly caller: DownloadCaller;
@@ -44,14 +53,11 @@ export interface ResultLink extends DownloadSelection {
 
 export class SelectionError extends Error {}
 export class SelectionBusyError extends Error {}
+export class PagingRequiredError extends Error {}
 
 const selections = new Map<symbol, { bytes: number; until: number }>();
 
 function reserveSelection(bytes: number, until: number): () => void {
-  if (bytes > SELECTION_BUDGET_BYTES)
-    throw new SelectionError(
-      `This result is ${bytes} bytes, over the ${SELECTION_BUDGET_BYTES}-byte limit for field and base64. Download it whole instead.`,
-    );
   const now = Date.now();
   let held = 0;
   for (const [key, entry] of selections) {
@@ -145,29 +151,47 @@ export interface DownloadBody {
   release(): void;
 }
 
-export async function openDownloadBody(
-  storage: KVStorage,
-  id: string,
-  stored: string,
-  header: RetainedResult,
-  selection: DownloadSelection,
-  heldUntilMs: number,
-): Promise<DownloadBody> {
+export interface DownloadSource extends DownloadSelection {
+  readonly storage: KVStorage;
+  readonly resultId: string;
+  readonly stored: string;
+  readonly header: RetainedResult;
+  readonly secrets: SentSecrets;
+  readonly heldUntilMs: number;
+}
+
+export async function openDownloadBody(source: DownloadSource): Promise<DownloadBody> {
+  const { storage, resultId, stored, header, secrets, heldUntilMs } = source;
   const first = stored.slice(header.bodyAt);
   const chunks = chunkCount(header);
-  if (selection.field === undefined && !selection.base64)
-    return {
-      bytes: header.total,
-      pieces: chunks,
-      piece: (index) => readChunk(storage, id, header, first, index),
-      release: () => {},
-    };
+  const whole: DownloadBody = {
+    bytes: header.total,
+    pieces: chunks,
+    piece: (index) => readChunk(storage, resultId, header, first, index),
+    release: () => {},
+  };
+  const selects = source.field !== undefined || source.base64 === true;
+  if (!selects && secrets.idle()) return whole;
+  if (header.total > SELECTION_BUDGET_BYTES) {
+    const size = `This result is ${header.total} bytes, over the ${SELECTION_BUDGET_BYTES}-byte limit for`;
+    throw selects
+      ? new SelectionError(`${size} field and base64. Download it whole instead.`)
+      : new PagingRequiredError(`${size} a download that must be checked for credentials. Page it instead.`);
+  }
   const release = reserveSelection(header.total, heldUntilMs);
   try {
-    const whole = new Uint8Array(header.total);
-    for (let index = 0; index < chunks; index++)
-      whole.set(await readChunk(storage, id, header, first, index), index * header.chunkBytes);
-    const output = select(whole, selection);
+    const text = new Uint8Array(header.total);
+    for (let index = 0; index < chunks; index++) text.set(await whole.piece(index), index * header.chunkBytes);
+    if (
+      !secrets.idle() &&
+      !passesStashChecks(secrets, new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(text), "json")
+    )
+      throw new PagingRequiredError("This result contains a value that is now hidden. Page it instead.");
+    if (!selects) {
+      release();
+      return whole;
+    }
+    const output = select(text, source);
     return {
       bytes: output.length,
       pieces: Math.max(1, Math.ceil(output.length / SLICE_BYTES)),
@@ -186,10 +210,10 @@ export function linkExpiry(binding: ResultBinding, now: number): number {
 
 export async function issueResultLink(
   storage: KVStorage,
-  link: Omit<ResultLink, "version" | "starts">,
+  link: Omit<ResultLink, "version" | "starts" | "active">,
 ): Promise<string> {
   const token = encodeBase64url(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)));
-  const record: ResultLink = { version: 1, starts: 0, ...link };
+  const record: ResultLink = { version: 1, starts: 0, active: [], ...link };
   await storage.set(resultLinkKeys.link(await sha256Hex(token)), JSON.stringify(record), {
     expiresAtMs: link.expiresAtMs,
   });
@@ -199,6 +223,7 @@ export async function issueResultLink(
 export interface StartedDownload {
   readonly link: ResultLink;
   finish(): Promise<boolean>;
+  release(): Promise<void>;
 }
 
 /** The revision of the agent token this caller holds; undefined for every other credential, null once it is not issued. */
@@ -213,18 +238,45 @@ export async function agentTokenRevision(
 
 export const isDownloadToken = (token: string): boolean => TOKEN.test(token);
 
-export async function startDownload(storage: KVStorage, token: string): Promise<StartedDownload | undefined> {
+/** Claims one start until `untilMs`; "busy" leaves the link as it was, and undefined means no such usable link. */
+export async function startDownload(
+  storage: KVStorage,
+  token: string,
+  untilMs: number,
+): Promise<StartedDownload | "busy" | undefined> {
   const key = resultLinkKeys.link(await sha256Hex(token));
   for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
     const raw = await storage.get(key);
     if (raw === null) return undefined;
     const link = JSON.parse(raw) as ResultLink;
     if (link.version !== 1 || link.starts >= MAX_STARTS || Date.now() >= link.expiresAtMs) return undefined;
-    const started = JSON.stringify({ ...link, starts: link.starts + 1 } satisfies ResultLink);
+    const active = link.active.filter((lease) => lease.untilMs > Date.now());
+    if (active.length >= MAX_ACTIVE_TRANSFERS) return "busy";
+    const lease: TransferLease = { id: crypto.randomUUID(), untilMs };
+    const started = JSON.stringify({
+      ...link,
+      starts: link.starts + 1,
+      active: [...active, lease],
+    } satisfies ResultLink);
     if (await storage.compareAndSet(key, raw, started, { expiresAtMs: link.resultExpiresAtMs }))
-      return { link, finish: () => consumeLink(storage, key) };
+      return {
+        link,
+        finish: () => consumeLink(storage, key),
+        release: () => releaseLease(storage, key, lease.id),
+      };
   }
   throw new Error("The download link is busy.");
+}
+
+async function releaseLease(storage: KVStorage, key: string, id: string): Promise<void> {
+  for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
+    const raw = await storage.get(key);
+    if (raw === null) return;
+    const link = JSON.parse(raw) as ResultLink;
+    const active = link.active.filter((lease) => lease.id !== id);
+    const released = JSON.stringify({ ...link, active } satisfies ResultLink);
+    if (await storage.compareAndSet(key, raw, released, { expiresAtMs: link.resultExpiresAtMs })) return;
+  }
 }
 
 async function consumeLink(storage: KVStorage, key: string): Promise<boolean> {

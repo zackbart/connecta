@@ -46,11 +46,11 @@ whole result in memory, so it is refused for a result over 16 MiB, and answers
 | ------------------------ | ---------------------------------------------------------------------------- |
 | `not_found`              | The result is unknown, expired, not yours, or its connector is out of reach. |
 | `invalid_args`           | Fix `field` or `base64` as the message says.                                 |
-| `unsupported_capability` | The connector needs your own sign-in on every request. Page the result.      |
+| `unsupported_capability` | This result cannot be downloaded; the message says why. Page it.             |
 | `unavailable`            | Storage or memory is busy. Try again.                                        |
 
 A link that answers 404 is used, expired or revoked. Ask for a new one while
-the result is still stored. Never repeat a write to get its output again.
+the result is still stored; if that is refused, page it. Never repeat a write to get its output again.
 
 Programs cannot make a link: `connecta` has no function for it, and
 `connecta.call` has no address for it. Return the `resultId`, then call the tool.
@@ -77,6 +77,16 @@ list tools. Deployments that leave it off list no tool and serve no route.
 - The token is in the URL path. Keep `/download/*` out of access logs, or keep
   only the path's first segment, in every proxy, CDN and log drain. Connecta
   itself never logs it.
+- On Cloudflare, the Worker's own
+  [invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#invocation-logs)
+  record each request's URL, and are on by default. They cannot leave out one
+  path, and Cloudflare's own masking of IDs in URLs is a guess, so turn them
+  off. Set `observability: { enabled: true, logs: { enabled: true, invocationLogs: false } }`
+  on `Cloudflare.Worker` in `alchemy.run.ts`, or
+  `"observability": { "logs": { "enabled": true, "invocation_logs": false } }` in
+  a Wrangler config. Connecta's own log lines are still kept. Traces, Logpush
+  and Tail Workers also carry the URL: keep them off, or drop `/download/*`
+  where they arrive.
 - Put an ingress rate limit on `/download/*` as on
   [other public paths](./auth.md#authentication-capacity-and-ingress-limiting).
 - A client's sandbox needs network access to the host in `publicUrl`.
@@ -106,15 +116,22 @@ Access's refusal. Connecta ignores any Access identity on this path.
 
 ## What a leaked link exposes
 
-Whoever has the URL can fetch that one stored value, or the one field it was
+Whoever has the URL can read that one stored value, or the one field it was
 made for, until the first of: five minutes, the result's own expiry, or one
-complete download. It is the same redacted text paging shows, never the
-downstream's original answer.
+complete download. Only one download can complete, but that does not limit
+reading: anyone with the link can stop just short of the end and so read almost
+all of it, up to five times, without using it up or alerting its owner. A
+transfer that starts just before the limit can run up to two minutes past it.
+
+It is stored, redacted text, never the downstream's original answer. A result
+that paging would now redact further is refused, not served.
 
 It gives nothing else: no other result or field, no list, no longer lifetime,
 no tool call, no credential. The caller's identity is not in it.
 
-- If someone else completes the download first, the caller's own attempt gets a 404. Treat an unexpected 404 as a possible leak.
+- An unexpected 404 may mean someone else completed the download: treat it as a
+  possible leak. No 404 does not mean there was none. With operation history on,
+  look for `download` rows the caller did not make.
 - To stop agent links early, rotate or revoke the agent's token, or remove its
   pool membership or the connector. A person's link stops when their pool
   membership or the connector goes; signing out does not stop it.
@@ -138,12 +155,18 @@ its token is the same issued one, the pool is unchanged, and every connector
 and tool behind the result is still granted. A read-only endpoint cannot
 download a write's output.
 
-**Use.** One complete download. A link accepts up to five starts, so a dropped
-transfer can begin again from the first byte; ranges are not supported. The link
-is used up just before the last part is sent. If the connection drops after
-that, ask for a new link. Of two transfers at once, one completes and the other
-breaks off. A transfer has two minutes, or `admission.requests.maxDurationMs`
-when that is shorter, and holds one request permit.
+**Use.** One download can complete. A link accepts up to five starts, so a
+dropped transfer can begin again from the first byte; ranges are not supported.
+The link is used up just before the last part is sent, so a transfer that stops
+earlier has read that much and left the link working. If the connection drops
+after that, ask for a new link.
+
+**Transfers.** Two may run at once on one link; one completes and the other
+breaks off. A third gets a 503 with `Retry-After: 5`, uses no start and holds
+no request permit. A transfer has two minutes, or
+`admission.requests.maxDurationMs` when that is shorter, holds one request
+permit, and may end after the link's own expiry. A transfer the server lost
+stops counting when that time is up.
 
 **Incomplete transfers fail.** The response states its length, and a missing
 part breaks the connection, so `curl` reports an error rather than saving a
@@ -163,9 +186,17 @@ and type never come from the downstream.
 **Redaction.** A download is made from the stored text, after
 [output redaction](./auth.md#output-redaction-limits). That redaction already
 looks inside one layer of unbroken base64, which is why only that form is
-decoded. A value redaction replaced no longer decodes and is refused.
+decoded. A value redaction replaced no longer decodes and is refused. Every
+fetch, and every request for a link, also checks the whole stored text against
+the credentials its access check loaded, as paging does for a page. If any of it
+would now be replaced, the link is refused with `unsupported_capability` and the
+fetch answers 404. That check needs the result in memory, so with a credential
+loaded a result over 16 MiB is refused too.
 
 **Activity.** With [operation history](./operator-ui.md#opt-in-to-operation-history)
 on, `link` records a request for a link and `download` a transfer, attributed to
-the caller who made the link, with the outcome and, once complete, the bytes. No
-token, URL, field, or result id is recorded.
+the caller who made the link, with the outcome and the bytes sent, also when it
+was cut off. A valid link refused because access was revoked or the result is
+gone is recorded with `not_found`; when the caller has no access left, the row
+names no connector and may leave out who they are. No token, URL, field, or
+result id is recorded.

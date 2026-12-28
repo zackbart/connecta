@@ -11,7 +11,9 @@ import {
 import { Icon } from "./icons.js";
 import { ActorChip, ConnectorMark } from "./marks.js";
 
-const OPERATION_LABELS: Readonly<Record<string, string>> = {
+type OperationName = NonNullable<UiActivityEvent["operation"]>["name"];
+
+const OPERATION_LABELS: Readonly<Record<OperationName, string>> = {
   search: "Search",
   describe: "Describe",
   result: "Result page",
@@ -19,6 +21,8 @@ const OPERATION_LABELS: Readonly<Record<string, string>> = {
   program: "Program",
   authorize: "Authorize",
   refresh: "Catalog refresh",
+  link: "Download link",
+  download: "Download",
 };
 
 function shortTime(value: string): string {
@@ -88,7 +92,11 @@ const CallRow = <M>(
             showConnector && !operation ? ConnectorMark(h, event.connectorId, title, "sm") : null,
             h.span
               .class("activity-address")
-              .children(operation ? `Connecta · ${OPERATION_LABELS[event.toolName] ?? "Operation"}` : event.address),
+              .children(
+                operation
+                  ? `Connecta · ${OPERATION_LABELS[event.toolName as OperationName] ?? "Operation"}`
+                  : event.address,
+              ),
             event.classification === "write" ? h.span.class("activity-write").children("write") : null,
             reason && outcome !== "success" ? h.span.class("activity-reason").children(reason) : null,
           ),
