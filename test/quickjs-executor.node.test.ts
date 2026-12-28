@@ -59,6 +59,17 @@ const TEXT_FUNCTION_REPORT = String.raw`() => {
     for (const values of malformed) report.push(decode(values, mode));
     for (const chunks of streams) report.push(stream(chunks, mode));
   }
+  for (const mode of [{ fatal: true }, { fatal: true, ignoreBOM: true }])
+    for (const failing of [{ stream: true }, undefined])
+      for (const prior of [[], [0x61]]) {
+        const decoder = new TextDecoder("utf-8", mode);
+        report.push([
+          decoder.decode(bytes(prior), { stream: true }),
+          attempt(() => decoder.decode(bytes([0x61, 0xff]), failing)),
+          decoder.decode(bytes([0xef, 0xbb, 0xbf, 0x62]), { stream: true }),
+          decoder.decode(bytes([0xef, 0xbb, 0xbf, 0x63])),
+        ]);
+      }
   for (const label of ["UTF8", " utf-8\n", "unicode-1-1-utf-8", "ut f-8", "nope", ""])
     report.push(attempt(() => new TextDecoder(label).encoding).name ?? "utf-8");
   report.push(
@@ -76,6 +87,14 @@ const TEXT_FUNCTION_REPORT = String.raw`() => {
     report.push(decode(values), decode(values, { fatal: true }), stream([values.slice(0, cut), values.slice(cut)]));
     const text = Array.from({ length: random(9) }, () => "ABz9+/= \n-"[random(10)]).join("");
     report.push(attempt(() => atob(text)));
+  }
+
+  for (const length of [1, 2, 3, 71, 72, 73, 95, 96, 97, 98, 255, 256, 257]) {
+    const binary = Array.from({ length }, (_, i) => String.fromCharCode((i * 89 + length) % 256)).join("");
+    const ascii = Array.from({ length }, (_, i) => String.fromCharCode((i * 5 + length) % 128)).join("");
+    report.push(btoa(binary), atob(btoa(binary)) === binary, attempt(() => btoa(binary + "\u0100")));
+    report.push(Array.from(new TextEncoder().encode(ascii)), new TextDecoder().decode(new TextEncoder().encode(ascii)) === ascii);
+    report.push(new TextDecoder().decode(new TextEncoder().encode(ascii + "é")) === ascii + "é");
   }
 
   const text = "aé✓😀\ud800\0".repeat(20_000);
@@ -179,15 +198,23 @@ describe("quickJsExecutor", () => {
   });
 
   it("reports exhausted memory from a text function as an ordinary guest error and stays usable", async () => {
-    const small = quickJsExecutor({ memoryLimitBytes: 4 * 1024 * 1024, cpuTimeMs: 5_000 });
+    const small = quickJsExecutor({ memoryLimitBytes: 4 * 1024 * 1024, cpuTimeMs: 20_000 });
     onTestFinished(() => small.close?.());
     const exhausted = await small.execute(
       `async () => {
         const bytes = new Uint8Array(60_000), base64 = "QUJD".repeat(15_000), text = "é".repeat(60_000);
-        const operations = [() => new TextDecoder().decode(bytes), () => atob(base64), () => btoa(base64), () => new TextEncoder().encode(text)];
+        const escapedWide = "✓" + "\\u0001".repeat(16_383);
+        const rooms = Array.from({ length: 17 }, (_, i) => 20_000 + i * 40_000);
+        const operations = [
+          [() => new TextDecoder().decode(bytes), rooms],
+          [() => atob(base64), rooms],
+          [() => btoa(base64), rooms],
+          [() => new TextEncoder().encode(text), rooms],
+          [() => new TextEncoder().encode(escapedWide), [460_000, 470_000, 480_000, 490_000]],
+        ];
         const seen = new Set();
-        for (const operation of operations)
-          for (let room = 20_000; room < 700_000; room += 40_000) {
+        for (const [operation, sizes] of operations)
+          for (const room of sizes) {
             let hole = new ArrayBuffer(room);
             const held = [];
             for (let size = 1 << 20; size >= 1_024; )

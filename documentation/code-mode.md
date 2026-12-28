@@ -1153,7 +1153,9 @@ calling anything else is a guest `TypeError` (`E6`). Engine text is not
 contract. QuickJS has no `DOMException`: invalid `atob` or `btoa` input throws an
 `Error` named `InvalidCharacterError`, and its `TextDecoder` refuses every
 encoding but UTF-8 with `RangeError`. Conversions count toward its CPU budget
-(`L5`), and a per-byte loop over the output costs far more than the conversion.
+(`L5`): roughly 50 to 200 ms per MB of plain text or base64, 600 ms for text full
+of control characters or unpaired surrogates, and up to 0.1 ms per short string,
+so spread thousands of small ones across programs. A per-byte loop costs more.
 
 **X9. Values outside JSON.** The Dynamic Worker ends the run; QuickJS converts
 lossily (a cyclic object returns `"[object Object]"`). Neither returns the

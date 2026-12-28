@@ -2,8 +2,11 @@ import type { QuickJSContext, QuickJSHandle } from "quickjs-emscripten";
 import { decodeBase64 } from "../bytes.js";
 
 const CHUNK = 16_384;
-const UNCHECKED_ALLOCATION_RESERVE = 16 * CHUNK;
+const UNCHECKED_ALLOCATION_FACTOR = 32;
+const UNCHECKED_ALLOCATION_BASE = 8_192;
 const LONGEST_INCOMPLETE_SEQUENCE = 3;
+const SHORT_ASCII = 256;
+const SHORT_BASE64 = 96;
 
 const fatalDecoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true });
 const replacingDecoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
@@ -87,8 +90,11 @@ export const TEXT_GLOBALS_SCRIPT = `(() => {
   const Bytes = Uint8Array;
   const Buffer = ArrayBuffer;
   const SharedBuffer = SharedArrayBuffer;
+  const uncurry = (method) => Function.prototype.call.bind(method);
+  const byteLength = uncurry(Object.getOwnPropertyDescriptor(Buffer.prototype, "byteLength").get);
   const withRoom = (operation) => (value, fatal, last) => {
-    new Buffer(${UNCHECKED_ALLOCATION_RESERVE});
+    const size = typeof value === "string" ? value.length : byteLength(value);
+    new Buffer(min(size, ${CHUNK}) * ${UNCHECKED_ALLOCATION_FACTOR} + ${UNCHECKED_ALLOCATION_BASE});
     return operation(value, fatal, last);
   };
   const fromBase64 = withRoom(codec.atob);
@@ -98,7 +104,6 @@ export const TEXT_GLOBALS_SCRIPT = `(() => {
   const NativeError = Error;
   const NativeTypeError = TypeError;
   const NativeRangeError = RangeError;
-  const uncurry = (method) => Function.prototype.call.bind(method);
   const slice = uncurry(String.prototype.slice);
   const split = uncurry(String.prototype.split);
   const replace = uncurry(String.prototype.replace);
@@ -115,6 +120,53 @@ export const TEXT_GLOBALS_SCRIPT = `(() => {
   const write = uncurry(typed.set);
   const spaces = ["\\t", "\\n", "\\f", "\\r", " "];
   const utf8Labels = ["utf-8", "utf8", "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "x-unicode20utf8"];
+
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const digits = new Bytes(128);
+  for (let i = 0; i < 128; i++) digits[i] = 64;
+  for (let i = 0; i < 64; i++) digits[unitAt(alphabet, i)] = i;
+
+  const shortBase64ToText = (value) => {
+    let end = value.length;
+    if (end > ${SHORT_BASE64} || end & 3) return undefined;
+    for (let i = 0; i < 2 && unitAt(value, end - 1) === 61; i++) end--;
+    const units = [];
+    let held = 0;
+    for (let i = 0; i < end; i++) {
+      const digit = digits[unitAt(value, i)];
+      if (!(digit < 64)) return undefined;
+      held = ((held & 0xfff) << 6) | digit;
+      if (i & 3) push(units, (held >> (6 - 2 * (i & 3))) & 0xff);
+    }
+    return apply(fromUnits, undefined, units);
+  };
+  const shortTextToBase64 = (value) => {
+    if (value.length > ${SHORT_BASE64}) return undefined;
+    let base64 = "";
+    for (let i = 0; i < value.length; i += 3) {
+      const left = value.length - i;
+      const a = unitAt(value, i), b = left > 1 ? unitAt(value, i + 1) : 0, c = left > 2 ? unitAt(value, i + 2) : 0;
+      if ((a | b | c) > 0xff) return undefined;
+      base64 += alphabet[a >> 2] + alphabet[((a & 3) << 4) | (b >> 4)] +
+        (left > 1 ? alphabet[((b & 15) << 2) | (c >> 6)] : "=") + (left > 2 ? alphabet[c & 63] : "=");
+    }
+    return base64;
+  };
+  const shortAsciiToBytes = (value) => {
+    if (value.length > ${SHORT_ASCII}) return undefined;
+    const bytes = new Bytes(value.length);
+    for (let i = 0; i < value.length; i++) {
+      const unit = unitAt(value, i);
+      if (unit > 0x7f) return undefined;
+      bytes[i] = unit;
+    }
+    return bytes;
+  };
+  const shortAsciiToText = (bytes) => {
+    if (bytes.length > ${SHORT_ASCII}) return undefined;
+    for (let i = 0; i < bytes.length; i++) if (bytes[i] > 0x7f) return undefined;
+    return apply(fromUnits, undefined, bytes);
+  };
 
   const stripSpaces = (value) => {
     for (let i = 0; i < spaces.length; i++)
@@ -146,6 +198,8 @@ export const TEXT_GLOBALS_SCRIPT = `(() => {
     return whole;
   };
   const encode = (value) => {
+    const short = shortAsciiToBytes(value);
+    if (short !== undefined) return short;
     const parts = [];
     let length = 0;
     for (let at = 0; at < value.length; ) {
@@ -159,6 +213,8 @@ export const TEXT_GLOBALS_SCRIPT = `(() => {
     return concat(parts, length);
   };
   const decode = (bytes, fatal, last) => {
+    const short = shortAsciiToText(bytes);
+    if (short !== undefined) return { text: short, rest: new Bytes(0) };
     const parts = [];
     let at = 0;
     while (at < bytes.length) {
@@ -209,7 +265,7 @@ export const TEXT_GLOBALS_SCRIPT = `(() => {
       const decoded = decode(held.length ? concat([held, added], held.length + added.length) : added, this.#fatal, last);
       const started = this.#started;
       this.#held = decoded && !last ? decoded.rest : new Bytes(0);
-      this.#started = !last && (started || !decoded || decoded.text !== "");
+      this.#started = !last && (started || !!decoded?.text);
       if (!decoded) throw new NativeTypeError("The encoded data is not valid utf-8.");
       return !started && !this.#ignoreBOM && decoded.text[0] === "\\ufeff" ? slice(decoded.text, 1) : decoded.text;
     }
@@ -219,6 +275,8 @@ export const TEXT_GLOBALS_SCRIPT = `(() => {
     atob(data) {
       required(arguments.length, "atob");
       const value = stripSpaces(text(data));
+      const short = shortBase64ToText(value);
+      if (short !== undefined) return short;
       const parts = [];
       for (let at = 0; at < value.length; at += ${CHUNK}) {
         const buffer = fromBase64(stringify(slice(value, at, at + ${CHUNK})), +(at + ${CHUNK} >= value.length));
@@ -232,6 +290,8 @@ export const TEXT_GLOBALS_SCRIPT = `(() => {
     btoa(data) {
       required(arguments.length, "btoa");
       const value = text(data);
+      const short = shortTextToBase64(value);
+      if (short !== undefined) return short;
       const parts = [];
       for (let at = 0; at < value.length; at += ${(CHUNK / 4) * 3}) {
         const part = toBase64(stringify(slice(value, at, at + ${(CHUNK / 4) * 3})));

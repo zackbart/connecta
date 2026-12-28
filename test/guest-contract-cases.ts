@@ -1904,7 +1904,10 @@ const CONTRACT_CASES: ContractCase[] = [
       const bytes = new TextEncoder().encode("né✓😀");
       const base64 = btoa(String.fromCharCode(...bytes));
       const decoder = new TextDecoder();
+      const strict = new TextDecoder("utf-8", { fatal: true });
+      failure(() => strict.decode(new Uint8Array([97, 255]), { stream: true }));
       return {
+        afterFailure: strict.decode(new Uint8Array([0xef, 0xbb, 0xbf, 98])),
         base64,
         text: new TextDecoder().decode(Uint8Array.from(atob(base64), (unit) => unit.charCodeAt(0))),
         streamed: decoder.decode(bytes.subarray(0, 8), { stream: true }) + decoder.decode(bytes.subarray(8)),
@@ -1919,6 +1922,7 @@ const CONTRACT_CASES: ContractCase[] = [
     }`,
     check(outcome) {
       expect(outcome.result, outcome.text).toEqual({
+        afterFailure: "b",
         base64: "bsOp4pyT8J+YgA==",
         text: "né✓😀",
         streamed: "né✓😀",
