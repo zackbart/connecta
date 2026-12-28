@@ -132,6 +132,7 @@ export function guestInitializer(): string {
       } while (page.hasMore);
       const whole = { data: value.handle.valueFormat === "json" ? JSON.parse(text) : text,
         format: value.handle.valueFormat };
+      if (value.handle.surroundingText !== undefined) whole.surroundingText = value.handle.surroundingText;
       // Nothing can name a read's bytes now, so the host may reclaim them.
       if (value.reclaim) try { await hostResult(value.transfer); } catch {}
       // Keep a write's retained id for emit recovery without copying data back
@@ -155,12 +156,14 @@ export function guestInitializer(): string {
       push(parts, page.text);
     }
     const text = join(parts, "");
+    const whole = (data, format) => page.surroundingText === undefined ? { data, format }
+      : { data, format, surroundingText: page.surroundingText };
     const stored = id ? id.valueFormat : undefined;
     if (stored === "text") return { data: text, format: "text" };
     // A handle's JSON that won't parse throws; only a bare id, which doesn't say, may be text.
-    if (stored === "json") try { return { data: JSON.parse(text), format: "json" }; } catch { throw new NativeError("This result can't be parsed whole, because redaction can leave its JSON invalid. Page it with { offset } instead."); }
-    try { return { data: JSON.parse(text), format: "json" }; } catch {}
-    return { data: text, format: "text" };
+    if (stored === "json") try { return whole(JSON.parse(text), "json"); } catch { throw new NativeError("This result can't be parsed whole, because redaction can leave its JSON invalid. Page it with { offset } instead."); }
+    try { return whole(JSON.parse(text), "json"); } catch {}
+    return whole(text, "text");
   }
   async function call() {
     const reply = await apply(hostCall, undefined, arguments);

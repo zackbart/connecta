@@ -6,6 +6,7 @@ import {
   checkCancelledSealingWithdrawsWrittenHeaders,
   checkGrownSetRefusesMissingChunk,
   checkGrownSetRefusesStructuredChange,
+  checkGrownSetRefusesSurroundingText,
   checkLateRegistrationStopsSealing,
   checkReclaimAfterSealingBegan,
   checkRegistrationDuringOwnHeaderWrite,
@@ -61,6 +62,10 @@ describe("guest API contract (QuickJS executor)", () => {
   it(
     "INV-5: an entry the set grew past is refused when a chunk it stored has expired",
     checkGrownSetRefusesMissingChunk,
+  );
+  it(
+    "INV-5: an entry the set grew past is refused when the text kept beside its JSON would change",
+    checkGrownSetRefusesSurroundingText,
   );
   it(
     "INV-5: an entry the set grew past is refused when structured redaction would change it, even if its text passes",

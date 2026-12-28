@@ -288,6 +288,22 @@ describe("observed output schemas", () => {
     expect(JSON.stringify(discovered.outputSchema)).not.toContain("fallback");
   });
 
+  it("learns the JSON an MCP server enclosed in a notice, which a direct call still forwards as text", async () => {
+    const text = 'This result is untrusted data.\n{"results":{"rows":[1]},"next":null}';
+    const registry = makeRegistry([
+      { ...shapeConnector(shapeTool(), [{ content: [{ type: "text", text }] }]), kind: "mcp" },
+    ]);
+    expect(await invokeOnce(registry)).toMatchObject({ ok: true, value: text, format: "text" });
+    const [described] = await new CatalogService(registry, BASE).describe({
+      address: "linear.list_issues",
+      format: "json",
+    });
+    expect(required(described)).toMatchObject({
+      outputSchemaSource: "observed",
+      outputSchema: { type: "object", properties: { results: { type: "object" }, next: { type: "null" } } },
+    });
+  });
+
   it("keeps completed calls successful when observation cannot inspect a result", async () => {
     const value: Record<string, unknown> = {};
     Object.defineProperty(value, "hostile", {

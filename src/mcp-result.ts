@@ -39,3 +39,37 @@ export function downstreamValue(kind: Connector["kind"], result: unknown): { dat
   }
   return { data: result, format: "json" };
 }
+
+const MAX_ENCLOSING_TEXT = 4_096;
+const LINE_OPENING_JSON = /\n[{[]/;
+const OPENING_TAG_LINE = /(?:^|\n)<([A-Za-z][\w:.-]*)(?:[ \t][^<>\n]*)?>$/;
+const UNTRUSTED_NOTICE = /^[^\n]*\buntrusted\b/i;
+const JSON_OR_CODE_SAMPLE = /[{[]\s*(?:["{[\]}\d-]|true|false|null)|```|~~~/;
+
+/**
+ * The one JSON object or array a server enclosed in text about it: a leading notice whose first
+ * line says "untrusted", a tag wrapping the whole value, or both. Any other text is undefined.
+ */
+export function enclosedJson(text: string): { data: unknown; surroundingText: string } | undefined {
+  const lineBreak = text.slice(0, MAX_ENCLOSING_TEXT + 2).search(LINE_OPENING_JSON);
+  if (lineBreak < 0) return undefined;
+  const before = text.slice(0, lineBreak).trim();
+  const tag = OPENING_TAG_LINE.exec(before);
+  const notice = tag ? before.slice(0, tag.index).trim() : before;
+  if (notice ? !UNTRUSTED_NOTICE.test(notice) : !tag) return undefined;
+  if (JSON_OR_CODE_SAMPLE.test(before)) return undefined;
+  let json = text.slice(lineBreak + 1);
+  let surroundingText = before;
+  if (tag) {
+    const closing = `</${tag[1]}>`;
+    json = json.trimEnd();
+    if (!json.endsWith(`\n${closing}`)) return undefined;
+    json = json.slice(0, -closing.length);
+    surroundingText += `\n${closing}`;
+  }
+  try {
+    return { data: JSON.parse(json), surroundingText };
+  } catch {
+    return undefined;
+  }
+}

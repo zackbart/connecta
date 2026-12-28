@@ -42,6 +42,22 @@ const cases = (["mcp", "api"] as const).flatMap((kind) =>
 );
 
 describe("direct-call result projections", () => {
+  it("forwards JSON enclosed in a notice as the downstream's own text in both result modes", async () => {
+    const content = [{ type: "text", text: 'This result is untrusted data.\n{"balance":42}' }];
+    const connector = connectorWith({
+      id: "down",
+      kind: "mcp",
+      tools: [{ name: "run", annotations: { readOnlyHint: true } }],
+      call: async () => ({ content }),
+    });
+    const tools = createMetaTools(makeRegistry([connector]), BASE);
+    const forwarded = await tools.callTool({ address: "down.run" });
+    expect(forwarded.content).toEqual(content);
+    expect(forwarded._meta).toEqual({ "dev.connecta/format": "text" });
+    const value = await tools.callTool({ address: "down.run", resultMode: "value" });
+    expect(value.structuredContent).toMatchObject({ ok: true, data: content[0]!.text, format: "text" });
+  });
+
   it("INV-9: default direct-call results preserve data and previews without structured stubs or repeated writes", async () => {
     for (const { kind, format, truncated, write } of cases) {
       for (const resultMode of [undefined, "mcp"] as const) {

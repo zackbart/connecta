@@ -55,7 +55,7 @@ import {
   type CallErrorDetails,
 } from "./errors.js";
 import { failureRecord, logFailure } from "./operator-record.js";
-import { RESULT_ENVELOPE_V4, type HeldResults } from "./result-seal.js";
+import { RESULT_ENVELOPE_V4, surroundingField, type HeldResults } from "./result-seal.js";
 import { guardExecuteResultValue, MAX_EXECUTE_RESULT_CHARS, serializeResultText } from "./executor-result.js";
 import { InvocationService, type InvocationTiming } from "./invocation.js";
 import {
@@ -171,7 +171,7 @@ function alignEndToCharBoundary(bytes: Uint8Array, offset: number, end: number, 
   return e;
 }
 
-const RESULT_ENVELOPE_V4_HEADER = /^connecta-result-v4:([A-Za-z0-9+/=]+):(\d+):(\d+):(\d+):/;
+const RESULT_ENVELOPE_V4_HEADER = /^connecta-result-v4:([A-Za-z0-9+/=]+):(\d+):(\d+):(\d+):(?:~([A-Za-z0-9+/=]+):)?/;
 const RESULT_REFUSED_V4_HEADER = /^connecta-result-refused-v4:([A-Za-z0-9+/=]+):$/;
 
 export type { ProgramResultDependency } from "./registry.js";
@@ -268,6 +268,7 @@ interface ResultStash {
   held?: { results: HeldResults; passed: number; format: "json" | "text"; binary: boolean };
   readBytes?: number;
   programTool?: string;
+  surroundingText?: string;
 }
 
 const LOOP_SPARE_HOST_CALLS = 2;
@@ -403,7 +404,7 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
     try {
       const chunkBytes = resultChunkBytes(totalBytes);
       const binding = base64Of(enc.encode(JSON.stringify(results.binding)));
-      const head = `${RESULT_ENVELOPE_V4}${binding}:${totalBytes}:${chunkBytes}:${results.cap}:`;
+      const head = `${RESULT_ENVELOPE_V4}${binding}:${totalBytes}:${chunkBytes}:${results.cap}:${surroundingField(results.surroundingText)}`;
       const chunks = [head];
       for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
         const chunk = base64Of(bytes.subarray(offset, offset + chunkBytes));
@@ -425,6 +426,7 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
           total: totalBytes,
           chunkBytes,
           cap: results.cap,
+          ...(results.surroundingText === undefined ? {} : { surroundingText: results.surroundingText }),
           first: chunks[0]!.slice(head.length),
           chunks: chunks.length,
           passed: held.passed,
@@ -476,7 +478,13 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
  * Takes the redacted bytes of a value the guest will reconstruct whole in this request,
  * and returns the handle to present for them; undefined stashes them instead.
  */
-export type KeepTransfer = (bytes: Uint8Array, format: "json" | "text") => ProgramResultHandle | undefined;
+export type KeepTransfer = (
+  bytes: Uint8Array,
+  format: "json" | "text",
+  surroundingText?: string,
+) => ProgramResultHandle | undefined;
+
+type InlineProgramResult = { data: unknown; format: "json" | "text"; surroundingText?: string };
 
 /** Program calls use the direct-call envelope, ledger, expiry and authority. */
 export function pageProgramResult(
@@ -493,7 +501,8 @@ export function pageProgramResult(
   held?: HeldResults,
   readBytes?: number,
   keep?: KeepTransfer,
-): Promise<{ data: unknown; format: "json" | "text" } | ProgramResultHandle> {
+  surroundingText?: string,
+): Promise<InlineProgramResult | ProgramResultHandle> {
   return runEdge(
     pageProgramResultNative(
       registry,
@@ -509,6 +518,7 @@ export function pageProgramResult(
       held,
       readBytes,
       keep,
+      surroundingText,
     ),
   );
 }
@@ -528,17 +538,22 @@ const pageProgramResultNative = /* @__PURE__ */ registerAuth(
     held?: HeldResults,
     readBytes?: number,
     keep?: KeepTransfer,
+    surroundingText?: string,
   ) {
-    return authFlow<{ data: unknown; format: "json" | "text" } | ProgramResultHandle>(function* () {
+    return authFlow<InlineProgramResult | ProgramResultHandle>(function* () {
       const passed = held?.secrets.revision ?? 0;
       const data = secrets.redact(value);
-      const wire = JSON.stringify({ data, format, ...connectorAccount(resolved.connector) });
-      if (utf8Length(wire, wireBytes) <= wireBytes) return Object.freeze({ data, format });
+      const beside = surroundingText === undefined ? {} : { surroundingText: secrets.text(surroundingText) };
+      const wire = JSON.stringify({ data, format, ...beside, ...connectorAccount(resolved.connector) });
+      if (utf8Length(wire, wireBytes) <= wireBytes) return Object.freeze({ data, format, ...beside });
       const serialized = format === "text" ? { text: String(data), binary: false } : serializedWithBinary(data);
       const text = secrets.text(serialized.text);
       const bytes = enc.encode(text);
       const rebuildable = text === serialized.text && (format === "json" || isWellFormedText(text));
-      const kept = keep && rebuildable && bytes.length <= PROGRAM_RESULT_INLINE_BYTES ? keep(bytes, format) : undefined;
+      const kept =
+        keep && rebuildable && bytes.length <= PROGRAM_RESULT_INLINE_BYTES
+          ? keep(bytes, format, beside.surroundingText)
+          : undefined;
       if (kept) return kept;
       const write = resolved.definition.classification !== "read";
       const cap = resolveMaxResultBytes(resolved.connector.maxResultBytes, registry.maxResultBytes);
@@ -556,6 +571,7 @@ const pageProgramResultNative = /* @__PURE__ */ registerAuth(
             },
             write,
             cap,
+            ...beside,
             ...(held ? { held: { results: held, passed, format, binary: serialized.binary } } : {}),
             set: authMethod((id: string, chunks: string[], ttl: number, options?: { holdFirst?: boolean }) =>
               registryProgram(registry, "stashResult", id, chunks, ttl, options),
@@ -574,6 +590,7 @@ const pageProgramResultNative = /* @__PURE__ */ registerAuth(
       return {
         format: "paged",
         valueFormat: format,
+        ...beside,
         ...(notice.resultId ? { resultId: notice.resultId } : {}),
         totalBytes: bytes.length,
         truncated: true,
@@ -1482,6 +1499,10 @@ function metaToolsForRequest(
           options.onStage?.("result storage");
           opts.onResultRead?.(binding.program ?? [binding as ProgramResultDependency]);
           let requestedOffset = args.offset ?? 0;
+          const surroundingText =
+            header[5] === undefined
+              ? undefined
+              : dec.decode(Uint8Array.from(atob(header[5]), (char) => char.charCodeAt(0)));
           const cap = Number(header[4]);
           if (!isValidMaxResultBytes(cap)) return denied();
           const maxBytes = Math.min(args.maxBytes ?? cap, cap);
@@ -1559,6 +1580,7 @@ function metaToolsForRequest(
             totalBytes: total,
             hasMore,
             ...(hasMore ? { nextOffset: end } : {}),
+            ...(surroundingText === undefined ? {} : { surroundingText }),
           };
           if (!(yield* upwardStep(authCall<boolean>(allowed, [])))) return denied();
           const page = noticeFirst(pageHeader, slice);

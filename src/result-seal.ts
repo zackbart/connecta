@@ -21,6 +21,8 @@ export interface HeldResult {
   readonly total: number;
   readonly chunkBytes: number;
   readonly cap: number;
+  /** Text the downstream put around this JSON. */
+  readonly surroundingText?: string;
   /** Base64 of the bytes chunk 0 carries; only this ledger holds them until sealing. */
   readonly first: string;
   /** How many chunks exist, chunk 0 included. */
@@ -35,8 +37,14 @@ export interface HeldResult {
   readonly expiresAtMs: number;
 }
 
+const headerEncoder = new TextEncoder();
+
+/** The optional envelope header field for text a downstream put around the stored JSON. */
+export const surroundingField = (text: string | undefined) =>
+  text === undefined ? "" : `~${btoa(String.fromCharCode(...headerEncoder.encode(text)))}:`;
+
 const envelope = (entry: HeldResult) =>
-  `${RESULT_ENVELOPE_V4}${entry.binding}:${entry.total}:${entry.chunkBytes}:${entry.cap}:${entry.first}`;
+  `${RESULT_ENVELOPE_V4}${entry.binding}:${entry.total}:${entry.chunkBytes}:${entry.cap}:${surroundingField(entry.surroundingText)}${entry.first}`;
 
 /** One run's unsealed results. It lives and dies with the run's request (INV-7). */
 export class HeldResults {
@@ -151,6 +159,8 @@ export function sealHeldResults(
 
     const passes = (entry: HeldResult) =>
       Effect.gen(function* () {
+        const { surroundingText } = entry;
+        if (surroundingText !== undefined && !passesStashChecks(secrets, surroundingText, "text")) return false;
         const parts = [entry.first];
         for (let index = 1; index < entry.chunks; index++) {
           const chunk = yield* authStorage<string | null>(storage, "get", [key(entry, index)]);

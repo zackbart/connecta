@@ -27,7 +27,7 @@ import {
   type ClassificationCode,
   type KeyResendAdvice,
 } from "./errors.js";
-import { downstreamValue } from "./mcp-result.js";
+import { downstreamValue, enclosedJson } from "./mcp-result.js";
 import {
   carryFailureFacts,
   classifiedFailure,
@@ -258,6 +258,8 @@ export interface InvocationContext<T> {
   /** Run ended: cancel resolution/admission, but spare a dispatched write. */
   dispatchSignal?: AbortSignal;
   unwrapResult?: boolean;
+  /** Give `processResult` the JSON a downstream enclosed in text, with that text beside it. */
+  unwrapEnclosedJson?: boolean;
   /** MCP direct calls capture a suspension before redaction and value shaping. */
   processInputRequired?: (
     value: DownstreamInputResult,
@@ -274,6 +276,7 @@ export interface InvocationContext<T> {
     sentSecrets: SentSecrets,
     format: "json" | "text",
     raw: unknown,
+    surroundingText: string | undefined,
   ) => T | Promise<T>;
   /**
    * Optional payload-free friction class derived from a *successful* result —
@@ -740,6 +743,7 @@ export class InvocationService {
       let inputRequiredValue: { value: T } | undefined;
       let observedResult: unknown;
       let valueFormat: "json" | "text" = "json";
+      let surroundingText: string | undefined;
       const dispatch = (callSignal?: AbortSignal): Effect.Effect<CallErrorDetails | undefined, unknown> =>
         Effect.gen({ self: this }, function* () {
           if (context.refusal) {
@@ -973,7 +977,12 @@ export class InvocationService {
                 assertDownstreamOutputSafe(this.catalog.requestScope, reply);
                 const raw = sentSecrets.redact(reply);
                 assertRawMcpSuccess(target.connector.kind, raw);
-                return { raw, observed: sentSecrets.redact(downstreamValue(target.connector.kind, raw)) };
+                const observed = sentSecrets.redact(downstreamValue(target.connector.kind, raw));
+                const enclosed =
+                  target.connector.kind === "mcp" && observed.format === "text" && typeof observed.data === "string"
+                    ? sentSecrets.redact(enclosedJson(observed.data))
+                    : undefined;
+                return { raw, observed, enclosed };
               }),
             ),
           );
@@ -1008,8 +1017,8 @@ export class InvocationService {
             inputRequiredValue = { value: attempt.value.value as T };
             return undefined;
           }
-          observedResult = attempt.value.observed.data;
-          const observed = attempt.value.observed;
+          const { observed, enclosed } = attempt.value;
+          observedResult = enclosed ? enclosed.data : observed.data;
           bestEffort(() => {
             const serialized =
               observed.format === "text" && typeof observed.data === "string"
@@ -1017,9 +1026,14 @@ export class InvocationService {
                 : JSON.stringify(observed.data);
             if (serialized !== undefined) resultBytes = new TextEncoder().encode(serialized).byteLength;
           });
-          valueFormat = attempt.value.observed.format;
+          valueFormat = observed.format;
           rawResult = attempt.value.raw;
-          result = context.unwrapResult ? observedResult : rawResult;
+          result = context.unwrapResult ? observed.data : rawResult;
+          if (enclosed && context.unwrapEnclosedJson) {
+            valueFormat = "json";
+            result = enclosed.data;
+            surroundingText = enclosed.surroundingText;
+          }
           return undefined;
         });
 
@@ -1061,7 +1075,14 @@ export class InvocationService {
       const processing: Effect.Effect<T, unknown> = inputRequiredValue
         ? Effect.succeed(inputRequiredValue.value)
         : processResult
-          ? authCall<T>(processResult, [sentSecrets.redact(result), completed, sentSecrets, valueFormat, rawResult])
+          ? authCall<T>(processResult, [
+              sentSecrets.redact(result),
+              completed,
+              sentSecrets,
+              valueFormat,
+              rawResult,
+              surroundingText,
+            ])
           : Effect.succeed(result as T);
       const processed = yield* Effect.exit(
         timed(

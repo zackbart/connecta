@@ -687,7 +687,7 @@ function sandboxProvider(
   const transfers = new Map<string, StashTransfer | MemoryTransfer>();
   const memoryHandles = new WeakMap<ProgramResultHandle, string>();
   const { transferMemory } = limits;
-  const keepTransfer: KeepTransfer = (bytes, format) => {
+  const keepTransfer: KeepTransfer = (bytes, format, surroundingText) => {
     const held = transferMemory.hold(bytes);
     if (!held) return undefined;
     const transfer = `transfer:${crypto.randomUUID()}`;
@@ -695,6 +695,7 @@ function sandboxProvider(
     const handle: ProgramResultHandle = {
       format: "paged",
       valueFormat: format,
+      ...(surroundingText === undefined ? {} : { surroundingText }),
       totalBytes: bytes.length,
       truncated: true,
       hint: "This read could not be rebuilt here: its transfer ended early, or redacting a credential this run sent after the read left its JSON invalid. It is a read, so repeat it in a new program.",
@@ -785,9 +786,17 @@ function sandboxProvider(
         }
       : {}),
     unwrapResult: true,
+    unwrapEnclosedJson: true,
     readOnly: limits.readOnly,
     processResult: authMethod(
-      (value: unknown, resolved: ResolvedCatalogTool, secrets: SentSecrets, format: "json" | "text", raw: unknown) =>
+      (
+        value: unknown,
+        resolved: ResolvedCatalogTool,
+        secrets: SentSecrets,
+        format: "json" | "text",
+        raw: unknown,
+        surroundingText: string | undefined,
+      ) =>
         Effect.gen(function* () {
           sending.settle?.("ok");
           const write = resolved.definition.classification !== "read";
@@ -806,6 +815,7 @@ function sandboxProvider(
               limits.heldResults,
               readBytes,
               keep,
+              surroundingText,
             ]);
           type Presented = Awaited<ReturnType<typeof pageProgramResult>>;
           const stashedId = (presented: Presented) => (presented.format === "paged" ? presented.resultId : undefined);
@@ -826,6 +836,8 @@ function sandboxProvider(
                 limits.followUpRoutes,
                 held,
                 readBytes,
+                undefined,
+                surroundingText,
               ]).pipe(Effect.map(stashedId));
           const shown = (presented: Presented) => {
             const id = stashedId(presented);

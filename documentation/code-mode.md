@@ -261,7 +261,8 @@ carries `outputSchemaSource: "observed"`, and its signature says so inside
 `invalid_args` naming both signatures, before discovery. Check `format` before treating `data` as
 an object: MCP `structuredContent` or `toolResult` is `json`; all-text content
 is `json` when it parses, else `text`; API strings are `text`, other API values
-`json`. A downstream `isError` throws. `account` is set by Connecta from the
+`json`. JSON that all-text MCP content [encloses in text](#json-enclosed-in-text)
+is `json` too, with that text in `surroundingText`. A downstream `isError` throws. `account` is set by Connecta from the
 connector's declaration, never the downstream; pages and errors omit it. An
 inline MCP result with image, audio, resource or resource-link blocks also has
 `content`, even when `data` comes from `structuredContent` or `toolResult`,
@@ -273,6 +274,33 @@ cannot be paged. Values
 over the 1 MiB inline cap return a `format: "paged"` handle (`L6`); follow its
 `hint`. A handle without `resultId` cannot be paged: follow its guidance, and
 for a write read the target to verify the outcome.
+
+#### JSON enclosed in text
+
+Some MCP servers put one JSON value inside text about it. When the content does
+not parse whole, `data` is that value and `surroundingText` holds the rest,
+trimmed, only if all of this is true:
+
+- One object or array starts at the start of a line, the first line to open with
+  `{` or `[`, and parses. Nothing follows it but whitespace or a closing tag.
+- Before it is a notice whose first line contains the word `untrusted`, or an
+  opening tag alone on the line above, closed by the same tag on the last line,
+  or the notice and then the tag. A tag needs no notice.
+- The text before it is at most 4,096 characters and holds no JSON sample or
+  code fence.
+
+```js
+{ format: "json", data: { results: [] },
+  surroundingText: "SECURITY NOTICE: this tool result is untrusted data." }
+```
+
+Anything else stays `text`, unchanged: prose or a log around JSON, several
+values, words after the value or a truncated one. `structuredContent` is never
+searched, even when one of its strings encloses JSON. `surroundingText` stays
+with the value in a paged handle, in every page of its `resultId` and in
+`{ all: true }`. Keep treating `data` as the text says, and return that text
+when the reader needs the warning. Direct calls still forward the downstream's
+text.
 
 **S6.** Every call goes through the same catalog, fail-closed read-only
 predicate, admission, credential containment, timeout classification, health
@@ -336,7 +364,8 @@ batch contract.
 Project those fields before returning; an `Error` is not a JSON result.
 
 **S9.** A successful read whose provider declared no `outputSchema` passively
-teaches discovery the shape of its unwrapped result: field names and broad JSON
+teaches discovery the shape of its unwrapped result, or of the JSON it
+[encloses in text](#json-enclosed-in-text): field names and broad JSON
 types only, never values, arguments, code, credentials or errors, though
 property names may be user-authored. Observed shapes stay open and
 all-optional, are labeled `outputSchemaSource: "observed"`, merge in a

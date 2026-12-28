@@ -36,6 +36,8 @@ export interface GuestResourceResult {
 export interface GuestResultHandle {
   format: "paged";
   valueFormat: "json" | "text";
+  /** Text an MCP server put around this value's JSON, as in `GuestResult`. */
+  surroundingText?: string;
   resultId?: string;
   totalBytes: number;
   truncated: true;
@@ -48,6 +50,8 @@ export type GuestResult = ({ data: unknown; format: "json" } | { data: string; f
   contentResult?: GuestResultHandle;
   /** The account of the connector that answered, when it declares one. Connecta's own, never downstream data. */
   account?: ConnectorAccount;
+  /** Text an MCP server put around the JSON in `data`: an untrusted-data notice, a wrapping tag, or both. */
+  surroundingText?: string;
 };
 /** Native call blocks can be forwarded unchanged, including annotations and metadata. */
 export type GuestNativeBlock = (
@@ -75,6 +79,8 @@ export interface GuestResultPage {
   nextOffset?: number;
   format: "text";
   text: string;
+  /** Text an MCP server put around the JSON these pages hold. */
+  surroundingText?: string;
 }
 export type GuestBlock = { type: "text"; text: string } | { type: "image" | "audio"; data: string; mimeType: string };
 
