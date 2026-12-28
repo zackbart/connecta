@@ -1727,6 +1727,8 @@ function record(outcome: ContractOutcome): Record<string, unknown> {
 
 const CALL_SHAPE =
   'connecta.call returns { data, format }, so its fields are under .data, such as .data.results; format "paged" has no data.';
+const DESCRIBE_SHAPE =
+  'connecta.describe returns { tools }, so a schema is at .tools[0].inputSchema, or .tools[0].signature with format "typescript".';
 const RETURNED_NOTHING_AFTER_WRITE = `Program returned nothing. ${CALL_SHAPE} Its writes were already sent. Do not rerun it, even with a fix: read their targets in a new program.`;
 
 const HOOKED_OBJECT_MEMBERS = `toJSON() { note("toJSON"); return "forged json"; }, toString() { note("toString"); return "forged text"; }, valueOf() { note("valueOf"); return "forged value"; }, [Symbol.toPrimitive]() { note("toPrimitive"); return "forged primitive"; }`;
@@ -1948,7 +1950,12 @@ const CONTRACT_CASES: ContractCase[] = [
       [
         "a schema read off a describe page",
         `(await connecta.describe({ address: "reader.read" })).inputSchema`,
-        ["connecta.describe returns { tools }, so a schema is at .tools[0].inputSchema."],
+        [DESCRIBE_SHAPE],
+      ],
+      [
+        "an input schema read off a TypeScript description, which has only a signature",
+        `(({ inputSchema, signature }) => typeof signature === "string" ? inputSchema : "no signature")((await connecta.describe({ address: "reader.read", format: "typescript" })).tools[0])`,
+        [DESCRIBE_SHAPE],
       ],
       [
         "tools read off a search page's result",
@@ -1958,11 +1965,7 @@ const CONTRACT_CASES: ContractCase[] = [
       [
         "a program using all three",
         `(await Promise.all([connecta.describe({ address: "reader.read" }), connecta.search({ query: "read" }), connecta.call("reader.read", { value: "x" })])).missing`,
-        [
-          CALL_SHAPE,
-          "connecta.search returns { tools }.",
-          "connecta.describe returns { tools }, so a schema is at .tools[0].inputSchema.",
-        ],
+        [CALL_SHAPE, "connecta.search returns { tools }.", DESCRIBE_SHAPE],
       ],
       ["a failed call", `(await connecta.call("reader.flaky").catch(() => ({}))).data`, undefined],
     ] as const

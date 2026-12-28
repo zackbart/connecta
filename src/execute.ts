@@ -2040,7 +2040,10 @@ const RETURN_SHAPES = [
     'connecta.call returns { data, format }, so its fields are under .data, such as .data.results; format "paged" has no data.',
   ],
   ["search", "connecta.search returns { tools }."],
-  ["describe", "connecta.describe returns { tools }, so a schema is at .tools[0].inputSchema."],
+  [
+    "describe",
+    'connecta.describe returns { tools }, so a schema is at .tools[0].inputSchema, or .tools[0].signature with format "typescript".',
+  ],
 ] as const;
 
 function finishedRunNote(
