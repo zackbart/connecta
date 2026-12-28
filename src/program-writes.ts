@@ -35,6 +35,9 @@ const UNKNOWN_WRITE_ARGS = "Echoed arguments may be partial or absent; use your 
 const NO_PROGRAM_RERUN =
   "Do not rerun this program: writes it already sent would repeat. If a tool's words call for a further call, send only that operation, as a new call.";
 
+const REPEATABLE_READ_FAILED =
+  "The tool answered with an error. This deployment serves it as a read that may be repeated, although its source declares that it can write. Connecta will not resend it, and the program's return was discarded. Correct the call and run the program again; if a failed call could have changed data, read its target first.";
+
 const encoder = new TextEncoder();
 const serializedBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 
@@ -124,6 +127,7 @@ export class ProgramWrites {
   private uncertainCallsTruncated = false;
   private readonly deadlines: WriteDeadline[] = [];
   private handoff: WriteHandoff | undefined;
+  private rerunNeedsReconciling = false;
 
   /** Whether the program has settled: a write gated now is not sent. */
   get isClosed(): boolean {
@@ -140,17 +144,19 @@ export class ProgramWrites {
   }
 
   /** A write is being dispatched; the function returned records how it ended. */
-  begin(): (completion: WriteCompletion) => void {
+  begin(acceptsRepeat = false): (completion: WriteCompletion) => void {
     let done: () => void = () => {};
     const settled = new Promise<void>((resolve) => {
       done = resolve;
     });
     this.inFlight.add(settled);
+    if (!acceptsRepeat) this.rerunNeedsReconciling = true;
     let recorded = false;
     return (completion) => {
       if (recorded) return;
       recorded = true;
       const state = typeof completion === "string" ? completion : completion.state;
+      if (state === "unknown" && !isPlainToolAnswer(completion)) this.rerunNeedsReconciling = true;
       if (typeof completion !== "string") {
         if (this.unknownWrites.length < MAX_REPORTED_WRITES) this.unknownWrites.push(completion.failure);
         else this.unknownWritesTruncated = true;
@@ -221,6 +227,8 @@ export class ProgramWrites {
   finish(result: ToolResult, secrets: SentSecrets, maxResultChars: number): ToolResult {
     if (this.states.length === 0) return result;
     const writes = this.counts();
+    if (writes.unknown > 0 && !this.rerunNeedsReconciling)
+      return this.repeatableFailure(result, secrets, maxResultChars);
     if (writes.unknown > 0) {
       const handoff = this.handoff;
       const facts = {
@@ -240,7 +248,6 @@ export class ProgramWrites {
       const advice = handoff
         ? `A write this program sent failed authorization after it left, so its outcome is unknown and the program's return was discarded. It will not be resent. ${CHECK_UNKNOWN_WRITE} Then give what nextAction returns to the operator to recover the connector. ${NO_PROGRAM_RERUN} ${UNKNOWN_WRITE_ARGS}`
         : `A write this program sent has an unknown outcome, and the program's return was discarded. It will not be resent. ${CHECK_UNKNOWN_WRITE} ${NO_PROGRAM_RERUN} ${UNKNOWN_WRITE_ARGS}`;
-      const { logs, diagnostics, emittedDiscarded } = runFacts(result.structuredContent);
       const { entries, truncated } = this.report(
         secrets,
         Math.min(
@@ -259,19 +266,64 @@ export class ProgramWrites {
         ...(truncated ? { unknownWritesTruncated: true } : {}),
         ...facts,
       };
-      const fields: Record<string, unknown> = emittedDiscarded !== undefined ? { emittedDiscarded } : {};
-      for (const [name, extra] of [
-        ["diagnostics", diagnostics],
-        ["logs", logs],
-      ] as const) {
-        if (extra === undefined) continue;
-        const grown = { ...fields, [name]: extra };
-        if (serializedBytes({ ...grown, error }) <= maxResultChars - RESULT_RESERVE) Object.assign(fields, grown);
-      }
-      return toolError(error, fields);
+      return failedRunResult(error, result, maxResultChars);
     }
     return result.isError ? withWrites(result, writes) : result;
   }
+
+  private repeatableFailure(result: ToolResult, secrets: SentSecrets, maxResultChars: number): ToolResult {
+    const facts = { code: this.unknownWrites[0]!.code, retryable: false };
+    const { entries, truncated } = this.report(
+      secrets,
+      Math.min(
+        MAX_REPORT_BYTES,
+        maxResultChars - RESULT_RESERVE - serializedBytes({ error: { ...facts, message: REPEATABLE_READ_FAILED } }),
+      ),
+    );
+    const quoted = entries.find((entry) => entry.message !== undefined);
+    const words = quoted?.message;
+    if (quoted) delete quoted.message;
+    return failedRunResult(
+      {
+        message: quoted
+          ? `${quoted.address ?? "A tool"} answered: ${words}\n\n${REPEATABLE_READ_FAILED}`
+          : REPEATABLE_READ_FAILED,
+        ...(entries.length > 0 ? { failedCalls: entries } : {}),
+        ...(truncated ? { failedCallsTruncated: true } : {}),
+        ...facts,
+      },
+      result,
+      maxResultChars,
+    );
+  }
+}
+
+function isPlainToolAnswer(completion: WriteCompletion): boolean {
+  return (
+    typeof completion !== "string" &&
+    completion.failure.toolAnswered === true &&
+    !completion.uncertainCall &&
+    !completion.deadline &&
+    !completion.handoff
+  );
+}
+
+function failedRunResult(
+  error: Parameters<typeof toolError>[0],
+  result: ToolResult,
+  maxResultChars: number,
+): ToolResult {
+  const { logs, diagnostics, emittedDiscarded } = runFacts(result.structuredContent);
+  const fields: Record<string, unknown> = emittedDiscarded !== undefined ? { emittedDiscarded } : {};
+  for (const [name, extra] of [
+    ["diagnostics", diagnostics],
+    ["logs", logs],
+  ] as const) {
+    if (extra === undefined) continue;
+    const grown = { ...fields, [name]: extra };
+    if (serializedBytes({ ...grown, error }) <= maxResultChars - RESULT_RESERVE) Object.assign(fields, grown);
+  }
+  return toolError(error, fields);
 }
 
 function runFacts(structured: Record<string, unknown> | undefined): {

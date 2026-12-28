@@ -1559,6 +1559,31 @@ describe("remote MCP writes whose tool answers isError", () => {
     expect(flow.applied).toEqual(["create_item 1", "create_item 2", "create_item 3"]);
     expect(result).not.toHaveProperty("result");
   });
+
+  it("INV-1 INV-9: a read-repeatable tool's own error reads as a correctable call, redacted and sent once", async () => {
+    const flow = setup({ overrideRead: true, repeatable: true });
+    flow.answers.set("create_item", "isError");
+    const result = await flow.program(false, 2);
+    expect(result.error).toMatchObject({
+      code: "connector_call_failed",
+      retryable: false,
+      failedCalls: [{ address: "svc.create_item", toolAnswered: true }],
+    });
+    expect(result.error.message.startsWith("svc.create_item answered: Vendor refused")).toBe(true);
+    expect(result.error.message).toContain("Correct the call and run the program again");
+    expect(result.error).not.toHaveProperty("unknownWrites");
+    expect(JSON.stringify(result)).not.toContain("HEADER_CREDENTIAL");
+    expect(flow.sent("create_item")).toHaveLength(2);
+  });
+
+  it("INV-9: a plain read override over a source that declares nothing keeps the unknown-write report", async () => {
+    const flow = setup({ overrideRead: true });
+    flow.answers.set("create_item", "isError");
+    const result = await flow.program(false, 2);
+    expect(result.error).toMatchObject({ code: "write_outcome_unknown", writes: { succeeded: 1, unknown: 1 } });
+    expect(result.error.message).toContain("Do not rerun this program");
+    expect(flow.sent("create_item")).toHaveLength(2);
+  });
 });
 
 describe("a long tool error holding an approval link", () => {
