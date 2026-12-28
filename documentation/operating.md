@@ -41,7 +41,9 @@ work around a refusal ([refused writes](./meta-tools.md#refused-writes)).
 Search with two to four distinctive action and object terms per operation,
 naming the connector when obvious. Read `catalogErrors`, `absence`,
 classification and required inputs before choosing a result; an empty search
-may mean a failed catalog or a service outside the caller's grants.
+may mean a failed catalog or a service outside the caller's grants. Connectors
+in `staleListings` and entries with `stale: true` do have tools listed, from an
+older catalog: carry on, since calls check the live one.
 
 Keep discovery, calls and reduction in one program when the schemas suffice,
 and return the answer rather than catalog matches. Use the exact returned

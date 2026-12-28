@@ -434,7 +434,7 @@ export function observeCatalogExpiry(
   setViewService(ctx, CatalogExpiryService, methods);
 }
 export const STALE_FALLBACK_MS = 300_000;
-const STALE_DISCOVERY_MS = 86_400_000;
+export const STALE_DISCOVERY_MS = 86_400_000;
 const CATALOG_FENCE_TTL_SECONDS = (MAX_CACHE_TTL_MS + STALE_DISCOVERY_MS) / 1000;
 const catalogFenceFingerprint = (
   sharing: "private" | "shared",

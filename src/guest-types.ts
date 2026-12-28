@@ -122,6 +122,7 @@ interface CatalogSearchFailure extends CatalogFailureDetail {
 }
 interface CatalogSearchPage {
   catalogErrors: CatalogSearchFailure[];
+  staleListings?: { message: string; connectors: string[] };
   absence?: {
     service: string;
     message: string;

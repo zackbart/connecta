@@ -173,7 +173,7 @@ function request(operation: Operation, cell: Cell): { method: string; params: Re
   const found = await connecta.search({ query: ${JSON.stringify(QUERY)} });
   const first = await connecta.call("c01.get_document", { id: "doc-1" });
   const second = await connecta.call("${second}.get_document", { id: "doc-2" });
-  return { catalogErrors: found.catalogErrors.length, first: typeof first.data, second: typeof second.data };
+  return { catalogErrors: found.catalogErrors.length + (found.staleListings?.connectors.length ?? 0), first: typeof first.data, second: typeof second.data };
 }`,
           },
         },
@@ -287,6 +287,7 @@ async function runCell(cell: Cell, samples: number): Promise<CellResult> {
           isError?: boolean;
           structuredContent?: {
             catalogErrors?: unknown[];
+            staleListings?: unknown;
             result?: { catalogErrors?: number };
             hostCalls?: { attempted: number; succeeded: number };
           };
@@ -305,7 +306,7 @@ async function runCell(cell: Cell, samples: number): Promise<CellResult> {
           `${cell.id} ${operation}: took ${Math.round(ms)} ms, past ${REQUEST_LIMIT_MS} ms; the 15 s host-call and 30 s catalog deadlines would move its counts`,
         );
       }
-      if (structured?.catalogErrors?.length || structured?.result?.catalogErrors) {
+      if (structured?.catalogErrors?.length || structured?.staleListings || structured?.result?.catalogErrors) {
         throw new Error(
           `${cell.id} ${operation}: discovery degraded (a probe deadline, fan-out budget or failure), so its counts would depend on machine speed: ${text.slice(0, 400)}`,
         );

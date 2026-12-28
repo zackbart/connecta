@@ -2485,14 +2485,15 @@ describe("stale catalog listing", NODE, () => {
     await f.discover(
       f.viewFor(root),
       async (service) => {
-        expect((await search(service)).catalogErrors).toEqual([
-          expect.objectContaining({ connector: f.id, code: "not_asked", stale: true }),
-        ]);
+        const listed = await search(service);
+        expect(listed.catalogErrors).toEqual([]);
+        expect(listed.staleListings?.connectors).toEqual([f.id]);
         f.mode("renamed");
         expect(await service.resolveTool(`${f.id}.read_renamed`)).toMatchObject({ ok: true });
         const relisted = await search(service);
         expect(relisted.entries.map((entry) => entry.tool.name)).toEqual(["read_renamed"]);
         expect(relisted.catalogErrors).toEqual([]);
+        expect(relisted.staleListings).toBeUndefined();
       },
       { defer: (work) => void tails.push(work) },
     );
@@ -2760,7 +2761,7 @@ describe("stale catalog listing", NODE, () => {
       f.viewFor(root),
       async (service) => {
         const page = await search(service);
-        expect(page.catalogErrors[0]).toMatchObject({ stale: true });
+        expect(page.staleListings?.connectors).toEqual([f.id]);
       },
       { defer },
     );
@@ -4596,17 +4597,12 @@ describe("pre-connect cached catalogs", NODE, () => {
     const page = await d.search(undefined, { defer, unscopedProbeTimeoutMs: 2_000, probeTimeoutMs: 5_000 });
     expect(performance.now() - started).toBeLessThan(1_000);
     expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
-    expect(page.catalogErrors).toHaveLength(3);
-    for (const error of page.catalogErrors)
-      expect(error).toEqual({
-        connector: error.connector,
-        code: "not_asked",
-        message: `Connector "${error.connector}" was not asked in this search, so its tools are listed from its last complete catalog. Calls still check the live catalog. Search with connector "${error.connector}" to try it now.`,
-        retryable: true,
-        stale: true,
-        ageMs: expect.any(Number),
-      });
-    expect(page.catalogErrors.every((error) => error.ageMs! >= 301_000)).toBe(true);
+    expect(page.catalogErrors).toEqual([]);
+    expect(page.staleListings).toEqual({
+      message:
+        "Not asked in this search: their tools are listed from each connector's last complete catalog. Calls still check the live catalog. Search with connector set to one of them to ask it now.",
+      connectors: [d.ids.shared, d.ids.keyed, d.ids.pinned],
+    });
     expect(deferred).toHaveLength(3);
     release();
     await Promise.all(deferred);
@@ -4617,6 +4613,99 @@ describe("pre-connect cached catalogs", NODE, () => {
     expect(next.catalogErrors).toEqual([]);
     expect(d.requests()).toBe(before);
     expect(await d.health()).toEqual([]);
+  });
+
+  it("INV-6: a connector whose last refresh failed keeps a typed entry for hours, and is still refreshed and listed", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    const tails: Promise<unknown>[] = [];
+    const options = { defer: (work: Promise<unknown>) => void tails.push(work) };
+    const search = async () => {
+      const page = await d.search(undefined, options);
+      while (tails.length) await tails.shift();
+      return page;
+    };
+    await search();
+    const tickets = d.downstreams[1]!;
+    tickets.control.down = true;
+    offset += 301_000;
+    const first = await search();
+    expect(first.catalogErrors).toEqual([]);
+    expect(first.staleListings?.connectors).toContain(d.ids.keyed);
+    const failed = {
+      connector: d.ids.keyed,
+      code: "connector_call_failed",
+      message: `Connector "${d.ids.keyed}" did not answer discovery (connector_call_failed), so its tools are listed from its last complete catalog. Calls still check the live catalog. Search with connector "${d.ids.keyed}" to try it now.`,
+      retryable: true,
+      stale: true,
+      ageMs: expect.any(Number),
+    };
+    for (let round = 0; round < 4; round++) {
+      offset += 1_800_000;
+      const asked = tickets.control.asked;
+      const page = await search();
+      expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+      expect(page.catalogErrors).toEqual([failed]);
+      expect(page.staleListings?.connectors).toEqual([d.ids.shared, d.ids.pinned]);
+      expect(tickets.control.asked).toBeGreaterThan(asked);
+    }
+    const [record] = await d.health();
+    expect(Object.keys(JSON.parse((await d.store.get(record!))!)).sort()).toEqual([
+      "code",
+      "failed",
+      "generation",
+      "observedAt",
+      "retryAt",
+      "v",
+    ]);
+
+    tickets.control.down = false;
+    const caller = d.request();
+    await caller.service.resolveTool(`${d.ids.keyed}.tickets_read`);
+    await caller.close();
+    const writes = (["set", "compareAndSet", "delete"] as const).map((method) => vi.spyOn(d.store, method));
+    expect((await d.search()).catalogErrors).toEqual([]);
+    expect(await d.health()).toEqual([record]);
+    const healthWrites = () => writes.flatMap((write) => write.mock.calls).filter(([key]) => key === record);
+    expect(healthWrites()).toEqual([]);
+    offset += 301_000;
+    const relisted = await search();
+    expect(relisted.catalogErrors).toEqual([]);
+    expect(relisted.staleListings?.connectors).toContain(d.ids.keyed);
+    expect(await d.health()).toEqual([]);
+  });
+
+  it("INV-7: another search during a failing connector's refresh still reports the failure", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    const tails: Promise<unknown>[] = [];
+    const options = { defer: (work: Promise<unknown>) => void tails.push(work) };
+    d.downstreams[1]!.control.down = true;
+    offset += 301_000;
+    await d.search(undefined, options);
+    while (tails.length) await tails.shift();
+    let release!: () => void;
+    d.downstreams[1]!.control.held = new Promise<void>((resolve) => (release = resolve));
+    offset += 1_800_000;
+    const asked = d.downstreams[1]!.control.asked;
+    await d.search(undefined, options);
+    await waitFor(async () => d.downstreams[1]!.control.asked > asked);
+    const during = await d.search(undefined, options);
+    release();
+    while (tails.length) await tails.shift();
+    expect(during.catalogErrors).toEqual([
+      expect.objectContaining({
+        connector: d.ids.keyed,
+        code: "connector_call_failed",
+        stale: true,
+        retryAfterMs: expect.any(Number),
+      }),
+    ]);
   });
 
   it("INV-7: a search refreshes one wave of expired catalogs, the oldest first", async () => {
@@ -4632,7 +4721,7 @@ describe("pre-connect cached catalogs", NODE, () => {
     const before = d.downstreams.map((downstream) => downstream.listings());
     const deferred: Promise<unknown>[] = [];
     const page = await d.search(undefined, { defer: (work) => void deferred.push(work), concurrency: 1 });
-    expect(page.catalogErrors.map((error) => error.code)).toEqual(["not_asked", "not_asked", "not_asked"]);
+    expect(page.staleListings?.connectors).toHaveLength(3);
     await Promise.all(deferred);
     const refreshed = d.downstreams.map((downstream, index) => downstream.listings() - before[index]!);
     expect(refreshed[0]).toBe(0);
@@ -4670,10 +4759,8 @@ describe("pre-connect cached catalogs", NODE, () => {
       await waitFor(async () => (await d.health()).length === 3);
       const during = await d.search(undefined, { defer: (work) => void tails.push(work) });
       expect(names(during)).toEqual(["crm_read", "notes_read", "tickets_read"]);
-      for (const error of during.catalogErrors) {
-        expect(error).toMatchObject({ code: "not_asked", stale: true });
-        expect(error.retryAfterMs).toBeGreaterThan(0);
-      }
+      expect(during.catalogErrors).toEqual([]);
+      expect(during.staleListings?.connectors).toHaveLength(3);
       hold();
       for (let settled = 0; settled < tails.length; settled++) await tails[settled];
     },
@@ -4694,7 +4781,7 @@ describe("pre-connect cached catalogs", NODE, () => {
       for (let search = 0; search < 2; search++) {
         const page = await program.service.search({ query: "read" });
         expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
-        expect(page.catalogErrors.map((error) => error.code)).toEqual(["not_asked", "not_asked", "not_asked"]);
+        expect(page.staleListings?.connectors).toHaveLength(3);
       }
       expect(deferred).toEqual([]);
       expect(d.downstreams.map((downstream) => downstream.control.asked)).toEqual(asked);
@@ -4706,6 +4793,7 @@ describe("pre-connect cached catalogs", NODE, () => {
     const next = await d.search(undefined, { defer: (work) => void deferred.push(work) });
     expect(names(next)).toEqual([]);
     expect(next.catalogErrors.every((error) => !error.stale)).toBe(true);
+    expect(next.staleListings).toBeUndefined();
   });
 
   it("INV-7: a request starts no more stale refreshes than its concurrency, across all its searches", async () => {
@@ -4728,7 +4816,7 @@ describe("pre-connect cached catalogs", NODE, () => {
     await Promise.all(deferred);
     expect(d.listings() - before).toBe(2);
     const next = await d.search(undefined, { defer: (work) => void deferred.push(work), concurrency: 2 });
-    expect(next.catalogErrors.map((error) => error.code)).toEqual(["not_asked"]);
+    expect(next.staleListings?.connectors).toHaveLength(1);
     await Promise.all(deferred);
     expect(d.listings() - before).toBe(3);
   });
@@ -4819,7 +4907,8 @@ describe("pre-connect cached catalogs", NODE, () => {
     expect(performance.now() - started).toBeLessThan(800);
     expect(names(page)).toEqual(["notes_read"]);
     const byConnector = Object.fromEntries(page.catalogErrors.map((error) => [error.connector, error]));
-    expect(byConnector[d.ids.pinned]).toMatchObject({ code: "not_asked", stale: true });
+    expect(byConnector[d.ids.pinned]).toBeUndefined();
+    expect(page.staleListings?.connectors).toEqual([d.ids.pinned]);
     expect([byConnector[d.ids.shared]?.code, byConnector[d.ids.keyed]?.code].sort()).toEqual(["not_asked", "timeout"]);
     const neverAsked = [byConnector[d.ids.shared], byConnector[d.ids.keyed]].find(
       (error) => error?.code === "not_asked",

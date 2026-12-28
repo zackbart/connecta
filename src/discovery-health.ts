@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { STALE_DISCOVERY_MS } from "./catalog-cache.js";
 import { healthAddress } from "./connector-health.js";
 export { bindDiscoveryEndpoint } from "./connector-health.js";
 import { classificationCode, classifyCallError, type ClassificationCode } from "./errors.js";
@@ -50,6 +51,8 @@ export interface HealthVerdict {
     readonly refresh?: true;
     readonly downstreamWait?: true;
   };
+  /** The last failure on record, kept for as long as a stale listing lasts. It never holds a probe back. */
+  readonly failure?: { readonly code: ClassificationCode; readonly observedAt: number };
   /** This request's settlement wrote the record it describes, so only it may follow up with a refresh. */
   readonly recorded?: boolean;
 }
@@ -61,8 +64,18 @@ interface HealthFact {
   retryAt: number;
   generation: string | null;
   refresh?: true;
+  failed?: true;
   downstreamWait?: true;
 }
+
+const NEVER_SKIPPED = 0;
+
+const failureOf = (fact: HealthFact) =>
+  !needsSignIn(fact.code) && (fact.failed || !fact.refresh)
+    ? { code: fact.code, observedAt: fact.observedAt }
+    : undefined;
+
+const holdsBack = (fact: HealthFact) => !fact.failed || fact.retryAt + CONNECTOR_HEALTH_LINGER_MS > Date.now();
 
 function parseFact(raw: string | null): HealthFact | undefined {
   if (raw === null) return undefined;
@@ -84,6 +97,7 @@ function parseFact(raw: string | null): HealthFact | undefined {
       retryAt: value.retryAt!,
       generation: value.generation,
       ...(value.refresh === true ? { refresh: true as const } : {}),
+      ...(value.failed === true ? { failed: true as const } : {}),
       ...(value.downstreamWait === true ? { downstreamWait: true as const } : {}),
     };
   } catch {
@@ -92,7 +106,11 @@ function parseFact(raw: string | null): HealthFact | undefined {
 }
 
 function encodeFact(fact: HealthFact): { raw: string; expiresAtMs: number } {
-  return { raw: JSON.stringify(fact), expiresAtMs: Math.ceil(fact.retryAt + CONNECTOR_HEALTH_LINGER_MS) };
+  const heldUntil = fact.retryAt + CONNECTOR_HEALTH_LINGER_MS;
+  return {
+    raw: JSON.stringify(fact),
+    expiresAtMs: Math.ceil(fact.failed ? Math.max(heldUntil, fact.observedAt + STALE_DISCOVERY_MS) : heldUntil),
+  };
 }
 
 /**
@@ -155,22 +173,26 @@ export function readDiscoveryHealth(
           signInKeptHere: keepsSignIn(registry.getConnector(ids[index]!)!),
         };
         const fact = parseFact(slot.raw);
+        const failure = fact && failureOf(fact);
         verdicts[index] =
           !options.skip || !fact || fact.generation !== slot.generation
             ? { slot }
-            : {
-                slot,
-                skip: {
-                  code: fact.code,
-                  retryAt: fact.retryAt,
-                  ...(fact.refresh ? { refresh: true as const } : {}),
-                  ...(fact.downstreamWait &&
-                  fact.retryAt - fact.observedAt <= DISCOVERY_RETRY_MS &&
-                  fact.retryAt - Date.now() <= DISCOVERY_RETRY_MS
-                    ? { downstreamWait: true as const }
-                    : {}),
-                },
-              };
+            : !holdsBack(fact)
+              ? { slot, ...(failure ? { failure } : {}) }
+              : {
+                  slot,
+                  ...(failure ? { failure } : {}),
+                  skip: {
+                    code: fact.code,
+                    retryAt: fact.retryAt,
+                    ...(fact.refresh ? { refresh: true as const } : {}),
+                    ...(fact.downstreamWait &&
+                    fact.retryAt - fact.observedAt <= DISCOVERY_RETRY_MS &&
+                    fact.retryAt - Date.now() <= DISCOVERY_RETRY_MS
+                      ? { downstreamWait: true as const }
+                      : {}),
+                  },
+                };
       }
     }
     return verdicts;
@@ -205,6 +227,7 @@ export function claimDiscoveryProbe(
             retryAt: held.retryAt,
             generation: held.generation,
             ...(held.refresh || options.refresh ? { refresh: true as const } : {}),
+            ...(options.refresh && failureOf(held) ? { failed: true as const } : {}),
           }
         : {
             v: 1,
@@ -257,13 +280,14 @@ const REACHABLE_CODES: ReadonlySet<string> = new Set([...SIGN_IN_CODES, "provide
  * record this request saw; a recordable failure, or a slow refusal of a
  * sign-in Connecta stores, writes a fresh one. A cancelled or budget-cut probe
  * passes `undefined` and leaves the record as it is, so a claim it held lapses
- * on its own.
+ * on its own. With `refresh`, any other failure is recorded too, without a wait.
  */
 export function settleDiscoveryHealth(
   slot: HealthSlot,
   outcome:
     | { readonly ok: true }
     | { readonly ok: false; readonly failure: unknown; readonly timedOut: boolean; readonly elapsedMs: number },
+  options: { refresh?: boolean } = {},
 ): Effect.Effect<HealthVerdict> {
   return Effect.suspend((): Effect.Effect<HealthVerdict> => {
     let fact: HealthFact | undefined;
@@ -291,7 +315,17 @@ export function settleDiscoveryHealth(
           observedAt: now,
           retryAt: now + window,
           generation: slot.generation,
+          ...(options.refresh ? { failed: true as const } : {}),
           ...(classified?.retryAfterMs !== undefined ? { downstreamWait: true as const } : {}),
+        };
+      } else if (code && options.refresh) {
+        fact = {
+          v: 1,
+          code,
+          observedAt: Date.now(),
+          retryAt: NEVER_SKIPPED,
+          generation: slot.generation,
+          failed: true,
         };
       } else if (!slot.claimed) {
         return Effect.succeed({ slot });

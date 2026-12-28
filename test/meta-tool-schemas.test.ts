@@ -307,6 +307,11 @@ describe("meta-tool output schemas", () => {
       const { connector: _connector, ...unscoped } = failure;
       expect(accepts({ ...flat, catalogErrors: [unscoped] })).toBe(false);
       expect(accepts({ ...flat, catalogErrors: [{ ...failure, extra: 1 }] })).toBe(false);
+      const staleListings = { message: "Not asked", connectors: ["calc"] };
+      expect(accepts({ ...flat, staleListings })).toBe(true);
+      expect(accepts({ ...flat, staleListings: { ...staleListings, connectors: [] } })).toBe(false);
+      expect(accepts({ ...flat, staleListings: { connectors: ["calc"] } })).toBe(false);
+      expect(accepts({ ...flat, staleListings: { ...staleListings, ageMs: 1 } })).toBe(false);
       expect(accepts({ ...flat, tools: [{ name: "add", address: "calc.add", extra: 1 }] })).toBe(false);
       expect(searchValidator.validate({ ...flat, catalogErrors: [{ ...failure, extra: 1 }] }).valid).toBe(true);
       const execute = list.result.tools.find((tool: { name: string }) => tool.name === "execute_code");
