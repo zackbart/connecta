@@ -1099,10 +1099,10 @@ catalog generation, up to 24 hours past its expiry, and reports it:
 
 - `staleListings` `{ message, connectors }` names every connector the search
   did not ask (expired catalog, refresh under way or budget spent). It is
-  routine, not a gap; a row is stale if its connector is listed. One whose
-  saved catalog has no tools keeps a full `not_asked` entry instead.
-- Any other reason keeps its `catalogErrors` entry, with `stale: true` and
-  `ageMs`, the milliseconds since the downstream last confirmed that catalog.
+  routine; a row is stale if its connector is listed. One whose saved catalog
+  has no tools keeps a full `not_asked` entry.
+- Any other reason, or a failed last refresh, keeps its `catalogErrors` entry,
+  with `stale: true` and `ageMs`, the age of that catalog in milliseconds.
   An entry without `stale` lists no tools.
 
 A stale listing grants no dispatch authority: calls, scoped search and

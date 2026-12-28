@@ -1454,6 +1454,7 @@ export class CatalogService {
                 timedOut: result.failure === timeoutError,
                 elapsedMs: Date.now() - started,
               },
+          { refresh: true },
         ),
         undefined,
       );
@@ -1619,6 +1620,10 @@ export class CatalogService {
           }
           const verdict = scoped ? undefined : this.health.get(id);
           const skip = verdict?.skip;
+          const notAskedCode = () => {
+            const failure = verdict?.failure;
+            return failure && !(peek && peek.fetchedAt >= failure.observedAt) ? failure.code : NOT_ASKED;
+          };
           const staleAnswer = (failure: Omit<CatalogStaleness, "ageMs">, waited = true) =>
             Effect.gen({ self: this }, function* () {
               if (scoped || this.requestSignal?.aborted) return undefined;
@@ -1630,10 +1635,10 @@ export class CatalogService {
           if (leasedForRefresh) this.health.set(id, {});
           if (skip && skip.retryAt > Date.now() && !peek?.fresh && !leasedForRefresh) {
             const retryAfterMs = Math.ceil(skip.retryAt - Date.now());
-            if (staleListingAllowed(skip.code, true)) {
+            if (staleListingAllowed(skip.code, true) || (skip.refresh && verdict?.failure)) {
               const stale = yield* staleAnswer(
                 skip.refresh
-                  ? { code: NOT_ASKED, retryAfterMs }
+                  ? { code: notAskedCode(), retryAfterMs }
                   : {
                       code: skip.code,
                       retryAfterMs,
@@ -1662,7 +1667,7 @@ export class CatalogService {
             verdict?.slot &&
             !this.requestSignal?.aborted
           ) {
-            const stale = this.staleListing(id, peek, { code: NOT_ASKED });
+            const stale = this.staleListing(id, peek, { code: notAskedCode() });
             if (stale) {
               const triedAt = Math.max(staleRefreshAttempts.get(verdict.slot.key) ?? 0, skip?.retryAt ?? 0);
               this.queueStaleRefresh(id, verdict.slot, Math.max(peek.fetchedAt, triedAt), ids.indexOf(id));
@@ -1731,7 +1736,7 @@ export class CatalogService {
                   ? { code: failure.code, retryAfterMs: failure.retryAfterMs }
                   : failure instanceof DiscoveryNotAsked
                     ? {
-                        code: NOT_ASKED,
+                        code: notAskedCode(),
                         ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
                       }
                     : { code: "timeout" },
@@ -1745,7 +1750,7 @@ export class CatalogService {
               ? { id, result }
               : { id, result, settle: { timeoutError: plan.timeoutError, elapsedMs } };
           if (scoped) return outcome;
-          if (!(skip && peek?.fresh)) yield* settleOne(outcome);
+          if (!((skip || verdict?.failure) && peek?.fresh)) yield* settleOne(outcome);
           if (Result.isSuccess(result)) return { id, result };
           const failure = result.failure;
           if (failure === plan.timeoutError && !plan.budgetCut) {
@@ -2592,8 +2597,8 @@ export class CatalogService {
           ? { connector: connectors[index]!.id, stale, tools: catalog.success }
           : undefined;
       });
-      const presentStaleCatalogs = staleCatalogs.filter((catalog) => catalog !== undefined);
-      const routineConnectors = presentStaleCatalogs.filter(isRoutineStaleListing).map(({ connector }) => connector);
+      const listedStaleCatalogs = staleCatalogs.flatMap((catalog) => (catalog?.tools.length ? [catalog] : []));
+      const routineConnectors = listedStaleCatalogs.filter(isRoutineStaleListing).map(({ connector }) => connector);
       const catalogErrors = (yield* Effect.forEach(
         catalogs,
         (catalog, index) => {
@@ -2604,12 +2609,12 @@ export class CatalogService {
         },
         { concurrency: "unbounded" },
       )).flat();
-      const staleNotice = presentStaleCatalogs.length
+      const staleNotice = listedStaleCatalogs.length
         ? staleListedText(
-            presentStaleCatalogs.length,
+            listedStaleCatalogs.length,
             [
               ...(routineConnectors.length ? ["staleListings"] : []),
-              ...(presentStaleCatalogs.length > routineConnectors.length ? ["catalogErrors"] : []),
+              ...(listedStaleCatalogs.length > routineConnectors.length ? ["catalogErrors"] : []),
             ].join(" and "),
           )
         : undefined;

@@ -2717,6 +2717,31 @@ describe("stale listing from a connector's own cache", () => {
     },
   );
 
+  it("counts only connectors with listed tools as listed from an older catalog", async () => {
+    const now = Date.now();
+    const requestScope = {};
+    const connectors = ["empty_notes", "expired_tickets"].map((id, index) => {
+      const tools: ToolDef[] = index ? [{ name: "read_ticket", annotations: { readOnlyHint: true } }] : [];
+      return {
+        ...connectorWith({ id, tools: async () => tools }),
+        peekCatalog: async () => ({ tools, fetchedAt: now - 5_000, expiresAt: now - 4_000 }),
+      };
+    });
+    const service = new CatalogService(makeRegistry(connectors, { storage: memoryStorage() }), BASE, {
+      requestScope,
+      defer: () => {},
+    });
+    try {
+      const page = await service.search({ query: "zzzz" });
+      expect(page.catalogErrors.map((error) => error.connector)).toEqual(["empty_notes"]);
+      expect(page.queryAnalysis?.guidance).toContain(
+        "1 connector catalog is listed from an older complete catalog; inspect staleListings.",
+      );
+    } finally {
+      openRequest(requestScope).close();
+    }
+  });
+
   it("names 25 connectors it did not ask in one entry under 1 KB, apart from real problems and empty catalogs", async () => {
     const now = Date.now();
     const expired = (id: string, tools: ToolDef[]) => ({

@@ -4615,6 +4615,99 @@ describe("pre-connect cached catalogs", NODE, () => {
     expect(await d.health()).toEqual([]);
   });
 
+  it("INV-6: a connector whose last refresh failed keeps a typed entry for hours, and is still refreshed and listed", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    const tails: Promise<unknown>[] = [];
+    const options = { defer: (work: Promise<unknown>) => void tails.push(work) };
+    const search = async () => {
+      const page = await d.search(undefined, options);
+      while (tails.length) await tails.shift();
+      return page;
+    };
+    await search();
+    const tickets = d.downstreams[1]!;
+    tickets.control.down = true;
+    offset += 301_000;
+    const first = await search();
+    expect(first.catalogErrors).toEqual([]);
+    expect(first.staleListings?.connectors).toContain(d.ids.keyed);
+    const failed = {
+      connector: d.ids.keyed,
+      code: "connector_call_failed",
+      message: `Connector "${d.ids.keyed}" did not answer discovery (connector_call_failed), so its tools are listed from its last complete catalog. Calls still check the live catalog. Search with connector "${d.ids.keyed}" to try it now.`,
+      retryable: true,
+      stale: true,
+      ageMs: expect.any(Number),
+    };
+    for (let round = 0; round < 4; round++) {
+      offset += 1_800_000;
+      const asked = tickets.control.asked;
+      const page = await search();
+      expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+      expect(page.catalogErrors).toEqual([failed]);
+      expect(page.staleListings?.connectors).toEqual([d.ids.shared, d.ids.pinned]);
+      expect(tickets.control.asked).toBeGreaterThan(asked);
+    }
+    const [record] = await d.health();
+    expect(Object.keys(JSON.parse((await d.store.get(record!))!)).sort()).toEqual([
+      "code",
+      "failed",
+      "generation",
+      "observedAt",
+      "retryAt",
+      "v",
+    ]);
+
+    tickets.control.down = false;
+    const caller = d.request();
+    await caller.service.resolveTool(`${d.ids.keyed}.tickets_read`);
+    await caller.close();
+    const writes = (["set", "compareAndSet", "delete"] as const).map((method) => vi.spyOn(d.store, method));
+    expect((await d.search()).catalogErrors).toEqual([]);
+    expect(await d.health()).toEqual([record]);
+    const healthWrites = () => writes.flatMap((write) => write.mock.calls).filter(([key]) => key === record);
+    expect(healthWrites()).toEqual([]);
+    offset += 301_000;
+    const relisted = await search();
+    expect(relisted.catalogErrors).toEqual([]);
+    expect(relisted.staleListings?.connectors).toContain(d.ids.keyed);
+    expect(await d.health()).toEqual([]);
+  });
+
+  it("INV-7: another search during a failing connector's refresh still reports the failure", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    const tails: Promise<unknown>[] = [];
+    const options = { defer: (work: Promise<unknown>) => void tails.push(work) };
+    d.downstreams[1]!.control.down = true;
+    offset += 301_000;
+    await d.search(undefined, options);
+    while (tails.length) await tails.shift();
+    let release!: () => void;
+    d.downstreams[1]!.control.held = new Promise<void>((resolve) => (release = resolve));
+    offset += 1_800_000;
+    const asked = d.downstreams[1]!.control.asked;
+    await d.search(undefined, options);
+    await waitFor(async () => d.downstreams[1]!.control.asked > asked);
+    const during = await d.search(undefined, options);
+    release();
+    while (tails.length) await tails.shift();
+    expect(during.catalogErrors).toEqual([
+      expect.objectContaining({
+        connector: d.ids.keyed,
+        code: "connector_call_failed",
+        stale: true,
+        retryAfterMs: expect.any(Number),
+      }),
+    ]);
+  });
+
   it("INV-7: a search refreshes one wave of expired catalogs, the oldest first", async () => {
     const d = await deployment();
     const real = Date.now.bind(Date);
