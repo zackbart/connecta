@@ -271,7 +271,7 @@ export interface RegistryOptions {
    * 24_000.
    */
   maxResultBytes?: number | undefined;
-  results?: { maxStashBytes?: number; maxStashEntries?: number } | undefined;
+  results?: { maxStashBytes?: number; maxStashEntries?: number; downloads?: boolean } | undefined;
   /** Route names every context carries unless a call names its own; meta by default. */
   routes?: import("./types.js").AgentRouteNames | undefined;
   /** The deployment's skill sources, in configuration order. */
@@ -388,6 +388,8 @@ export interface RegistryView {
   credentialUiAvailable(): boolean;
   /** Deployment-wide result-size cap threaded to the meta-tools. */
   readonly maxResultBytes: number;
+  /** Whether a stored result can be saved as a file through `download_result`. */
+  readonly resultDownloads: boolean;
   listConnectors(): Connector[];
   /** The skill sources this view sees, in configuration order. */
   listSkillSources(): readonly SkillSourceHandle[];
@@ -655,6 +657,7 @@ export class Registry implements RegistryView {
   private readonly observedOutputSchemas: ObservedOutputSchemas;
   /** Result-size guard cap threaded to the meta-tools. */
   readonly maxResultBytes: number;
+  readonly resultDownloads: boolean;
   private readonly classification: Readonly<Record<string, Readonly<Record<string, ClassificationOverride>>>>;
   private readonly configuredConnectors: Connector[];
   private readonly personalRegistries = new Map<string, Registry>();
@@ -679,6 +682,7 @@ export class Registry implements RegistryView {
     const accounts = new Map<string, string>();
     this.observedOutputSchemas = new ObservedOutputSchemas();
     this.maxResultBytes = resolveMaxResultBytes(opts.maxResultBytes, DEFAULT_MAX_RESULT_BYTES);
+    this.resultDownloads = opts.results?.downloads ?? CONFIG_DEFAULTS.results.downloads;
     for (const c of connectors) {
       assertStaticToolNames(c.staticTools ?? [], `Connector(${quotedForLogLine(c.id)}).staticTools`);
       for (const tool of c.staticTools ?? []) {
@@ -1929,6 +1933,7 @@ export class Registry implements RegistryView {
 
 class ScopedRegistryView implements RegistryView {
   readonly maxResultBytes: number;
+  readonly resultDownloads: boolean;
   private readonly admissionPersonal: Registry | undefined;
 
   private get personal(): Registry | undefined {
@@ -1941,6 +1946,7 @@ class ScopedRegistryView implements RegistryView {
     private readonly scope: RegistryScope,
   ) {
     this.maxResultBytes = root.maxResultBytes;
+    this.resultDownloads = root.resultDownloads;
     this.admissionPersonal = scope.principalKey ? root.personalRegistry(scope.principalKey) : undefined;
   }
 

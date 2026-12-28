@@ -55,6 +55,13 @@ import {
   type CallErrorDetails,
 } from "./errors.js";
 import { failureRecord, logFailure } from "./operator-record.js";
+import {
+  readResultHeader,
+  resultAccessAllowed,
+  resultDependencies,
+  type ResultBinding,
+  type ResultReadStage,
+} from "./result-access.js";
 import { RESULT_ENVELOPE_V4, type HeldResults } from "./result-seal.js";
 import { guardExecuteResultValue, MAX_EXECUTE_RESULT_CHARS, serializeResultText } from "./executor-result.js";
 import { InvocationService, type InvocationTiming } from "./invocation.js";
@@ -64,7 +71,6 @@ import {
   resolveMaxResultBytes,
   type ProgramResultDependency,
   type RegistryView,
-  type ResultIdentity,
 } from "./registry.js";
 import { connectorAccount, connectorList, hasConnectorGuides, SkillsRegistry } from "./skills.js";
 import { DEFAULT_PROBE_TIMEOUT_MS, dispatchFloorMs, normalizeTimeoutMs } from "./timeout.js";
@@ -74,16 +80,18 @@ import { RESULT_TTL_SECONDS, resultKeys } from "./storage/keys.js";
 import { agentOutputOperations, sentSecretsForRequest, type SentSecrets } from "./sent-secrets.js";
 import { captureDownstreamInput } from "./downstream-input.js";
 import type { ResolvedCatalogTool } from "./catalog-service.js";
-import type { ConnectorAccount, Logger, ToolDef } from "./types.js";
+import type { ConnectorAccount, Logger } from "./types.js";
 import {
   PROGRAM_RESULT_INLINE_BYTES,
   PROGRAM_RESULT_PAGE_BYTES,
   PROGRAM_RESULT_WIRE_BYTES,
   type ProgramResultHandle,
 } from "./program-result.js";
+import { DOWNLOAD_TOOL } from "./result-download.js";
 import { previewResult, type ResultPreview } from "./result-preview.js";
 import type { NativeCallRoute } from "./native-tools.js";
 import { bestEffort } from "./failure.js";
+import { isWellFormedText } from "./well-formed-text.js";
 
 export { MAX_DESCRIBE_ADDRESSES, MAX_DISCOVERY_RESULT_BYTES, MAX_INLINE_DISCOVERY_BYTES, MAX_SEARCH_LIMIT };
 
@@ -171,21 +179,8 @@ function alignEndToCharBoundary(bytes: Uint8Array, offset: number, end: number, 
   return e;
 }
 
-const RESULT_ENVELOPE_V4_HEADER = /^connecta-result-v4:([A-Za-z0-9+/=]+):(\d+):(\d+):(\d+):/;
-const RESULT_REFUSED_V4_HEADER = /^connecta-result-refused-v4:([A-Za-z0-9+/=]+):$/;
-
 export type { ProgramResultDependency } from "./registry.js";
-
-export type ResultReadStage = "result storage" | "access validation";
-
-interface ResultBinding {
-  identity: ResultIdentity;
-  baseUrl: string;
-  connector?: string;
-  tool?: string;
-  classification: "read" | "write";
-  program?: ProgramResultDependency[];
-}
+export type { ResultReadStage } from "./result-access.js";
 
 const BASE64_GROUP_BYTES = 3;
 const BASE64_GROUP_CHARS = 4;
@@ -268,8 +263,10 @@ interface ResultStash {
   held?: { results: HeldResults; passed: number; format: "json" | "text"; binary: boolean };
   readBytes?: number;
   programTool?: string;
+  downloads?: boolean;
 }
 
+const saveHint = ({ downloads }: ResultStash) => (downloads ? ` To save it as a file: ${DOWNLOAD_TOOL}.` : "");
 const LOOP_SPARE_HOST_CALLS = 2;
 
 interface ProgramHostCalls {
@@ -318,19 +315,6 @@ const reduceWhole = (id: string, results: ResultStash) =>
   `async () => { const { data } = await connecta.result(${JSON.stringify(id)}, { all: true }); return /* reduce data to what you need */ JSON.stringify(data).slice(0, ${programPageBytes(results)}); }`;
 
 const WRITE_ALREADY_RAN = "This write already ran: do not call it again to see its result.";
-
-function isWellFormedText(text: string): boolean {
-  const native = (String.prototype as { isWellFormed?: (this: string) => boolean }).isWellFormed;
-  if (native) return native.call(text);
-  for (let at = 0; at < text.length; at++) {
-    const unit = text.charCodeAt(at);
-    if (unit >= 0xd800 && unit <= 0xdbff) {
-      const next = text.charCodeAt(++at);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
-    } else if (unit >= 0xdc00 && unit <= 0xdfff) return false;
-  }
-  return true;
-}
 
 type PreviewShape = { kind: "prefix"; bytes: number } | { kind: "text-of-envelope" } | { kind: "none" };
 
@@ -402,7 +386,8 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
     const id = crypto.randomUUID();
     try {
       const chunkBytes = resultChunkBytes(totalBytes);
-      const binding = base64Of(enc.encode(JSON.stringify(results.binding)));
+      const expiresAtMs = Date.now() + RESULT_TTL_SECONDS * 1000;
+      const binding = base64Of(enc.encode(JSON.stringify({ ...results.binding, expiresAtMs })));
       const head = `${RESULT_ENVELOPE_V4}${binding}:${totalBytes}:${chunkBytes}:${results.cap}:`;
       const chunks = [head];
       for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
@@ -411,7 +396,6 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
         else chunks.push(chunk);
       }
       const held = results.held;
-      const expiresAtMs = Date.now() + RESULT_TTL_SECONDS * 1000;
       if (held && !held.results.accepts()) throw new Error("The run already sealed its results");
       const stashed = yield* upwardStep(
         authInvoke<boolean>(results, "set", [id, chunks, RESULT_TTL_SECONDS, ...(held ? [{ holdFirst: true }] : [])]),
@@ -451,7 +435,7 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
       truncated: true,
       resultId: id,
       totalBytes,
-      hint: pagingHint(results, id, totalBytes, preview),
+      hint: pagingHint(results, id, totalBytes, preview) + saveHint(results),
       nextOffset: preview.kind === "prefix" ? preview.bytes : 0,
       nextAction:
         results.pagingTool === "read_result"
@@ -672,6 +656,7 @@ const guardProgramReturnNative = /* @__PURE__ */ registerAuth(
         },
         write: completedWrite,
         cap,
+        downloads: registry.resultDownloads,
         ...(programChars !== undefined ? { programChars } : {}),
         ...(readBytes !== undefined ? { readBytes } : {}),
         ...(held ? { held: { results: held, passed, format: "json" as const, binary: serialized.binary } } : {}),
@@ -724,13 +709,13 @@ function previewOf(text: string, bytes: Uint8Array, results: ResultStash, format
   return previewResult(text, format, results.cap);
 }
 
-function previewNotice(view: ResultPreview, id: string, totalBytes: number, tool: string) {
+function previewNotice(view: ResultPreview, id: string, totalBytes: number, tool: string, save: string) {
   return {
     truncated: true,
     resultId: id,
     totalBytes,
     ...view.fields,
-    hint: `${view.shown} All of it is retained for ${RESULT_TTL_SECONDS / 60} minutes: run nextAction in ${tool}, editing its last line to ${view.noun === "rows" ? "filter, join or count the rows" : "search for what you need"}, instead of reading pages by hand. If ${tool} is refused or unavailable, the rest can't be read here: narrow this read with its own filter, limit or fields arguments, or say what was not read.`,
+    hint: `${view.shown} All of it is retained for ${RESULT_TTL_SECONDS / 60} minutes: run nextAction in ${tool}, editing its last line to ${view.noun === "rows" ? "filter, join or count the rows" : "search for what you need"}, instead of reading pages by hand. If ${tool} is refused or unavailable, the rest can't be read here: narrow this read with its own filter, limit or fields arguments, or say what was not read.${save}`,
     nextOffset: 0,
     nextAction: {
       tool,
@@ -768,7 +753,7 @@ const guardEncoded = function (
     );
     const view = notice.resultId === undefined ? undefined : previewOf(text, bytes, results, format);
     if (view && notice.resultId !== undefined) {
-      const shown = previewNotice(view, notice.resultId, bytes.length, results.programTool!);
+      const shown = previewNotice(view, notice.resultId, bytes.length, results.programTool!, saveHint(results));
       return { result: noticeFirst(shown, view.body), truncated: true };
     }
     return { result: noticeFirst(notice, dec.decode(head)), truncated: true };
@@ -1070,6 +1055,7 @@ function metaToolsForRequest(
                     },
                     write: isWriteLike(resolved.definition),
                     cap,
+                    downloads: registry.resultDownloads,
                     ...(opts.pagingTool ? { pagingTool: opts.pagingTool } : {}),
                     ...(opts.programTool ? { programTool: opts.programTool } : {}),
                     ...(opts.maxProgramResultChars !== undefined ? { programChars: opts.maxProgramResultChars } : {}),
@@ -1372,133 +1358,25 @@ function metaToolsForRequest(
           }
           const denied = () =>
             toolError(utilityRecovery("not_found", `Unknown or expired result id "${boundedEchoText(args.id, 96)}"`));
-          const refused = RESULT_REFUSED_V4_HEADER.exec(stored);
-          const header = refused ?? RESULT_ENVELOPE_V4_HEADER.exec(stored);
+          const header = readResultHeader(stored, registry.resultIdentity(), baseUrl);
           if (!header) return denied();
-          let binding: ResultBinding;
-          try {
-            binding = JSON.parse(dec.decode(Uint8Array.from(atob(header[1]!), (char) => char.charCodeAt(0))));
-          } catch {
-            return denied();
-          }
-          const identity = registry.resultIdentity();
-          if (
-            !binding ||
-            binding.baseUrl !== baseUrl ||
-            !binding.identity ||
-            binding.identity.subject !== identity.subject ||
-            binding.identity.principal !== identity.principal ||
-            binding.identity.endpoint !== identity.endpoint ||
-            binding.identity.pool !== identity.pool ||
-            binding.identity.origin !== identity.origin ||
-            (binding.program === undefined
-              ? typeof binding.connector !== "string" || typeof binding.tool !== "string"
-              : !Array.isArray(binding.program) ||
-                binding.program.some(
-                  (dependency) =>
-                    !dependency ||
-                    typeof dependency.connector !== "string" ||
-                    (dependency.tool !== undefined && typeof dependency.tool !== "string") ||
-                    (dependency.access !== undefined &&
-                      ((dependency.access !== "catalog" && dependency.access !== "skill-source") ||
-                        dependency.classification !== "read" ||
-                        (dependency.access === "skill-source" && dependency.tool !== undefined))) ||
-                    !["read", "write"].includes(dependency.classification),
-                )) ||
-            !["read", "write"].includes(binding.classification)
-          )
-            return denied();
-          if (refused) return toolError(resultNotRetained(binding.classification === "write", args.id));
-          const allowed = authMethod(() =>
-            authFlow<boolean>(function* () {
-              options.onStage?.("access validation");
-              options.signal?.throwIfAborted();
-              try {
-                const dependencies = binding.program ?? [binding as ProgramResultDependency];
-                if (
-                  !(yield* upwardStep(
-                    registryProgram(
-                      registry,
-                      "recheckResultAccess",
-                      dependencies,
-                      binding.classification,
-                      options.signal,
-                    ),
-                  ))
-                )
-                  return false;
-                options.signal?.throwIfAborted();
-                if (binding.classification === "write" && opts.readOnly === true) return false;
-                const catalogs = new Map<string, ToolDef[]>();
-                for (const dependency of dependencies) {
-                  options.signal?.throwIfAborted();
-                  if (dependency.tool === undefined) {
-                    if (
-                      dependency.access === "skill-source"
-                        ? !registry.listSkillSources().some((source) => source.id === dependency.connector)
-                        : dependency.access === "catalog"
-                          ? !registry.getConnector(dependency.connector)
-                          : !registry.getResourceConnector(dependency.connector)
-                    )
-                      return false;
-                    continue;
-                  }
-                  const connector = registry.getConnector(dependency.connector);
-                  if (!connector) return false;
-                  let tools = catalogs.get(dependency.connector);
-                  if (!tools) {
-                    tools = yield* upwardStep(
-                      registryProgram(
-                        registry,
-                        "getTools",
-                        dependency.connector,
-                        baseUrl,
-                        requestScope,
-                        options.signal ? { signal: options.signal } : {},
-                      ),
-                    );
-                    catalogs.set(dependency.connector, tools);
-                  }
-                  options.signal?.throwIfAborted();
-                  const tool = tools.find((tool) => tool.name === dependency.tool);
-                  if (
-                    !tool ||
-                    !(
-                      dependency.access === "catalog" ||
-                      (dependency.classification === "read" && tool.classification === "read") ||
-                      (opts.readOnly !== true && !registry.refusesWrite(connector, tool.name))
-                    )
-                  )
-                    return false;
-                }
-                return true;
-              } catch {
-                options.signal?.throwIfAborted();
-                return false;
-              }
-            }),
-          );
+          const { binding } = header;
+          if (header.refused) return toolError(resultNotRetained(binding.classification === "write", args.id));
+          const allowed = authMethod(() => {
+            options.onStage?.("access validation");
+            return authCall<boolean>(resultAccessAllowed, [
+              { registry, binding, baseUrl, requestScope, readOnly: opts.readOnly === true, signal: options.signal },
+            ]);
+          });
           if (!(yield* upwardStep(authCall<boolean>(allowed, [])))) return denied();
           options.onStage?.("result storage");
-          opts.onResultRead?.(binding.program ?? [binding as ProgramResultDependency]);
+          opts.onResultRead?.([...resultDependencies(binding)]);
           let requestedOffset = args.offset ?? 0;
-          const cap = Number(header[4]);
-          if (!isValidMaxResultBytes(cap)) return denied();
+          const { cap, total, chunkBytes } = header;
           const maxBytes = Math.min(args.maxBytes ?? cap, cap);
           let bytes: Uint8Array;
-          let total: number;
           let start = 0;
           {
-            total = Number(header[2]);
-            const chunkBytes = Number(header[3]);
-            if (
-              !Number.isSafeInteger(total) ||
-              total < 0 ||
-              !Number.isSafeInteger(chunkBytes) ||
-              chunkBytes < BASE64_GROUP_BYTES ||
-              chunkBytes % BASE64_GROUP_BYTES !== 0
-            )
-              return denied();
             if (args.page !== undefined) {
               const width = Math.max(4, maxBytes);
               requestedOffset = Math.min(total, Math.min(args.page, Math.ceil(total / width)) * width);
@@ -1517,7 +1395,7 @@ function metaToolsForRequest(
             for (let index = firstChunk; index <= lastChunk; index++) {
               const encoded =
                 index === 0
-                  ? stored.slice(header[0].length)
+                  ? stored.slice(header.bodyAt)
                   : bodies.has(index)
                     ? (bodies.get(index) ?? null)
                     : yield* upwardStep(authCall<string | false | null>(read, [resultKeys.chunk(args.id, index)]));

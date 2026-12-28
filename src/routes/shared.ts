@@ -5,8 +5,9 @@ import type { ActivityActor } from "../activity.js";
 import type { DeferredWork } from "../connector-scope.js";
 import { htmlSecurityHeaders } from "../html-security.js";
 import type { AdmissionController } from "../executor-admission.js";
-import type { Registry } from "../registry.js";
-import { isMaintainer, isMember, type ResolvedPool } from "../membership.js";
+import type { Registry, RegistryScope } from "../registry.js";
+import type { ConnectorAccess } from "../connector-access.js";
+import { isMaintainer, isMember, presentsReadOnly, type ResolvedPool } from "../membership.js";
 import type {
   AuthenticatedIdentity,
   Executor,
@@ -678,7 +679,7 @@ type AuthorizedIdentity = Extract<Awaited<ReturnType<typeof authorize>>, { ok: t
  * deployment has no inbound auth and so no maintainers: its one anonymous
  * caller keeps the whole default endpoint, as the startup warning says.
  */
-export function admitsMaintainer(opts: ServerOptions, authz: AuthorizedIdentity): boolean {
+export function admitsMaintainer(opts: ServerOptions, authz: Pick<AuthorizedIdentity, "identity">): boolean {
   return opts.config.auth.length === 0 || isMaintainer(opts.maintainers, authz.identity);
 }
 
@@ -697,8 +698,7 @@ export function personPool(
   return undefined;
 }
 
-/** The declared pool `/agent/<name>` serves to this agent, or undefined for the same 404. */
-export function agentPool(
+function agentPool(
   opts: ServerOptions,
   name: string,
   identity: Readonly<AuthenticatedIdentity>,
@@ -708,6 +708,56 @@ export function agentPool(
   return pool?.members.some((member) => member.kind === "agent" && isMember(member, identity))
     ? { name, pool }
     : undefined;
+}
+
+export interface EndpointScope {
+  readonly pool?: string;
+  readonly access: ConnectorAccess;
+  readonly readOnly: boolean;
+  readonly poolOwner?: string;
+  readonly skillSources: "all" | readonly string[];
+}
+
+/** What the endpoint, plain `/mcp` or the named agent pool, serves this identity now. */
+export function endpointScope(
+  opts: ServerOptions,
+  agentPoolName: string | undefined,
+  authz: Pick<AuthorizedIdentity, "identity">,
+): EndpointScope | undefined {
+  if (agentPoolName === undefined && admitsMaintainer(opts, authz))
+    return { access: { connectorIds: "all" }, readOnly: opts.config.readOnly, skillSources: "all" };
+  const match =
+    agentPoolName === undefined ? personPool(opts, authz.identity) : agentPool(opts, agentPoolName, authz.identity);
+  return match
+    ? {
+        pool: match.name,
+        access: match.pool.access,
+        readOnly: presentsReadOnly(match.pool),
+        skillSources: match.pool.skills ?? [],
+        ...(match.pool.owner !== undefined ? { poolOwner: match.pool.owner } : {}),
+      }
+    : undefined;
+}
+
+/** The part of a registry view that follows from who is calling and what their endpoint serves. */
+export function scopeForCaller(
+  opts: ServerOptions,
+  authz: Pick<AuthorizedIdentity, "identity" | "subjectKey" | "principalKey">,
+  scope: EndpointScope,
+): RegistryScope {
+  return {
+    ...scope.access,
+    skillSources: scope.skillSources,
+    viewer: authz.identity,
+    ...(authz.subjectKey ? { subjectKey: authz.subjectKey } : {}),
+    ...(authz.principalKey ? { principalKey: authz.principalKey } : {}),
+    caller: {
+      identity: authz.identity,
+      authenticated: opts.config.auth.length > 0,
+      ...(scope.pool !== undefined ? { pool: scope.pool } : {}),
+      ...(scope.poolOwner !== undefined ? { poolOwner: scope.poolOwner } : {}),
+    },
+  };
 }
 
 /**

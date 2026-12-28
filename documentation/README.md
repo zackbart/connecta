@@ -27,6 +27,7 @@ For a new deployment, start with [Deploying Connecta](./deploying.md).
 | Connect a client with tool search                  | [Native tool surface](./meta-tools.md#native-tool-surface), [Eve agents](./meta-tools.md#eve-agents)           |
 | Configure a specific MCP host                      | [Connect an MCP host](./deploying.md#connect-an-mcp-host)                                                      |
 | Authenticate a Vercel-hosted agent without a token | [Vercel workload credentials](./auth.md#vercel-workload-credentials)                                           |
+| Save a large result as a file                      | [Downloading a stored result](./downloads.md)                                                                  |
 | Size request admission and body limits             | [Request admission and body limits](./operating.md#request-admission-and-body-limits)                          |
 
 The separate `@zackbart/connecta-eve` helper's
@@ -42,6 +43,7 @@ owns its installation, supported Node and Eve versions, and token-source setup.
 | [Integrating services](./integrating.md) | Connector roster, `remoteMcp()`, `api()`, and custom connectors                                      |
 | [Maintained providers](./providers.md)   | Maintained provider setup and tool inventories                                                       |
 | [Meta-tools](./meta-tools.md)            | Meta and native tool surfaces, discovery, direct calls, paging, skills, and recovery                 |
+| [Downloads](./downloads.md)              | Links that save a stored result as a file: setup, exposure, and the route's contract                 |
 | [Code mode](./code-mode.md)              | JavaScript guest API, executor requirements, output, retries, cancellation, limits, and writes       |
 | [Auth](./auth.md)                        | Inbound identity, maintainers, pools and members, agents, credential ownership, and downstream OAuth |
 | [Operator UI](./operator-ui.md)          | Optional UI setup, scoped configuration and live-data contract, and activity disclosure              |

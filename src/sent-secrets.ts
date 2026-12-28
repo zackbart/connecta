@@ -1410,7 +1410,7 @@ export class SentSecrets {
     return { scans, key: `${mode} ${this.identity.digest}` };
   }
 
-  private idle(): boolean {
+  idle(): boolean {
     return !this.forms.size && this.unmatched === Infinity;
   }
 

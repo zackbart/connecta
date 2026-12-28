@@ -6,7 +6,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { notFoundResponse } from "../branding.js";
 import { authorizationCredential } from "../inbound-credential.js";
 import { failureRecord, logFailure } from "../operator-record.js";
-import { isAgentPath } from "./agent-path.js";
+import { isAgentPath, isDownloadPath } from "./agent-path.js";
 import { MCP_CORS_HEADERS } from "./mcp.js";
 import { routeConnect } from "./connect.js";
 import { routeOAuthCallback } from "./oauth.js";
@@ -29,6 +29,7 @@ export function createRouteDispatcher(
   mcp: (context: RouteContext) => Effect.Effect<Response | null, unknown>,
   metadata: (request: Request, baseUrl: string) => Effect.Effect<Response | null>,
   health: () => Promise<Response>,
+  download?: Program,
 ): Program {
   let tables: { human: Dispatcher; agent: Dispatcher } | undefined;
 
@@ -146,6 +147,7 @@ export function createRouteDispatcher(
 
   return (context) =>
     Effect.gen(function* () {
+      if (download && isDownloadPath(context.path)) return yield* download(context);
       const routers = yield* initialize;
       const current = { context, entered: false };
       const agent = isAgentPath(context.path);

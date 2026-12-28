@@ -114,7 +114,7 @@ describe("connecta doctor's executor line", () => {
     );
   });
 
-  it("accepts the read program route at an agent endpoint and refuses any other extra tool", async () => {
+  it("accepts the read program route and download_result at an agent endpoint and refuses any other extra tool", async () => {
     let extra = "execute_read_code";
     const server = createServer(async (request, response) => {
       response.setHeader("Content-Type", "application/json");
@@ -161,6 +161,8 @@ describe("connecta doctor's executor line", () => {
       run(process.execPath, [CLI, "doctor", "--url", `http://127.0.0.1:${address.port}`, "--pool", "bots"], {
         env: { ...process.env, CONNECTA_TOKEN: `cta_${"a".repeat(43)}` },
       });
+    expect((await doctor()).stdout).toContain("prescribed 8-tool surface");
+    extra = "download_result";
     expect((await doctor()).stdout).toContain("prescribed 8-tool surface");
     extra = "rogue_tool";
     await expect(doctor()).rejects.toThrow(/Unexpected MCP surface/);

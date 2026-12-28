@@ -47,10 +47,10 @@ available by default.
 
 ## The meta-tools
 
-Every deployment requires an executor. A meta endpoint's `tools/list` is exactly seven tools, plus `execute_read_code`
+A meta endpoint's `tools/list` is seven tools, plus `execute_read_code`
 on a writable `/mcp` or `/agent/<pool>` unless `execute.readRoute` is `false`
-([read programs](#read-programs)). No other configuration and no storage
-changes the list.
+([read programs](#read-programs)), and [`download_result`](./downloads.md) with
+`results.downloads`. Nothing else changes the list.
 
 - `execute_code` `{ code, diagnostics? }` returns
   `{ result?, error?, hostCalls }`, plus `calls`, `logs`, `emitted`,
@@ -1705,11 +1705,11 @@ A native pool lists:
   gives its `Program address: <connector>.<tool>`;
 - `read_result` only with `executeCode: false`, paging the same handles with
   the same checks as `connecta.result`;
-- `authorize_connector` and `skills`, always.
+- `authorize_connector` and `skills`; `download_result` as above.
 
-`search_tools`, `call_tool`, `call_destructive_tool` and `refresh_catalog` are
-not listed, so a native pool has no on-demand
-[catalog refresh](#catalog-refresh); its catalogs follow their TTL. A tool
+It lists no `search_tools`, `call_tool`, `call_destructive_tool` or
+`refresh_catalog`: with no on-demand [catalog refresh](#catalog-refresh), its
+catalogs follow their TTL. A tool
 whose connector has a guide appends `Guide: skills <name>` with that
 connector's own guide name.
 

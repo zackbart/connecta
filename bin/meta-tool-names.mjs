@@ -9,3 +9,5 @@ export const META_TOOL_NAMES = Object.freeze([
 ]);
 
 export const READ_PROGRAM_TOOL = "execute_read_code";
+
+export const DOWNLOAD_TOOL = "download_result";

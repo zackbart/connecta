@@ -53,7 +53,9 @@ links the executable checks.
   and [read programs](./documentation/meta-tools.md#read-programs).
 - **INV-3: Generated code mints nothing.** No connectors, grants, downstream
   subject choice, client-dereferenceable URIs, or credentials. Enforcement
-  lives below the sandbox.
+  lives below the sandbox. The one URI for a stored result comes from a host
+  tool that deployment code enables and only an admitted caller can call; no
+  program can create, extend or choose one.
 - **INV-4: No request widens its own scope.** Identity, maintainers, pool
   membership, pool tools, and pool owners come from admitted auth and
   deployment code, never arguments.

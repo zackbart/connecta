@@ -2,8 +2,11 @@ import type { ActivityRequestContext } from "../activity.js";
 import type { Authorized } from "./operator.js";
 import type { RouteContext } from "./shared.js";
 
-/** Attribute catalog refreshes initiated by an admitted operator request. */
-export function operatorActivityContext(context: RouteContext, authz: Authorized): ActivityRequestContext | undefined {
+/** Attribute work an admitted caller started from a route other than MCP. */
+export function routeActivityContext(
+  context: RouteContext,
+  authz: Pick<Authorized, "actor" | "identity">,
+): ActivityRequestContext | undefined {
   const { opts, defer } = context;
   const activity = opts.config.activity;
   if (!activity) return undefined;

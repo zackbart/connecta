@@ -32,10 +32,8 @@ import { userAgentClient, type McpClientContext } from "../mcp-client-context.js
 import { registerExecuteTool } from "../execute.js";
 import { ExecutorAdmissionError, type AdmissionController, type AdmissionLease } from "../executor-admission.js";
 import { registerMetaTools } from "../meta-tools.js";
+import { registerDownloadTool } from "../download-tool.js";
 import type { RegistryView } from "../registry.js";
-import type { ConnectorAccess } from "../connector-access.js";
-import { presentsReadOnly } from "../membership.js";
-import type { ConnectorCaller } from "../connector-caller.js";
 import { ENDPOINT_EXTENSION, endpointExtension, endpointInstructions } from "../skills.js";
 import {
   NATIVE_DEGRADED_TOOLS_LIST_TTL_MS,
@@ -48,15 +46,14 @@ import { registerSkills } from "./skills.js";
 import { failureRecord, logFailure } from "../operator-record.js";
 import { redactAgentOutput, sentSecretsForRequest, type SentSecrets } from "../sent-secrets.js";
 import { detach } from "../runtime/run.js";
-import type { Connector, Logger, ToolDef } from "../types.js";
+import type { AuthenticatedIdentity, Connector, Logger, ToolDef } from "../types.js";
 import { agentEndpointPool, isAgentPath } from "./agent-path.js";
 import {
-  admitsMaintainer,
-  agentPool,
   authorize,
   authorizeAgent,
+  endpointScope,
   mayManageConnector,
-  personPool,
+  scopeForCaller,
   type RouteContext,
   type RuntimeExecutionContext,
   type ServerOptions,
@@ -354,6 +351,7 @@ function serveMcp(
   baseUrl: string,
   actor: ActivityActor,
   registry: RegistryView,
+  identity: AuthenticatedIdentity,
   canManageAuth: (connectorId: string) => boolean,
   principalKey: string | undefined,
   runtimeContext?: Pick<RuntimeExecutionContext, "waitUntil">,
@@ -507,6 +505,21 @@ function serveMcp(
         requestSignal,
         ...(runtimeContext?.waitUntil ? { defer: runtimeContext.waitUntil.bind(runtimeContext) } : {}),
       });
+      if (registry.resultDownloads && opts.config.publicUrl) {
+        registerDownloadTool(server, registry, {
+          baseUrl,
+          publicUrl: opts.config.publicUrl,
+          storage: opts.config.storage,
+          accessTokens: opts.config.accessTokens,
+          identity,
+          authenticated: opts.config.auth.length > 0,
+          readOnly,
+          requestScope,
+          client,
+          activity,
+          keepLink: keepMintedLink,
+        });
+      }
       if (programTool) {
         registerExecuteTool(server, registry, {
           authElicitation,
@@ -814,31 +827,6 @@ export function createMcpRoute(opts: ServerOptions): {
                 opts.config.logger,
               ]),
         );
-        const scopeFor = (
-          admitted: Extract<Awaited<ReturnType<typeof authorize>>, { ok: true }>,
-        ):
-          | Readonly<{
-              pool?: string;
-              access: ConnectorAccess;
-              readOnly: boolean;
-              poolOwner?: string;
-              skillSources: "all" | readonly string[];
-            }>
-          | undefined => {
-          if (poolName === undefined && admitsMaintainer(opts, admitted))
-            return { access: { connectorIds: "all" }, readOnly: opts.config.readOnly, skillSources: "all" };
-          const match =
-            poolName === undefined ? personPool(opts, admitted.identity) : agentPool(opts, poolName, admitted.identity);
-          return match
-            ? {
-                pool: match.name,
-                access: match.pool.access,
-                readOnly: presentsReadOnly(match.pool),
-                skillSources: match.pool.skills ?? [],
-                ...(match.pool.owner !== undefined ? { poolOwner: match.pool.owner } : {}),
-              }
-            : undefined;
-        };
         const handled = Effect.gen(function* () {
           const authz = yield* authCall<Awaited<ReturnType<typeof authorize>>>(admit, []);
           if (!authz.ok) {
@@ -883,7 +871,7 @@ export function createMcpRoute(opts: ServerOptions): {
               ),
             );
           }
-          const scope = scopeFor(authz);
+          const scope = endpointScope(opts, poolName, authz);
           if (!scope) {
             logFailure(
               opts.config.logger,
@@ -899,7 +887,7 @@ export function createMcpRoute(opts: ServerOptions): {
             );
             return notFound();
           }
-          const { access, readOnly } = scope;
+          const { readOnly } = scope;
           if (agentEndpoint && authz.identity.agent && opts.config.agents.includes(authz.identity.agent)) {
             yield* observeAgentAdmission(
               opts.config.storage,
@@ -927,26 +915,10 @@ export function createMcpRoute(opts: ServerOptions): {
             }
             requestIds = verdict.requestIds;
           }
-          const callerFor = (
-            identity: typeof authz.identity,
-            admittedScope: NonNullable<ReturnType<typeof scopeFor>>,
-          ): ConnectorCaller => ({
-            identity,
-            authenticated: opts.config.auth.length > 0,
-            ...(admittedScope.pool !== undefined ? { pool: admittedScope.pool } : {}),
-            ...(admittedScope.poolOwner !== undefined ? { poolOwner: admittedScope.poolOwner } : {}),
-          });
           let scopedRegistry: RegistryView;
           try {
             scopedRegistry = opts.registry.scoped({
-              connectorIds: access.connectorIds,
-              skillSources: scope.skillSources,
-              viewer: authz.identity,
-              ...(access.toolAccess ? { toolAccess: access.toolAccess } : {}),
-              ...(access.writes ? { writes: access.writes } : {}),
-              ...(access.readOnlyConnectors ? { readOnlyConnectors: access.readOnlyConnectors } : {}),
-              ...(authz.subjectKey ? { subjectKey: authz.subjectKey } : {}),
-              ...(authz.principalKey ? { principalKey: authz.principalKey } : {}),
+              ...scopeForCaller(opts, authz, scope),
               endpoint: new URL(request.url).pathname,
               origin: request.headers.get("Origin"),
               currentResultAccess: authMethod(
@@ -966,17 +938,10 @@ export function createMcpRoute(opts: ServerOptions): {
                     signal?.throwIfAborted();
                     if (current.subjectKey !== authz.subjectKey || current.principalKey !== authz.principalKey)
                       return false;
-                    const currentScope = scopeFor(current);
+                    const currentScope = endpointScope(opts, poolName, current);
                     if (!currentScope || currentScope.pool !== scope.pool) return false;
-                    const { access: currentAccess, readOnly: currentReadOnly } = currentScope;
-                    const view = opts.registry.scoped({
-                      ...currentAccess,
-                      skillSources: currentScope.skillSources,
-                      ...(current.subjectKey ? { subjectKey: current.subjectKey } : {}),
-                      ...(current.principalKey ? { principalKey: current.principalKey } : {}),
-                      caller: callerFor(current.identity, currentScope),
-                      viewer: current.identity,
-                    });
+                    const { readOnly: currentReadOnly } = currentScope;
+                    const view = opts.registry.scoped(scopeForCaller(opts, current, currentScope));
                     if (classification === "write" && currentReadOnly) return false;
                     const requestScope = {};
                     const catalogs = new Map<string, { connector: Connector; tools: ToolDef[] }>();
@@ -1038,7 +1003,6 @@ export function createMcpRoute(opts: ServerOptions): {
                     }
                   }),
               ),
-              caller: callerFor(authz.identity, scope),
             });
           } catch {
             return cors(mcpRefusal(sentSecrets, 403, -33005, "MCP access is forbidden."));
@@ -1057,6 +1021,7 @@ export function createMcpRoute(opts: ServerOptions): {
               baseUrl,
               authz.actor,
               scopedRegistry,
+              authz.identity,
               (id) => {
                 const connector = scopedRegistry.getConnector(id);
                 return Boolean(connector && mayManageConnector(opts, authz, connector));

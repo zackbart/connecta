@@ -17,6 +17,7 @@ long-lived registry behind it, and a strict rule about what may be imported.
 | Promise API, construction          | `src/index.ts`, `src/config.ts`, `src/config-schema.ts`, `src/config-defaults.ts`, `src/describe-config.ts`                                                              |
 | Routes and their order             | `src/server.ts`, `src/routes/` (`shared.ts` holds the auth gate, `agent-path.ts` the agent namespace)                                                                    |
 | Meta and native tool surfaces      | `src/meta-tools.ts`, `src/native-tools.ts`, `src/skills.ts`, `src/agent-routes.ts`                                                                                       |
+| Stored results                     | `src/result-seal.ts`, `src/result-access.ts` (who may still read one), `src/result-download.ts`, `src/download-tool.ts`, `src/routes/download.ts`                        |
 | Programs                           | `src/execute.ts`, `src/guest-functions.ts`, `src/guest-runtime.ts`, `src/program-*.ts`, `src/executors/` (QuickJS, Node only)                                            |
 | Catalogs, discovery, calls         | `src/registry.ts`, `src/catalog-service.ts`, `src/catalog-cache.ts`, `src/discovery-health.ts`, `src/invocation.ts`, `src/catalog.ts`                                    |
 | Admission                          | `src/executor-admission.ts`, `src/auth-admission.ts`, `src/call-admission.ts`, `src/call-admission-context.ts`                                                           |
@@ -101,7 +102,21 @@ that dot segments arrive resolved. So Access bypasses paths Connecta must not
 treat as a pool: the agent namespace is reserved with bounded decoding and case
 and slash folding, but a pool matches only the exact `/agent/<pool>`, and agent
 routes ignore `ctx.access`, which a bypassed request still carries.
-`test/agent-endpoints.test.ts` replays the observed rows.
+`test/agent-endpoints.test.ts` replays the observed rows. `/download/*` needs
+the same bypass and reserves its namespace the same way.
+
+`download_result` (INV-3) is registered by the MCP route itself, not built with
+the meta-tool handlers `src/execute.ts` shares, so a program has nothing to
+call. A fetch carries no credential, so it rebuilds the issuing caller's view
+from the identity the link recorded, through the same `endpointScope` and
+`resultAccessAllowed` the MCP route and paging use. The stream errors instead
+of closing whenever a byte is missing, and deletes the link before its last
+piece, which is what makes a retry safe and a second complete delivery
+impossible. Partial reads stay possible, up to the start limit. Leases in the
+link's record bound its transfers at once, and expire with the transfer, so an
+isolate that dies holds a slot no longer than that. A fetch checks the whole
+stored text against the credentials its access check loaded, never chunk by
+chunk, and refuses instead of redacting: the length is already promised.
 
 ## Admission, in three places
 

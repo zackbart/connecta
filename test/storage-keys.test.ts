@@ -9,6 +9,7 @@ import {
   oauthFlowKeys,
   oauthHandoffKeys,
   resultKeys,
+  resultLinkKeys,
   responseCacheKeys,
   scopes,
 } from "../src/storage/keys.js";
@@ -22,6 +23,7 @@ it("rejects NUL in every unencoded key component, including identity scopes", ()
     () => scopes.connector(bad),
     () => resultKeys.chunk(bad, 0),
     () => resultKeys.chunk(bad, 1),
+    () => resultLinkKeys.link(bad),
     () => catalogKeys.manifest(bad),
     () => catalogKeys.chunk(bad, "rev", 1),
     () => catalogKeys.chunk("svc", bad, 1),

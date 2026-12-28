@@ -3,7 +3,7 @@ import { storedAuthObservation } from "../auth/stored-observation.js";
 import { agentDescriptions } from "../agent-description.js";
 import { readAgentAdmissions } from "../agent-observation.js";
 import { activityEventVisible } from "./activity-disclosure.js";
-import { operatorActivityContext } from "./activity-context.js";
+import { routeActivityContext } from "./activity-context.js";
 import { actorKey, principalActor, resolveActorLabels } from "./actor-labels.js";
 import { bindActivityRequest } from "../activity-request.js";
 import { AGENT_NAMESPACE } from "../agent-identity.js";
@@ -594,7 +594,7 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
     const people = new Map<string, IdentityReference>();
     for (const person of [...opts.maintainers, ...[...opts.pools.values()].flatMap(humansOf)])
       people.set(referenceKey(person), person);
-    const requestActivity = operatorActivityContext(context, authz);
+    const requestActivity = routeActivityContext(context, authz);
     const cached = cachedMode(context);
     const [rows, label, slots] = yield* Effect.all(
       [
@@ -843,7 +843,7 @@ function memberRead(
       .listConnectors()
       .filter((connector) => ids.has(connector.id) && (selected === null || connector.id === selected));
     if (selected !== null && visible.length === 0) return yield* refuse("unknown connector", 404);
-    const activity = operatorActivityContext(context, authz);
+    const activity = routeActivityContext(context, authz);
     const connectors = yield* Effect.forEach(
       visible,
       (connector) => memberConnector(context, authz, registry, connector, pools, activity),
