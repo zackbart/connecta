@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as lexicalCatalog from "../src/catalog.js";
-import { CatalogService } from "../src/catalog-service.js";
+import { CatalogService, flatSearchResult } from "../src/catalog-service.js";
 import { MAX_CATALOG_TOOLS } from "../src/catalog-limits.js";
 import { Effect } from "effect";
 import { runEdge } from "../src/runtime/run.js";
@@ -2708,15 +2708,67 @@ describe("stale listing from a connector's own cache", () => {
       });
       const page = await service.search({ query: "read" });
       expect(page.entries).toHaveLength(6);
-      expect(page.catalogErrors.map((error) => [error.connector, error.code, error.stale])).toEqual(
-        connectors.map(({ id }) => [id, "not_asked", true]),
-      );
+      expect(page.catalogErrors).toEqual([]);
+      expect(page.staleListings?.connectors).toEqual(connectors.map(({ id }) => id));
       expect(listings).toEqual([]);
       openRequest(requestScope).close();
       await Promise.all(tails);
       expect(listings).toEqual(refreshed.map((id) => `${prefix}${id}`));
     },
   );
+
+  it("names 25 connectors it did not ask in one entry under 1 KB, apart from real problems and empty catalogs", async () => {
+    const now = Date.now();
+    const expired = (id: string, tools: ToolDef[]) => ({
+      ...connectorWith({ id, tools: async () => tools }),
+      peekCatalog: async () => ({ tools, fetchedAt: now - 5_000, expiresAt: now - 4_000 }),
+    });
+    const read = (id: string): ToolDef => ({ name: `read_${id}`, annotations: { readOnlyHint: true } });
+    const routine = Array.from({ length: 25 }, (_, index) => `regional_tickets_${index + 10}`);
+    const requestScope = {};
+    const service = new CatalogService(
+      makeRegistry(
+        [
+          expired("empty_notes", []),
+          ...routine.map((id) => expired(id, [read(id)])),
+          connectorWith({
+            id: "signed_out",
+            tools: async () => {
+              throw new ConnectorCallError("auth_required", "Sign in.", { retryable: false });
+            },
+          }),
+        ],
+        { storage: memoryStorage() },
+      ),
+      BASE,
+      { requestScope, defer: () => {} },
+    );
+    try {
+      for (const args of [{ query: "read" }, { query: "read", safety: "approvalRequired" }] as const) {
+        const page = flatSearchResult(await service.search(args));
+        expect(page.staleListings).toEqual({
+          message: expect.stringContaining("Calls still check the live catalog."),
+          connectors: routine,
+        });
+        expect(Buffer.byteLength(JSON.stringify({ staleListings: page.staleListings }))).toBeLessThan(1_000);
+        expect(page.catalogErrors.map((error) => [error.connector, error.code, error.stale])).toEqual([
+          ["signed_out", "auth_required", undefined],
+          ["empty_notes", "not_asked", undefined],
+        ]);
+        expect(page.catalogErrors[1]).toEqual({
+          connector: "empty_notes",
+          code: "not_asked",
+          message:
+            'Connector "empty_notes" was not asked in this search, and its last complete catalog has no tools to list. Calls still check the live catalog. Search with connector "empty_notes" to try it now.',
+          retryable: true,
+        });
+      }
+      const unmatched = await service.search({ query: "zzzz" });
+      expect(unmatched.queryAnalysis?.guidance).toContain("1 connector catalog was unavailable");
+    } finally {
+      openRequest(requestScope).close();
+    }
+  });
 
   it.each([
     { variant: "an unscoped search with a tail and a request", asks: false },
@@ -2748,7 +2800,8 @@ describe("stale listing from a connector's own cache", () => {
       } else {
         const page = await service.search({ query: "read" });
         expect(page.entries.map((entry) => entry.tool.name)).toEqual(["read_crm"]);
-        expect(page.catalogErrors).toEqual(asks ? [] : [expect.objectContaining({ code: "not_asked", stale: true })]);
+        expect(page.catalogErrors).toEqual([]);
+        expect(page.staleListings?.connectors).toEqual(asks ? undefined : ["expired_crm"]);
       }
       expect(listings).toBe(asks ? 1 : 0);
     } finally {

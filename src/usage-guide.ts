@@ -29,7 +29,7 @@ Parse \`format: "text"\` only when documented as JSON. Verify collection roots.
 
 \`connecta.read("resource://id/"+encodeURIComponent(uri))\` returns \`{ contents }\` for advertised URIs.
 
-Search/describe return \`{ tools }\`. Check \`catalogErrors\` and \`absence\`; \`stale: true\` tools use an older catalog, but calls check the live one. Search defaults to TypeScript \`signature\`; text schemas have \`schemaFormat: "text"\` and no .properties.
+Search/describe return \`{ tools }\`. Check \`catalogErrors\` and \`absence\`; \`staleListings\`, \`stale: true\`: older catalogs; proceed, calls check live. Search defaults to TypeScript \`signature\`; text schemas have \`schemaFormat: "text"\` and no .properties.
 A \`readyCalls\` entry is a complete read: \`connecta.call(entry.address, entry.args)\`. Select the exact tool and
 account/environment, inspect its schema, and supply its required keys and types.
 \`accountUnspecified: true\`: no account matched. For a write, use the one the user named, otherwise ask; for a read, choose one or query each.

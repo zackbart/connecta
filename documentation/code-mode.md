@@ -179,9 +179,9 @@ return Promises; `emit` also works without `await`. Every function except
 
 **S1.** Returns the same flat page as `search_tools`
 ([lexical discovery](./meta-tools.md#lexical-discovery) owns ranking,
-`absence`, `queryAnalysis`, `alsoOn`, `readyCalls`, account matching and
-`catalogErrors`). Read `catalogErrors` and any `absence` before selecting a
-tool; when a named account's catalog did not answer, search again with
+`absence`, `queryAnalysis`, `alsoOn`, `readyCalls`, account matching,
+`catalogErrors` and `staleListings`). Read `catalogErrors` and any `absence`
+before selecting a tool; when a named account's catalog did not answer, search again with
 `connector` set to it before calling. Rows omit fields that do not apply, so
 test optional fields first. Rows carry no `annotations`; describe returns
 them. An `S9` shape carries `outputSchemaSource: "observed"`.

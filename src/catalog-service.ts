@@ -610,7 +610,27 @@ interface CatalogSearchFailure extends CatalogFailureDetail {
   ageMs?: number;
 }
 
-function staleCatalogFailure(connector: string, stale: CatalogStaleness): CatalogSearchFailure {
+interface StaleListings {
+  message: string;
+  connectors: string[];
+}
+
+const STALE_LISTINGS_MESSAGE =
+  "Not asked in this search: their tools are listed from each connector's last complete catalog. Calls still check the live catalog. Search with connector set to one of them to ask it now.";
+
+interface StaleCatalog {
+  connector: string;
+  stale: CatalogStaleness;
+  tools: readonly ToolDef[];
+}
+
+const isRoutineStaleListing = ({ stale, tools }: StaleCatalog) => stale.code === NOT_ASKED && tools.length > 0;
+
+function staleCatalogFailure({ connector, stale, tools }: StaleCatalog): CatalogSearchFailure {
+  const reason = stale.code === NOT_ASKED ? "was not asked in this search" : `did not answer discovery (${stale.code})`;
+  const listing = tools.length
+    ? "so its tools are listed from its last complete catalog"
+    : "and its last complete catalog has no tools to list";
   const advice =
     stale.code === "rate_limited" || stale.downstreamWait
       ? `Wait${stale.retryAfterMs === undefined ? "" : ` ${stale.retryAfterMs} ms`} before searching with connector "${connector}".`
@@ -618,14 +638,10 @@ function staleCatalogFailure(connector: string, stale: CatalogStaleness): Catalo
   return {
     connector,
     code: stale.code,
-    message:
-      stale.code === NOT_ASKED
-        ? `Connector "${connector}" was not asked in this search, so its tools are listed from its last complete catalog. Calls still check the live catalog. ${advice}`
-        : `Connector "${connector}" did not answer discovery (${stale.code}), so its tools are listed from its last complete catalog. Calls still check the live catalog. ${advice}`,
+    message: `Connector "${connector}" ${reason}, ${listing}. Calls still check the live catalog. ${advice}`,
     retryable: true,
     ...(stale.retryAfterMs === undefined ? {} : { retryAfterMs: stale.retryAfterMs }),
-    stale: true,
-    ageMs: stale.ageMs,
+    ...(tools.length ? { stale: true as const, ageMs: stale.ageMs } : {}),
   };
 }
 
@@ -677,8 +693,8 @@ function boundedNames(key: "added" | "removed", names: string[]) {
   };
 }
 
-const staleListedText = (count: number) =>
-  `${count} connector catalog${count === 1 ? " is" : "s are"} listed from an older complete catalog; inspect catalogErrors.`;
+const staleListedText = (count: number, fields: string) =>
+  `${count} connector catalog${count === 1 ? " is" : "s are"} listed from an older complete catalog; inspect ${fields}.`;
 
 /** A complete read call search found in offline operation vocabulary. */
 interface CatalogReadyCall {
@@ -701,6 +717,8 @@ export interface CatalogSearchPage {
   readyCalls?: CatalogReadyCall[];
   /** Failures from visible catalogs, with credential failures first. */
   catalogErrors: CatalogSearchFailure[];
+  /** Connectors this search did not ask, whose tools come from a saved catalog. Routine, not a failure. */
+  staleListings?: StaleListings;
   absence?: {
     service: string;
     message: string;
@@ -824,6 +842,12 @@ export const CATALOG_SEARCH_RESULT_SCHEMA: JsonSchema = {
   },
   properties: {
     catalogErrors: { type: "array", items: { allOf: [FAILURE_REF], required: ["connector"] } },
+    staleListings: {
+      type: "object",
+      required: ["message", "connectors"],
+      additionalProperties: false,
+      properties: { message: STRING, connectors: { ...stringListSchema, minItems: 1 } },
+    },
     absence: {
       type: "object",
       required: ["service", "message", "configuredConnectors"],
@@ -2562,19 +2586,33 @@ export class CatalogService {
         return { representedTerms, otherResultTerms, unmatchedTerms };
       };
       const unavailableCatalogs = catalogs.filter(Result.isFailure).length;
-      const staleCatalogs = catalogs.filter(
-        (catalog) => Result.isSuccess(catalog) && catalogStaleness(catalog.success),
-      ).length;
+      const staleCatalogs = catalogs.map((catalog, index): StaleCatalog | undefined => {
+        const stale = Result.isSuccess(catalog) ? catalogStaleness(catalog.success) : undefined;
+        return stale && Result.isSuccess(catalog)
+          ? { connector: connectors[index]!.id, stale, tools: catalog.success }
+          : undefined;
+      });
+      const presentStaleCatalogs = staleCatalogs.filter((catalog) => catalog !== undefined);
+      const routineConnectors = presentStaleCatalogs.filter(isRoutineStaleListing).map(({ connector }) => connector);
       const catalogErrors = (yield* Effect.forEach(
         catalogs,
         (catalog, index) => {
           if (Result.isFailure(catalog))
             return this.catalogFailure(connectors[index]!, catalog.failure).pipe(Effect.map((error) => [error]));
-          const stale = catalogStaleness(catalog.success);
-          return Effect.succeed(stale ? [staleCatalogFailure(connectors[index]!.id, stale)] : []);
+          const stale = staleCatalogs[index];
+          return Effect.succeed(stale && !isRoutineStaleListing(stale) ? [staleCatalogFailure(stale)] : []);
         },
         { concurrency: "unbounded" },
       )).flat();
+      const staleNotice = presentStaleCatalogs.length
+        ? staleListedText(
+            presentStaleCatalogs.length,
+            [
+              ...(routineConnectors.length ? ["staleListings"] : []),
+              ...(presentStaleCatalogs.length > routineConnectors.length ? ["catalogErrors"] : []),
+            ].join(" and "),
+          )
+        : undefined;
       const needsAuth = (error: CatalogSearchFailure) =>
         error.code === "auth_required" ||
         error.code === "downstream_oauth_required" ||
@@ -2681,7 +2719,7 @@ export class CatalogService {
             (unavailableCatalogs
               ? ` ${unavailableCatalogs} connector catalog${unavailableCatalogs === 1 ? " was" : "s were"} unavailable; inspect catalogErrors.`
               : "") +
-            (staleCatalogs ? ` ${staleListedText(staleCatalogs)}` : "") +
+            (staleNotice ? ` ${staleNotice}` : "") +
             filterRecovery;
       const unknownConnectorGuidance =
         args.connector && !scopedConnector
@@ -2707,7 +2745,7 @@ export class CatalogService {
             : "The query contained no searchable lexical terms. Use 2–4 ASCII action/object terms, or browse with an empty query.";
         }
         if (queryTerms.length === 0) {
-          if (unavailableCatalogs === 0) return staleCatalogs ? staleListedText(staleCatalogs) : undefined;
+          if (unavailableCatalogs === 0) return staleNotice;
           return scopedConnector
             ? `Connector "${scopedConnector.id}" could not be browsed because its catalog was unavailable. Inspect catalogError for the typed reason and recovery detail.`
             : `${unavailableCatalogs} connector catalog${unavailableCatalogs === 1 ? " was" : "s were"} unavailable, so this browse is incomplete. Inspect catalogErrors for the typed reasons and recovery actions.`;
@@ -2727,8 +2765,8 @@ export class CatalogService {
               [identityGuidance, apiSearchGuidance].filter(Boolean).join(" ") +
               (apiSearchGuidance ? "" : filterRecovery)
             );
-          if (unavailableCatalogs === 0 && staleCatalogs)
-            return `No matching ${safetyLabel}capability was found. ${staleListedText(staleCatalogs)} Refine terms, scope by connector, or browse with an empty query.${filterRecovery}`;
+          if (unavailableCatalogs === 0 && staleNotice)
+            return `No matching ${safetyLabel}capability was found. ${staleNotice} Refine terms, scope by connector, or browse with an empty query.${filterRecovery}`;
           return unavailableCatalogs === 0
             ? `No ${safetyLabel}tool matched these terms. Try other terms, scope by connector, or browse with an empty query.${filterRecovery}`
             : `No matching ${safetyLabel}capability was found in the catalogs that answered; ${unavailableCatalogs} connector catalog${unavailableCatalogs === 1 ? " was" : "s were"} unavailable. Refine terms, scope by connector, or browse with an empty query.${filterRecovery}`;
@@ -2747,6 +2785,9 @@ export class CatalogService {
         const { representedTerms, otherResultTerms, unmatchedTerms } = termsOnPage(pageMatches.slice(0, count));
         return {
           catalogErrors,
+          ...(routineConnectors.length
+            ? { staleListings: { message: STALE_LISTINGS_MESSAGE, connectors: routineConnectors } }
+            : {}),
           ...(absence ? { absence } : {}),
           entries: entries.slice(0, count),
           ...(readyCalls.length ? { readyCalls } : {}),
@@ -3051,6 +3092,7 @@ export function flatSearchResult(page: CatalogSearchPage): CatalogSearchResult {
   }
   return {
     catalogErrors: page.catalogErrors,
+    ...(page.staleListings ? { staleListings: page.staleListings } : {}),
     ...(page.absence ? { absence: page.absence } : {}),
     tools: page.entries.map((entry) => entry.tool),
     ...(page.readyCalls ? { readyCalls: page.readyCalls.map((ready) => ready.call) } : {}),

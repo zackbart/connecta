@@ -1055,8 +1055,8 @@ Only `catalogErrors`, `tools`, `total`, `offset`, `limit` and `hasMore` are
 always present. Optional fields (`alsoOn`, `accountUnspecified`,
 `namedAccountUnavailable`, `descriptionTruncated`, schemas, `signature`,
 `outputSchemaSource`, schema keys, `callable`, `guideRequired`, `connectors`,
-`nextOffset`, `matchMode`, `absence`, `queryAnalysis`, `readyCalls`) are
-omitted, never `null`. Rows carry the address, served `classification` and no
+`nextOffset`, `matchMode`, `staleListings`, `absence`, `queryAnalysis`,
+`readyCalls`) are omitted, never `null`. Rows carry the address, served `classification` and no
 `annotations`; describe returns annotations. `connectors` holds facts shared by
 a connector's rows once per page. `schemaFormat` is `"json"` for JSON Schema and
 `"text"` for compact strings and signatures.
@@ -1095,21 +1095,15 @@ calls and a credential Test report the failure.
 When a connector does not answer an unscoped search (timeout, a recent skip,
 the budget, `unavailable`, `rate_limited` or a retryable failure), the search
 lists that connector's last complete catalog for the same owner, credential and
-catalog generation, up to 24 hours past its expiry. Its `catalogErrors` entry
-then adds `stale: true` and `ageMs`, the milliseconds since the downstream last
-confirmed that catalog. An entry without `stale` lists no tools
-for that connector.
+catalog generation, up to 24 hours past its expiry, and reports it:
 
-```json
-{
-  "connector": "tickets",
-  "code": "timeout",
-  "message": "Connector \"tickets\" did not answer discovery (timeout), so its tools are listed from its last complete catalog. Calls still check the live catalog. Search with connector \"tickets\" to try it now.",
-  "retryable": true,
-  "stale": true,
-  "ageMs": 412000
-}
-```
+- `staleListings` `{ message, connectors }` names every connector the search
+  did not ask (expired catalog, refresh under way or budget spent). It is
+  routine, not a gap; a row is stale if its connector is listed. One whose
+  saved catalog has no tools keeps a full `not_asked` entry instead.
+- Any other reason keeps its `catalogErrors` entry, with `stale: true` and
+  `ageMs`, the milliseconds since the downstream last confirmed that catalog.
+  An entry without `stale` lists no tools.
 
 A stale listing grants no dispatch authority: calls, scoped search and
 describe use ordinary catalog resolution, so removals and reclassifications
