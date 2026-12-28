@@ -202,7 +202,9 @@ describe("QuickJS pool child process", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(child.kills).toEqual([]);
     watch(100);
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(449);
+    expect(child.kills).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
     expect(await pending).toEqual({ result: undefined, error: "Execution exceeded the 250ms guest CPU budget." });
     expect(child.kills).toHaveLength(1);
     behaviour = "succeed";

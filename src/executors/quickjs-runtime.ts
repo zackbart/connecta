@@ -15,9 +15,31 @@ export interface QuickJsRuntimeOptions {
   maxStackSizeBytes: number;
 }
 
-/** Load and compile the shared QuickJS WASM module before a run budget starts. */
+const ENGINE_WARM_UP = `async () => {
+  const { rows } = await engine.rows();
+  const copy = JSON.parse(JSON.stringify(rows.map((row) => ({ ...row, text: row.text.replace(/x/g, "y") }))));
+  try {
+    throw new TypeError(copy.map((row) => row.text).join(""));
+  } catch (error) {
+    return { length: error.message.length, copy };
+  }
+}`;
+
+/** Load the shared QuickJS WASM module and run it once, so its lazy compilation is over before a run budget starts. */
 export async function prepareQuickJs(): Promise<void> {
-  await getQuickJS();
+  const rows = Array.from({ length: 200 }, (_, index) => ({ index, text: "x".repeat(80) }));
+  const { tornDown } = await executeQuickJs(
+    ENGINE_WARM_UP,
+    [{ name: "engine", fns: { rows: async () => ({ rows }) } }],
+    { timeoutMs: 5_000, cpuTimeMs: 5_000, memoryLimitBytes: 4 * 1024 * 1024, maxStackSizeBytes: 128 * 1024 },
+  );
+  await tornDown;
+}
+
+function guestClockMs(): number {
+  if (typeof process.threadCpuUsage !== "function") return Date.now();
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1_000;
 }
 
 const MAX_LOG_ENTRIES = 200;
@@ -264,7 +286,8 @@ export interface QuickJsExecutionResult extends ExecuteResult {
 
 /**
  * Execute one program inside the child. Wall time includes host waits; guest
- * CPU accrues only while the runtime synchronously drives QuickJS (evaluating
+ * CPU is this thread's own CPU time (elapsed time before Node 22.19) and
+ * accrues only while the runtime synchronously drives QuickJS (evaluating
  * code, running pending jobs, calling a guest function, dumping a guest value
  * or delivering a failed host call), so a slow downstream does not consume the
  * short CPU budget. A run whose CPU or wall budget is spent never returns a
@@ -300,12 +323,12 @@ export async function executeQuickJs(
       watchGuest?.(Math.max(0, cpuTimeMs - cpuUsedMs));
       watched = true;
     }
-    segmentStarted = Date.now();
+    segmentStarted = guestClockMs();
     inGuest = true;
     try {
       return operation();
     } finally {
-      cpuUsedMs += Date.now() - segmentStarted;
+      cpuUsedMs += guestClockMs() - segmentStarted;
       inGuest = false;
     }
   };
@@ -314,7 +337,7 @@ export async function executeQuickJs(
   ctx.runtime.setInterruptHandler(() => {
     if (!inGuest) return false;
     wallInterrupted = Date.now() >= deadline;
-    cpuInterrupted = cpuUsedMs + (Date.now() - segmentStarted) >= cpuTimeMs;
+    cpuInterrupted = cpuUsedMs + (guestClockMs() - segmentStarted) >= cpuTimeMs;
     return wallInterrupted || cpuInterrupted;
   });
 

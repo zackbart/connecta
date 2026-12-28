@@ -41,8 +41,9 @@ export interface QuickJsExecutorOptions {
    */
   timeoutMs?: number;
   /**
-   * Cumulative time spent synchronously driving guest JavaScript. Host waits do
-   * not consume it. Default 250ms.
+   * Cumulative CPU time spent synchronously driving guest JavaScript. Waits for
+   * the host or for a processor core do not consume it; before Node 22.19 a wait
+   * for a core does. Default 250ms.
    */
   cpuTimeMs?: number;
   /** Guest heap limit per child execution. Default 64 MiB. */
@@ -101,6 +102,7 @@ const DEFAULT_CONCURRENCY = 1;
 const DEFAULT_MAX_QUEUE_SIZE = 32;
 const DEFAULT_QUEUE_TIMEOUT_MS = 5_000;
 const CHILD_EXIT_GRACE_MS = 250;
+const GUEST_WAIT_FOR_CORE_FACTOR = 4;
 const CHILD_STARTUP_TIMEOUT_MS = 10_000;
 const CHILD_KILL_GRACE_MS = 1_000;
 const MAX_CHILD_STDERR_BYTES = 8 * 1024;
@@ -593,7 +595,7 @@ class QuickJsChildPool implements AdmittingExecutor {
             });
             this.recycle(slot);
           },
-          Math.min(2_147_483_647, message.remainingMs + 50),
+          Math.min(2_147_483_647, message.remainingMs * GUEST_WAIT_FOR_CORE_FACTOR + 50),
         );
       }
       return;
