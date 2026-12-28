@@ -2483,6 +2483,17 @@ describe("request budgets", () => {
     await d.measure("unscoped search, warm", search);
   });
 
+  it("an unscoped search reads each OAuth grant beside the others and again only behind its fences", async () => {
+    const d = await production();
+    const app = d.build();
+    const search = () => d.tool(app, "search_tools", { query: "echo text" });
+    await search();
+    await d.settle();
+    d.d1.reset();
+    expect(await search()).toContain("oauth.echo");
+    expect(d.d1.count.log.filter((line) => line.includes("conn:oauth:oauth:grant"))).toHaveLength(2);
+  });
+
   it("an unscoped search over expired catalogs, warm", async () => {
     const d = await production();
     const app = d.build();

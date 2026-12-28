@@ -190,7 +190,10 @@ export class KvOAuthProvider implements OAuthClientProvider {
    * reads a flow makes, it never seals a plaintext record in place, binds an
    * epoch, records what it handed out, refreshes or discovers (INV-10).
    */
-  declare peekGrant: (supplied?: SuppliedGrant) => Promise<{
+  declare peekGrant: (
+    supplied?: SuppliedGrant,
+    read?: () => Promise<string | null>,
+  ) => Promise<{
     epoch: string;
     tokens?: OAuthTokens;
     issuer?: string;

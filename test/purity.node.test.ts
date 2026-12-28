@@ -438,6 +438,7 @@ describe("request read memo consumers", { timeout: 30_000 }, () => {
     "catalog-service.ts": ["requestReads"],
     "connector-status.ts": ["requestReads"],
     "connectors/negotiation-cache.ts": ["viewReads"],
+    "connectors/remote-mcp/connection.ts": ["requestReads"],
     "credential-reads.ts": ["RequestReads"],
     "credentials.ts": ["RequestReads", "registerCredentialReads"],
     "registry.ts": ["readStoredCredential", "requestReads"],

@@ -258,7 +258,13 @@ export const grantStoreMethods = {
       }.bind(this),
     ).pipe(Effect.catch(() => Effect.succeed(false)));
   },
-  peekGrant: function (this: KvOAuthProvider, supplied?: SuppliedGrant) {
+  peekGrant: function (
+    this: KvOAuthProvider,
+    supplied?: SuppliedGrant,
+    read: () => Promise<string | null> = authMethod(
+      () => authStorage(this.storage, "get", [GRANT]) as Effect.Effect<string | null, unknown>,
+    ),
+  ) {
     return authFlow<{
       epoch: string;
       tokens?: OAuthTokens;
@@ -267,11 +273,7 @@ export const grantStoreMethods = {
       observation?: GrantObservation;
     }>(
       function* (this: KvOAuthProvider) {
-        const raw = supplied
-          ? supplied.raw
-          : ((yield authInvoke(this, "wait", [
-              authMethod(() => authStorage(this.storage, "get", [GRANT]) as Effect.Effect<string | null, unknown>),
-            ])) as string | null);
+        const raw = supplied ? supplied.raw : ((yield authInvoke(this, "wait", [read])) as string | null);
         const grant = (yield authInvoke(this, "openGrant", [raw])) as Grant;
         return {
           epoch: grant.epoch,
