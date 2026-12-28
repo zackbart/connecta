@@ -13,6 +13,7 @@ import {
   isDownloadToken,
   openDownloadBody,
   PagingRequiredError,
+  SelectionBusyError,
   startDownload,
   type DownloadBody,
   type DownloadCaller,
@@ -28,7 +29,7 @@ import { agentEndpointPool, isAgentPath } from "./agent-path.js";
 import { endpointScope, scopeForCaller, type RouteContext } from "./shared.js";
 
 const TRANSFER_MS = 120_000;
-const BUSY_LINK_RETRY_MS = 5_000;
+const BUSY_RETRY_MS = 5_000;
 
 const SAFE_HEADERS = {
   "Cache-Control": "no-store",
@@ -98,9 +99,11 @@ async function download(context: RouteContext, token: string): Promise<Response>
   );
   let streaming = false;
   let record: DownloadRecorder | undefined;
+  let started: StartedDownload | undefined;
   try {
-    const started = await admitStart(context, token, transfer);
-    if (started instanceof Response) return started;
+    const admitted = await admitStart(context, token, transfer);
+    if (admitted instanceof Response) return admitted;
+    started = admitted;
     const { link } = started;
     record = recordDownload(context, link.caller);
     const current = await currentView(context, link.caller);
@@ -118,7 +121,13 @@ async function download(context: RouteContext, token: string): Promise<Response>
       },
     });
   } catch (error) {
-    record?.(Promise.resolve(ended("unavailable")));
+    const cancelled = context.request.signal.aborted;
+    record?.(Promise.resolve(ended(cancelled ? "cancelled" : "unavailable")));
+    if (cancelled) return unavailable();
+    if (error instanceof SelectionBusyError) {
+      await started?.returnStart().catch(() => {});
+      return unavailable(BUSY_RETRY_MS);
+    }
     logFailure(opts.config.logger, "result download failed", failureRecord({}, error));
     return unavailable();
   } finally {
@@ -172,7 +181,7 @@ async function admitStart(
   transfer.onEnd(() => lease.release());
   const started = await startDownload(opts.config.storage, token, transfer.deadlineMs);
   if (started === undefined) return missing();
-  if (started === "busy") return unavailable(BUSY_LINK_RETRY_MS);
+  if (started === "busy") return unavailable(BUSY_RETRY_MS);
   transfer.onEnd(() => {
     const released = started.release().catch(() => {});
     defer?.(released);

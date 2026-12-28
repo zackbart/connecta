@@ -39,8 +39,10 @@ string is stored as JSON, so a bare string arrives in quotes unless `field` is
 `base64` decodes exactly one unbroken value, standard or URL-safe. Line breaks,
 a `data:` prefix or text around it are refused with `invalid_args`: download the
 value without `base64` and decode the file. Selecting or decoding needs the
-whole result in memory, so it is refused for a result over 16 MiB, and answers
-`unavailable` with `retryable: true` while other downloads use that memory.
+whole result in memory. So does a whole download when Connecta must
+[check it against a credential](#contract). Both are refused for a result over
+16 MiB. While other downloads use that memory, asking for a link answers
+`unavailable` with `retryable: true`, and `curl` gets a 503 to retry.
 
 | Error code               | What to do                                                                   |
 | ------------------------ | ---------------------------------------------------------------------------- |
@@ -72,6 +74,9 @@ list tools. Deployments that leave it off list no tool and serve no route.
 - A result must fit `results.maxStashBytes`, 8 MiB of stored base64 by default,
   shared by every caller. That is about 6 MB of result, or a 4.5 MB file that a
   tool returned as base64. Raise it for larger files.
+- On Workers, plan for results of about 3 MB until you have tried your largest
+  file. An isolate has 128 MB of memory, and checking one 6 MB base64 value for
+  credentials needed about 220 MB in a Node test; 3 MB needed about 113 MB.
 - Let `GET /download/*` through every proxy that asks for a sign-in, and only
   that path. Do not cache it.
 - The token is in the URL path. Keep `/download/*` out of access logs, or keep
@@ -91,7 +96,8 @@ list tools. Deployments that leave it off list no tool and serve no route.
   [other public paths](./auth.md#authentication-capacity-and-ingress-limiting).
 - A client's sandbox needs network access to the host in `publicUrl`.
 
-To turn it off, remove the option and redeploy. Every link stops at once.
+To turn it off, remove the option and redeploy. No link starts a
+transfer after that; one already running can go on for up to two minutes.
 
 ## Behind Cloudflare Access
 
@@ -134,7 +140,9 @@ no tool call, no credential. The caller's identity is not in it.
   look for `download` rows the caller did not make.
 - To stop agent links early, rotate or revoke the agent's token, or remove its
   pool membership or the connector. A person's link stops when their pool
-  membership or the connector goes; signing out does not stop it.
+  membership or the connector goes; signing out does not stop it. Access is
+  checked when a transfer starts, so one already running can go on for up to two
+  minutes.
 - A link made with a Vercel workload token stops when the agent is no longer
   declared or pooled, not when that short-lived token expires.
 
@@ -175,7 +183,8 @@ short file.
 **Requests.** `GET` only. Every other method answers 405, and a request marked
 as a prefetch answers 404; neither uses the link. Unknown, malformed, used,
 expired and revoked links get the same 404. 503 means capacity or storage is
-unavailable, with `Retry-After` when known.
+unavailable, with `Retry-After` when known. A 503 for lack of memory carries
+`Retry-After: 5` and gives its start back, up to 24 times per link.
 
 **Response.** `application/octet-stream` as an attachment named `result.txt`,
 or `result.bin` when decoded, with `X-Content-Type-Options: nosniff`,

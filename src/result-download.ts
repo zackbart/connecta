@@ -16,6 +16,7 @@ const TOKEN_BYTES = 32;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const MAX_STARTS = 5;
 const MAX_ACTIVE_TRANSFERS = 2;
+const MAX_RETURNED_STARTS = 24;
 const CLAIM_ATTEMPTS = 8;
 const SLICE_BYTES = 64 * 1024;
 const SELECTION_BUDGET_BYTES = 16 * 1024 * 1024;
@@ -45,6 +46,7 @@ export interface ResultLink extends DownloadSelection {
   readonly resultId: string;
   readonly bytes: number;
   readonly starts: number;
+  readonly returned: number;
   readonly active: readonly TransferLease[];
   readonly expiresAtMs: number;
   readonly resultExpiresAtMs: number;
@@ -210,10 +212,10 @@ export function linkExpiry(binding: ResultBinding, now: number): number {
 
 export async function issueResultLink(
   storage: KVStorage,
-  link: Omit<ResultLink, "version" | "starts" | "active">,
+  link: Omit<ResultLink, "version" | "starts" | "returned" | "active">,
 ): Promise<string> {
   const token = encodeBase64url(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)));
-  const record: ResultLink = { version: 1, starts: 0, active: [], ...link };
+  const record: ResultLink = { version: 1, starts: 0, returned: 0, active: [], ...link };
   await storage.set(resultLinkKeys.link(await sha256Hex(token)), JSON.stringify(record), {
     expiresAtMs: link.expiresAtMs,
   });
@@ -224,6 +226,8 @@ export interface StartedDownload {
   readonly link: ResultLink;
   finish(): Promise<boolean>;
   release(): Promise<void>;
+  /** Releases a transfer that read nothing and gives its start back, a bounded number of times per link. */
+  returnStart(): Promise<void>;
 }
 
 /** The revision of the agent token this caller holds; undefined for every other credential, null once it is not issued. */
@@ -262,19 +266,27 @@ export async function startDownload(
       return {
         link,
         finish: () => consumeLink(storage, key),
-        release: () => releaseLease(storage, key, lease.id),
+        release: () => releaseLease(storage, key, lease.id, false),
+        returnStart: () => releaseLease(storage, key, lease.id, true),
       };
   }
   throw new Error("The download link is busy.");
 }
 
-async function releaseLease(storage: KVStorage, key: string, id: string): Promise<void> {
+async function releaseLease(storage: KVStorage, key: string, id: string, unused: boolean): Promise<void> {
   for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
     const raw = await storage.get(key);
     if (raw === null) return;
     const link = JSON.parse(raw) as ResultLink;
     const active = link.active.filter((lease) => lease.id !== id);
-    const released = JSON.stringify({ ...link, active } satisfies ResultLink);
+    if (active.length === link.active.length) return;
+    const released = JSON.stringify({
+      ...link,
+      ...(unused && link.returned < MAX_RETURNED_STARTS
+        ? { starts: link.starts - 1, returned: link.returned + 1 }
+        : {}),
+      active,
+    } satisfies ResultLink);
     if (await storage.compareAndSet(key, raw, released, { expiresAtMs: link.resultExpiresAtMs })) return;
   }
 }
