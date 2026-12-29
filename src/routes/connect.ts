@@ -1,4 +1,4 @@
-import { returnToApp } from "../app-origin.js";
+import { configuredAppOrigins, returnToApp } from "../app-origin.js";
 import { catalogOwnerPartition } from "../catalog-policy.js";
 import { forgetSignInSkips } from "../discovery-health.js";
 import { ConnectorCallError } from "../errors.js";
@@ -191,7 +191,8 @@ async function connect(context: RouteContext): Promise<Response> {
                   target = new URL(started.authorizationUrl);
                 } catch {}
                 if (target && ["https:", "http:"].includes(target.protocol) && !target.username && !target.password) {
-                  await registry.bindOAuthHandoff(id, target.href, undefined, handoff.returnTo);
+                  const noReturn = configuredAppOrigins(opts.config.auth).length > 0 ? null : undefined;
+                  await registry.bindOAuthHandoff(id, target.href, undefined, handoff.returnTo ?? noReturn);
                 } else {
                   return { ...started, authorizationUrl: undefined };
                 }

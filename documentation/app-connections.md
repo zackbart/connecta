@@ -11,7 +11,8 @@ deployment needs `operatorUi()`, a [vault](./auth.md#connect-a-shared-credential
 and at least one [`authScope: "personal"`](./auth.md#shared-and-personal-auth)
 connector in the person's pool.
 
-1. List the app's exact origin. It must be HTTPS, or HTTP on loopback:
+1. List the app's exact origin, never the deployment's own. It must be HTTPS,
+   or HTTP on loopback:
 
    ```ts
    clerkAuth({ publishableKey, secretKey,
@@ -41,14 +42,17 @@ their own personal connectors too, with `pools: []`. Both kinds of person get
 the private 404 or 403 the member page would give them.
 
 From an app origin, a shared connector answers 403 even to a maintainer, and
-every other operator route refuses the app's session with 401. Requests
-without the listed `Origin` and an explicit Bearer follow the ordinary
-same-origin rules.
+every other operator route refuses the app's session with 401. That refusal
+reads the session's `azp`, which Clerk sets on every browser session; a token
+minted without one through Clerk's Backend API is not an app session and
+follows [the ordinary rules](./auth.md). So do requests without the listed
+`Origin` and an explicit Bearer: a cross-origin one is 403.
 
 ## Returning to the app
 
-`return_to` must be an absolute URL, without a fragment or credentials, on the
-origin sending the request, and at most 1,024 characters; anything else is 400. It is signed into the connect link and checked again against `appOrigins`
+`return_to` must be an absolute HTTP(S) URL, without a fragment or credentials,
+on the origin sending the request, and at most 1,024 characters once
+normalized; anything else is 400. It is signed into the connect link and checked again against `appOrigins`
 when the link is used and when consent ends.
 
 Consent still passes through the deployment's `/connect/<id>` and

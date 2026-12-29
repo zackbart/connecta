@@ -538,6 +538,7 @@ describe("clerkAuth inbound auth", () => {
       ["https://*.example.com/x"],
       ["null"],
       ["https://app.example.com", "https://app.example.com"],
+      [new URL(BASE).origin],
     ])("refuses the app origins %s", (...appOrigins) => {
       expect(() => clerkAuth({ publishableKey, secretKey: "sk_test_fake", publicUrl: BASE, appOrigins })).toThrow(
         "appOrigins",

@@ -29,6 +29,7 @@ import type { AccessTokensModule, ActivityModule, OperatorSurface } from "./modu
 import { memoryStorage } from "./storage/memory.js";
 import { skillSourceDefinition } from "./skill-source-seam.js";
 import type { SkillSource } from "./skill-sources.js";
+import { configuredAppOrigins } from "./app-origin.js";
 import type { Connector, Executor, InboundAuth, KVStorage, Logger } from "./types.js";
 import { CONNECTA_VERSION } from "./version.js";
 import { quotedForLogLine } from "./tool-name.js";
@@ -849,6 +850,11 @@ function assertCoherent(config: Parsed): void {
     throw new ConfigError(
       "ConnectaConfig.publicUrl is required with clerkAuth, which checks tokens and sessions against it: " +
         "set it, or clerkAuth({ publicUrl }), to this deployment's URL, http://localhost:<port> for local development.",
+    );
+  }
+  if (config.publicUrl && configuredAppOrigins(config.auth).includes(new URL(config.publicUrl).origin)) {
+    throw new ConfigError(
+      "clerkAuth `appOrigins` must not list this deployment's own publicUrl: its pages would lose their shared connections.",
     );
   }
 }

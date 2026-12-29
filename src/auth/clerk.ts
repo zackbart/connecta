@@ -130,10 +130,13 @@ function fapiUrl(publishableKey: string): string {
   return `https://${domain}`;
 }
 
-function validatedAppOrigins(origins: ClerkAuthOptions["appOrigins"]): readonly string[] {
+function validatedAppOrigins({ appOrigins: origins, publicUrl }: ClerkAuthOptions): readonly string[] {
   if (origins === undefined) return [];
   if (!Array.isArray(origins) || !origins.every(isAppOrigin) || new Set(origins).size !== origins.length) {
     throw new Error("clerkAuth: `appOrigins` must be distinct exact HTTPS origins, or HTTP on loopback.");
+  }
+  if (publicUrl !== undefined && origins.includes(new URL(publicUrl).origin)) {
+    throw new Error("clerkAuth: `appOrigins` must not list this deployment's own `publicUrl`.");
   }
   return [...origins];
 }
@@ -626,7 +629,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   const inFlightActivityLabelIds = new Set<string>();
   let activeActivityLabelLookups = 0;
 
-  const appOrigins = validatedAppOrigins(opts.appOrigins);
+  const appOrigins = validatedAppOrigins(opts);
   const resolveBase = (baseUrl: string) => opts.publicUrl ?? baseUrl;
 
   const cacheActivityLabel = (userId: string, label: string | undefined): void => {

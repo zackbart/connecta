@@ -1,4 +1,4 @@
-import { appRequestOrigin, configuredAppOrigins, isReturnUrl } from "../app-origin.js";
+import { appRequestOrigin, configuredAppOrigins, returnUrl } from "../app-origin.js";
 import { OAuthRevocationError } from "../auth/downstream-revocation.js";
 import { Effect, Result } from "effect";
 import { closeScope } from "../runtime/connector-scope.js";
@@ -49,8 +49,9 @@ function oauthManagementRequest(context: RouteContext, connectorId: string): Eff
     }
 
     if (!disconnecting) {
-      const returnTo = context.url.searchParams.get("return_to") ?? undefined;
-      if (returnTo !== undefined && !(appOrigin && isReturnUrl(returnTo, [appOrigin]))) {
+      const requested = context.url.searchParams.get("return_to");
+      const returnTo = appOrigin ? returnUrl(requested, [appOrigin]) : undefined;
+      if (requested !== null && !returnTo) {
         return yield* refuse("return_to must be a page of the app sending this request", 400);
       }
       const unavailable = oauthConnectUnavailable(opts);

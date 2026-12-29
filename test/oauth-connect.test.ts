@@ -42,7 +42,12 @@ function setup(
     ui?: boolean;
     sibling?: boolean;
     appOrigins?: readonly string[];
-    hooks?: Partial<Pick<Connector, "verifyCallbackIssuer" | "verifyCallbackParameters" | "consumeAuthError">>;
+    hooks?: Partial<
+      Pick<
+        Connector,
+        "verifyCallbackIssuer" | "verifyCallbackParameters" | "consumeAuthError" | "credential" | "testCredential"
+      >
+    >;
     warnings?: string[];
   } = {},
 ) {
@@ -1206,10 +1211,33 @@ describe("connections managed from a trusted app origin", () => {
     "javascript:alert(1)",
     "/team",
     `${APP}/#fragment`,
+    `blob:${APP}/page`,
     `${APP}/${"a".repeat(1100)}`,
   ])("refuses to return to %s", async (returnTo) => {
     const response = await appFlow().app.fetch(new Request(connect(returnTo), fromApp("bob", "POST")));
     expect(response.status).toBe(400);
+  });
+
+  it("returns to the normalized form of an unencoded page", async () => {
+    const flow = appFlow();
+    const response = await flow.app.fetch(new Request(connect(APP), fromApp("bob", "POST")));
+    const { authorizationUrl } = (await response.json()) as { authorizationUrl: string };
+    await flow.browser(authorizationUrl, "bob");
+    expect(landing(await flow.callback("bob"))).toMatchObject({ page: `${APP}/`, connection_result: "connected" });
+  });
+
+  it("keeps a flow restarted on Connecta's own page out of the app, though the provider reuses the state", async () => {
+    const flow = appFlow();
+    const startAuth = flow.startAuth.getMockImplementation()!;
+    let pending: ReturnType<typeof startAuth> | undefined;
+    flow.startAuth.mockImplementation((...args) => (pending ??= startAuth(...args)));
+    const abandoned = await flow.browser(await started(flow), "bob");
+    const own = await flow.app.fetch(new Request(connect(), fromApp("bob", "POST", BASE)));
+    const again = await flow.browser(((await own.json()) as { authorizationUrl: string }).authorizationUrl, "bob");
+    expect(again.headers.get("Location")).toBe(abandoned.headers.get("Location"));
+    const finished = await flow.callback("bob");
+    expect(finished.status).toBe(200);
+    expect(finished.headers.get("Location")).toBeNull();
   });
 
   it("refuses a return page to Connecta's own pages and a link whose app is no longer trusted", async () => {
@@ -1231,6 +1259,31 @@ describe("connections managed from a trusted app origin", () => {
     }
   });
 
+  it.each([
+    { authScope: "personal" as const, saved: 200, tested: 200, cleared: 204 },
+    { authScope: "shared" as const, saved: 403, tested: 403, cleared: 403 },
+  ])("INV-4: a maintainer's app session on a $authScope credential", async ({ authScope, ...expected }) => {
+    const flow = appFlow(authScope, {
+      hooks: { credential: { label: "Key" }, testCredential: async () => ({ ok: true }) },
+    });
+    const send = async (method: string, path = "", body?: unknown) => {
+      const request = fromApp("alice", method);
+      const response = await flow.app.fetch(
+        new Request(`${BASE}/ui/credentials/service${path}`, {
+          method,
+          headers: { ...request.headers, "Content-Type": "application/json" },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+      );
+      return response.status;
+    };
+    expect({
+      saved: await send("PUT", "", { value: "app-credential-value" }),
+      tested: await send("POST", "/test"),
+      cleared: await send("DELETE"),
+    }).toEqual(expected);
+  });
+
   it("INV-4: an unlisted origin and a cookie session from the app change nothing", async () => {
     const flow = appFlow();
     const foreign = await flow.app.fetch(new Request(connect(), fromApp("bob", "POST", "https://evil.example.test")));
@@ -1240,6 +1293,11 @@ describe("connections managed from a trusted app origin", () => {
       new Request(connect(), { method: "POST", headers: { Origin: APP, Cookie: "__session=bob" } }),
     );
     expect(cookie.status).toBe(403);
+    const list = (headers: Record<string, string>) =>
+      flow.app.fetch(new Request(`${BASE}/ui/api/connections`, { headers }));
+    expect((await list({ Origin: APP, Cookie: "__session=bob" })).status).toBe(403);
+    expect((await list({ Origin: "https://evil.example.test", Authorization: "Bearer bob" })).status).toBe(403);
+    expect((await list({ Cookie: "__session=bob" })).status).toBe(200);
   });
 
   it("answers preflight and grants CORS on the connection routes only", async () => {

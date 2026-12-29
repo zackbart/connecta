@@ -1,3 +1,4 @@
+import { appRequestOrigin, configuredAppOrigins } from "../app-origin.js";
 import { accountRestrictionOf } from "../oauth-account.js";
 import { storedAuthObservation } from "../auth/stored-observation.js";
 import { agentDescriptions } from "../agent-description.js";
@@ -56,6 +57,7 @@ import {
   privateJson,
   readsActivity,
   type RouteContext,
+  isSameOrigin,
 } from "./shared.js";
 
 const cachedMaintainers = new WeakSet<RouteContext>();
@@ -902,8 +904,15 @@ function configRead(context: RouteContext): Effect.Effect<Response, Answer> {
 }
 
 function connectionsRead(context: RouteContext): Effect.Effect<Response, Answer> {
-  const { opts } = context;
+  const { opts, request } = context;
   return Effect.gen(function* () {
+    if (
+      request.headers.has("origin") &&
+      !isSameOrigin(request, context.baseUrl) &&
+      !appRequestOrigin(request, configuredAppOrigins(opts.config.auth))
+    ) {
+      return yield* refuse("same-origin request required", 403);
+    }
     const authz = yield* authorizedPerson(context, "connection management");
     const registry = yield* managementRegistry(context, authz);
     const pools = memberPools(context, authz);

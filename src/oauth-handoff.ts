@@ -1,4 +1,4 @@
-import { configuredAppOrigins, isReturnUrl } from "./app-origin.js";
+import { configuredAppOrigins, returnUrl } from "./app-origin.js";
 import { decodeBase64url, encodeBase64url, sha256Hex } from "./bytes.js";
 import { upwardStep } from "./upward.js";
 import { authCall, authInvoke, authFlow, authStorage, authValue, registerAuth } from "./auth/native.js";
@@ -387,7 +387,7 @@ function* signedHandoff(opts: ServerOptions, baseUrl: string, connectorId: strin
       (typeof h.flow !== "string" || !/^[a-f0-9-]{36}$/.test(h.flow) || h.flow === h.nonce || !h.force)
     )
       return null;
-    if (h.returnTo !== undefined && !isReturnUrl(h.returnTo, configuredAppOrigins(opts.config.auth))) return null;
+    if (h.returnTo !== undefined && !returnUrl(h.returnTo, configuredAppOrigins(opts.config.auth))) return null;
     return h;
   } catch {
     return null;

@@ -32,13 +32,16 @@ export function appRequestOrigin(request: Request, origins: readonly string[]): 
   return authorizationCredential(request).kind === "bearer" ? namedAppOrigin(request, origins) : undefined;
 }
 
-export function isReturnUrl(value: unknown, origins: readonly string[]): value is string {
-  if (typeof value !== "string" || value.length > MAX_RETURN_URL_LENGTH) return false;
+/** The normalized return URL, or undefined unless it is a page on one of `origins`. */
+export function returnUrl(value: unknown, origins: readonly string[]): string | undefined {
+  if (typeof value !== "string" || value.length > MAX_RETURN_URL_LENGTH) return undefined;
   try {
     const url = new URL(value);
-    return url.href === value && !url.username && !url.password && !url.hash && origins.includes(url.origin);
+    const page = url.protocol === "https:" || url.protocol === "http:";
+    if (!page || url.username || url.password || url.hash || !origins.includes(url.origin)) return undefined;
+    return url.href.length > MAX_RETURN_URL_LENGTH ? undefined : url.href;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

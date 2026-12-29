@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { configuredAppOrigins, isReturnUrl, returnToApp } from "../app-origin.js";
+import { configuredAppOrigins, returnToApp, returnUrl } from "../app-origin.js";
 import { htmlSecurityHeaders } from "../html-security.js";
 import { authorizationCredential } from "../inbound-credential.js";
 import { closeConnectorScope } from "../connector-scope.js";
@@ -146,7 +146,7 @@ async function finishOAuthCallback(context: RouteContext): Promise<Response> {
     await equalizeRefusalCost(connectorContext, state);
     return refused();
   }
-  let returnTo: string | null = null;
+  let returnTo: string | undefined;
   const finish = (reason: OAuthCallbackReason, expected?: string) =>
     returnTo ? returnToApp(returnTo, id, reason) : html(reason, opts, connector, expected);
   try {
@@ -230,8 +230,9 @@ async function finishOAuthCallback(context: RouteContext): Promise<Response> {
     if (error !== null && !connector.consumeAuthError) return refused();
     {
       try {
-        const stored = state === null ? null : await opts.registry.oauthReturnTo(id, state);
-        if (isReturnUrl(stored, configuredAppOrigins(opts.config.auth))) returnTo = stored;
+        const appOrigins = configuredAppOrigins(opts.config.auth);
+        if (state !== null && appOrigins.length > 0)
+          returnTo = returnUrl(await opts.registry.oauthReturnTo(id, state), appOrigins);
         if (!(await opts.registry.consumeOAuthHandoff(id, state, expectedPrincipalKey)))
           return refusedBecause("handoff missing, expired or used");
       } catch (err) {

@@ -496,8 +496,16 @@ export interface RegistryView {
   /** Rebuild a status with this partition's latest bounded observations, without probing. */
   withCatalogObservations(id: string, baseUrl: string, status: ConnectorStatus): ConnectorStatus;
   invalidateStored(id: string): Promise<void>;
-  /** Bind returned OAuth state to its initiating user for either owner scope. */
-  bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string, returnTo?: string): Promise<void>;
+  /**
+   * Bind returned OAuth state to its initiating user for either owner scope.
+   * A provider may reuse a pending state, so `returnTo: null` clears the page an earlier start left on it.
+   */
+  bindOAuthHandoff(
+    id: string,
+    authorizationUrl: string,
+    principalKey?: string,
+    returnTo?: string | null,
+  ): Promise<void>;
 }
 
 /**
@@ -1219,7 +1227,12 @@ export class Registry implements RegistryView {
     return Boolean(this.opts.credentialUi);
   }
 
-  bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string, returnTo?: string): Promise<void> {
+  bindOAuthHandoff(
+    id: string,
+    authorizationUrl: string,
+    principalKey?: string,
+    returnTo?: string | null,
+  ): Promise<void> {
     return runEdge(
       registryEdgeProgram(Registry.prototype, this, "bindOAuthHandoff", id, authorizationUrl, principalKey, returnTo),
     );
@@ -1834,9 +1847,12 @@ export class Registry implements RegistryView {
           if (!state || !principalKey) throw new Error("OAuth requires state and an initiating user");
           if (returnTo !== undefined) {
             const digest = yield* Effect.tryPromise({ try: () => sha256Hex(state), catch: (error) => error });
-            yield* storageSet(oauthHandoffKeys.returnTo(id, digest), returnTo, {
-              ttlSeconds: OAUTH_HANDOFF_TTL_SECONDS,
-            }).pipe(Effect.provideService(Storage, self.opts.storage));
+            const key = oauthHandoffKeys.returnTo(id, digest);
+            yield* (
+              returnTo === null
+                ? storageDelete(key)
+                : storageSet(key, returnTo, { ttlSeconds: OAUTH_HANDOFF_TTL_SECONDS })
+            ).pipe(Effect.provideService(Storage, self.opts.storage));
           }
           yield* registryProgram(self, "storeOAuthHandoff", id, state, principalKey);
         }),
@@ -2183,7 +2199,7 @@ class ScopedRegistryView implements RegistryView {
     id: string,
     authorizationUrl: string,
     principalKey?: string,
-    returnTo?: string,
+    returnTo?: string | null,
   ): Promise<void> {
     return runEdge(
       registryEdgeProgram(
