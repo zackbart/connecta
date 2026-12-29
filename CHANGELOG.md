@@ -2,6 +2,16 @@
 
 All notable changes to this package are documented here.
 
+## 1.0.0-rc.7 — 2026-12-29
+
+This seventh release candidate lets your own web app show people their connections. A deployment on `clerkAuth` can list its app in `appOrigins`, and that app, on the same Clerk instance, can then list, connect and disconnect the signed-in person's own personal connections and bring them back to its own page when consent ends.
+
+Access from another origin stays off unless you list it, and there is no migration. A listed app never reaches shared connections, operator data or agent tokens, not even for a maintainer. Core and the Eve helper move together to 1.0.0-rc.7. The edge-auth package stays at 0.2.2.
+
+### Added
+
+- `clerkAuth({ appOrigins: ["https://app.example.com"] })` lets your own app on the same Clerk instance show and manage the signed-in person's own personal connections. The new `GET /ui/api/connections` lists them, and `POST /ui/oauth/<id>?return_to=<url>` sends the browser back to the app when consent ends. Shared connections, operator data and agent tokens stay out of reach from an app origin. A deployment that lists none still serves the new route to its own pages, and answers `return_to` with 400. See [connections in your own app](documentation/app-connections.md).
+
 ## 1.0.0-rc.6 — 2026-12-29
 
 This sixth release candidate makes the first search on a new isolate much faster for deployments with many connectors, and fixes several places where programs lost work or were told the wrong thing. Stored catalogs are scanned for credentials about once instead of five times or more, and an unscoped search ranks from a small record stored beside each catalog, so it reads schemas only for the tools it returns.
