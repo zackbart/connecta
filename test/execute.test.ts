@@ -2161,11 +2161,40 @@ describe("program call log", () => {
       kept.push(required(report.calls).filter(({ resultId }) => resultId !== undefined).length);
       notes.push(JSON.stringify([report.error, report.note]));
     }
-    expect(kept).toEqual([3, 1, 0, 0]);
+    expect(kept).toEqual([2, 0, 0, 0]);
     expect(notes[0]).toContain("resultId");
     expect(notes[3]).not.toContain("resultId");
     const oversized = await run(async () => "x".repeat(100_000));
     expect(oversized.structuredContent).toMatchObject({ result: { truncated: true, resultId: expect.any(String) } });
+  });
+
+  it("leaves room for a program that throws after another caller's programs loop into their budget", async () => {
+    const registry = makeRegistry([ledger]);
+    const run = async (
+      caller: string,
+      program: (call: (...args: unknown[]) => Promise<unknown>) => Promise<unknown>,
+    ) => {
+      const out = await createExecuteTool(
+        registry.scoped({ connectorIds: ["ledger"], subjectKey: caller, principalKey: caller }),
+        BASE,
+        scriptedExecutor((fns) => program(required(fns.call))),
+        silentLogger,
+      )({ code: "" });
+      return required(body(out).calls).filter(({ resultId }) => resultId !== undefined).length;
+    };
+    const looping: number[] = [];
+    for (let i = 0; i < 3; i++)
+      looping.push(
+        await run("alice", async (call) => {
+          for (;;) await call("ledger.get", { id: `loop-${i}` });
+        }),
+      );
+    expect(looping).toEqual([16, 0, 0]);
+    const thrown = await run("bob", async (call) => {
+      for (let i = 0; i < 5; i++) await call("ledger.get", { id: `row-${i}` });
+      throw new TypeError("rows is not iterable");
+    });
+    expect(thrown).toBe(5);
   });
 
   it("keeps budget_exceeded terminal but leaves its completed reads pageable, and no write", async () => {

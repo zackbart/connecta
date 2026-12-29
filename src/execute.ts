@@ -95,6 +95,8 @@ import type { AdmittingExecutor, ExecuteResult, Executor, ExecutorLease, Executo
 
 const EXECUTE_MAX_HOST_CALLS = CONFIG_DEFAULTS.execute.maxHostCalls;
 const EXECUTE_HOST_CALL_TIMEOUT_MS = CONFIG_DEFAULTS.execute.hostCallTimeoutMs;
+const FAILED_RUN_STASH_SHARE = 1 / 2;
+const BUDGET_STOP_STASH_SHARE = 1 / 4;
 const EXECUTE_MAX_CODE_BYTES = 64 * 1024;
 const MAX_LOGGED_ADDRESS_BYTES = 256;
 const RECLAIM_BUDGET_MS = 1_000;
@@ -1926,7 +1928,11 @@ export function createExecuteTool(
         if (failureCode(result) === "budget_exceeded" && !(budgetFailure instanceof HostCallBudgetExceeded))
           return Effect.void;
         if (!result.isError && !programWrites.outcomeUnknown) return Effect.void;
-        const recovered = new HeldResults(sentSecrets, requestOwner(requestScope), true);
+        const recovered = new HeldResults(
+          sentSecrets,
+          requestOwner(requestScope),
+          budgetFailure ? BUDGET_STOP_STASH_SHARE : FAILED_RUN_STASH_SHARE,
+        );
         return programCalls.retainReads({
           answerBy: ceiling.answerBy,
           signal: callerSignal,

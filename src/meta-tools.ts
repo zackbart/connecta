@@ -402,7 +402,7 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
           id,
           chunks,
           RESULT_TTL_SECONDS,
-          ...(held ? [{ holdFirst: true, recovery: held.results.recovery }] : []),
+          ...(held ? [{ holdFirst: true, share: held.results.stashShare }] : []),
         ]),
       );
       if (!stashed) throw new Error("Result stash capacity exhausted");

@@ -1229,9 +1229,34 @@ describe("classification and pool endpoints (#706)", () => {
         retryable: false,
         writes: { succeeded: 0, failed: 0, unknown: 1 },
         failedCalls: [{ address: "tracker.close_issue", message: 'column "totl" does not exist' }],
-        note: expect.stringContaining("Do not rerun this program"),
+        note: expect.stringMatching(
+          /^Other tool calls also failed; failedCalls lists those that fit\..*Do not rerun this program\.$/,
+        ),
       });
       expect(JSON.stringify(failed)).not.toMatch(NEVER_RERUN);
+    });
+
+    it.each([
+      ["short", "approve at https://example.com/a/2"],
+      ["clipped", `approve at https://example.com/a/2 ${"then retry ".repeat(600)}`],
+    ])("leads with the %s answer that ended the run, not one caught before it", async (_label, ending) => {
+      const answers = ['column "totl" does not exist', 'column "nmae" does not exist', ending];
+      let sent = 0;
+      const w = rejecting({
+        write: () => ({ isError: true, content: [{ type: "text", text: answers[sent++]! }] }),
+      });
+      const failed = value(
+        await w.run(async (connecta) => {
+          await query(connecta).catch(() => undefined);
+          await query(connecta).catch(() => undefined);
+          return await query(connecta);
+        }),
+      );
+      expect(failed.error.message).toMatch(/^tracker\.close_issue answered: approve at https:\/\/example\.com\/a\/2/);
+      expect(failed.error).toMatchObject({
+        writes: { succeeded: 0, failed: 0, unknown: 3 },
+        failedCalls: [{ address: "tracker.close_issue" }, { message: answers[0] }, { message: answers[1] }],
+      });
     });
 
     it("keeps the host-call budget stop that ended the run after a caught answer", async () => {

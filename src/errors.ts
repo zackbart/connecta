@@ -256,7 +256,7 @@ export function clampedRecordName(value: string, maxBytes: number): string {
  */
 export const MAX_TOOL_ERROR_BYTES = 4_096;
 
-const CLIPPED = "… [truncated]";
+export const CLIPPED = "… [truncated]";
 const CLIPPED_BYTES = echoEncoder.encode(CLIPPED).length;
 
 /**
