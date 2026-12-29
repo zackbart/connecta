@@ -10,7 +10,7 @@ import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { normalizeCode, quickJsExecutor } from "../src/executors/quickjs.js";
-import { executeQuickJs } from "../src/executors/quickjs-runtime.js";
+import { executeQuickJs, prepareQuickJs } from "../src/executors/quickjs-runtime.js";
 import { InvocationFailure } from "../src/invocation.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { sentSecretsFor } from "../src/sent-secrets.js";
@@ -1132,6 +1132,95 @@ describe("the QuickJS runtime inside the child", () => {
     expect(outcome.failure).toEqual({ name: "Error", line: 1 });
   });
 
+  const controlClocks = () => {
+    const started = Date.now();
+    let elapsed = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => started + elapsed);
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    vi.spyOn(process, "threadCpuUsage").mockImplementation(() => ({ user: elapsed * 1_000, system: 0 }));
+    return (ms: number) => {
+      elapsed += ms;
+    };
+  };
+
+  const modelCore = ({ tickMs, refreshedByProcessTotal }: { tickMs: number; refreshedByProcessTotal: boolean }) => {
+    let time = 0;
+    let used = 0;
+    let visible = 0;
+    const busy = (ms: number) => {
+      const lastTick = Math.floor((time + ms) / tickMs) * tickMs;
+      if (lastTick > time) visible = used + (lastTick - time);
+      time += ms;
+      used += ms;
+    };
+    const wait = (ms: number) => {
+      visible = used;
+      time += ms;
+    };
+    const usage = () => ({ user: visible * 1_000, system: 0 });
+    vi.spyOn(performance, "now").mockImplementation(() => time);
+    vi.spyOn(process, "cpuUsage").mockImplementation(() => {
+      busy(0.001);
+      if (refreshedByProcessTotal) visible = used;
+      return usage();
+    });
+    vi.spyOn(process, "threadCpuUsage").mockImplementation(usage);
+    return { busy, wait, used: () => used };
+  };
+
+  it.each(
+    [1, 4, 10].flatMap((tickMs) =>
+      [0.3, 0.7, 3, 9.9].flatMap((burstMs) =>
+        [true, false].map((refreshedByProcessTotal) => ({ tickMs, burstMs, refreshedByProcessTotal })),
+      ),
+    ),
+  )("L5: charges bursts between host calls in full on a clock that ticks: %o", async ({ burstMs, ...clock }) => {
+    const core = modelCore(clock);
+    const burst = async () => {
+      core.busy(burstMs);
+      await Promise.resolve();
+      core.wait(0.05);
+    };
+    const outcome = await finished(
+      `async () => { for (let i = 0; i < 1000; i++) await h.burst(); }`,
+      [{ name: "h", fns: { burst } }],
+      { cpuTimeMs: 100 },
+    );
+    expect(outcome.error).toBe("Execution exceeded the 100ms guest CPU budget.");
+    expect(core.used()).toBeLessThan(100 + 2 * burstMs);
+  });
+
+  it("L5: charges a guest its CPU time, not the time it waits for a busy machine's cores", async () => {
+    const core = modelCore({ tickMs: 4, refreshedByProcessTotal: true });
+    const burst = async () => {
+      core.busy(0.3);
+      core.wait(5);
+      await Promise.resolve();
+    };
+    const outcome = await finished(
+      `async () => { for (let i = 0; i < 100; i++) await h.burst(); return "done"; }`,
+      [{ name: "h", fns: { burst } }],
+      { cpuTimeMs: 100 },
+    );
+    expect(outcome).toEqual({ result: "done" });
+  });
+
+  it("L5: still ends a guest that spins on a Node without a thread CPU clock", async () => {
+    const { threadCpuUsage } = process;
+    Object.assign(process, { threadCpuUsage: undefined });
+    onTestFinished(() => void Object.assign(process, { threadCpuUsage }));
+    const outcome = await finished(`async () => { for (;;) {} }`, [], { cpuTimeMs: 100 });
+    expect(outcome.error).toBe("Execution exceeded the 100ms guest CPU budget.");
+  });
+
+  it("L5: runs the engine once before a child is ready, so no program's budget pays for its compilation", async () => {
+    const evaluated = vi.spyOn(QuickJSContext.prototype, "evalCode");
+    const disposed = vi.spyOn(QuickJSContext.prototype, "dispose");
+    await prepareQuickJs();
+    expect(evaluated.mock.calls.some(([code]) => code.includes("JSON.parse(JSON.stringify("))).toBe(true);
+    expect(disposed).toHaveBeenCalledOnce();
+  });
+
   it("describes nothing in a guest whose CPU budget has ended", async () => {
     const call = vi.spyOn(QuickJSContext.prototype, "callFunction");
     const outcome = await finished(`async () => { for (;;) {} }`, [], { cpuTimeMs: 100 });
@@ -1143,15 +1232,13 @@ describe("the QuickJS runtime inside the child", () => {
     ["CPU budget", 10_000, { result: undefined, error: "Execution exceeded the 5000ms guest CPU budget." }],
     ["wall deadline", 60_000, { result: undefined, error: "Execution timed out after 30000ms.", timedOut: true }],
   ])("reports the %s when it runs out while describing a thrown error", async (_label, jump, expected) => {
-    const now = Date.now.bind(Date);
-    let skipped = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => now() + skipped);
+    const skip = controlClocks();
     const callFunction = QuickJSContext.prototype.callFunction;
     vi.spyOn(QuickJSContext.prototype, "callFunction").mockImplementation(function (
       this: QuickJSContext,
       ...args: Parameters<QuickJSContext["callFunction"]>
     ) {
-      skipped += jump;
+      skip(jump);
       return callFunction.apply(this, args);
     });
     const outcome = await finished(`async () => { throw new TypeError("boom"); }`);
@@ -1177,12 +1264,10 @@ describe("the QuickJS runtime inside the child", () => {
     providers: ExecutorProvider[] = [],
     options: Partial<typeof OPTIONS> = {},
   ) => {
-    const frozen = Date.now();
-    let skipped = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => frozen + skipped);
-    const { tornDown, ...outcome } = await executeQuickJs(code, providers, { ...OPTIONS, ...options }, () => {
-      skipped += jump;
-    });
+    const skip = controlClocks();
+    const { tornDown, ...outcome } = await executeQuickJs(code, providers, { ...OPTIONS, ...options }, () =>
+      skip(jump),
+    );
     expect(await tornDown).toBe(true);
     return outcome;
   };
@@ -1274,15 +1359,13 @@ describe("the QuickJS runtime inside the child", () => {
   it.each(budgetEnds)(
     "reports the %s when it runs out while a returned string is read",
     async (_label, jump, expected) => {
-      const now = Date.now.bind(Date);
-      let skipped = 0;
-      vi.spyOn(Date, "now").mockImplementation(() => now() + skipped);
+      const skip = controlClocks();
       const callFunction = QuickJSContext.prototype.callFunction;
       vi.spyOn(QuickJSContext.prototype, "callFunction").mockImplementation(function (
         this: QuickJSContext,
         ...args: Parameters<QuickJSContext["callFunction"]>
       ) {
-        skipped += jump;
+        skip(jump);
         return callFunction.apply(this, args);
       });
       expect(await finished(`async () => "x".repeat(40000)`)).toEqual(expected);
