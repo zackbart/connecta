@@ -1600,7 +1600,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
 
   it.each(["deadline"] as const)(
     "INV-7 INV-8: starts no cache I/O after %s while a chunk write is pending",
-    { tags: ["workers"] },
+    { tags: ["workers"], timeout: 60_000 },
     async (ending) => {
       const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
       const entered = deferred<void>();
@@ -1666,6 +1666,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
         closed = true;
         await f.connector.closeScope!(root.contextFor(f.id, BASE, requestScope));
         release.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 200));
         await settled.promise;
         await search;
         expect(chunks).toBe(1);

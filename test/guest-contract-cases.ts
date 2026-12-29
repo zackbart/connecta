@@ -3675,6 +3675,7 @@ return fs;
       expect(outcome.isError).toBe(true);
       expect(outcome.text.toLowerCase()).toMatch(/timed out|timeout|wall budget/);
       expect(outcome.value).not.toHaveProperty("result");
+      expect(outcome.value.error).toMatchObject({ details: { stage: "sandbox", deadlineMs: 2_000 } });
     },
   },
   {

@@ -97,6 +97,8 @@ async function download(context: RouteContext, token: string): Promise<Response>
     context.request,
     Math.min(TRANSFER_MS, opts.requestAdmission.maxDurationMs ?? TRANSFER_MS),
   );
+  const logDownloadFailure = (error: unknown) =>
+    logFailure(opts.config.logger, "result download failed", failureRecord({}, error));
   let streaming = false;
   let record: DownloadRecorder | undefined;
   let started: StartedDownload | undefined;
@@ -112,7 +114,7 @@ async function download(context: RouteContext, token: string): Promise<Response>
     const body = await openAllowedBody(context, link, current, transfer);
     if (!body) return refuse(record);
     streaming = true;
-    return new Response(withLength(streamBody(body, started, transfer, record), body.bytes), {
+    return new Response(withLength(streamBody(body, started, transfer, record, logDownloadFailure), body.bytes), {
       headers: {
         ...SAFE_HEADERS,
         "Content-Type": "application/octet-stream",
@@ -127,8 +129,7 @@ async function download(context: RouteContext, token: string): Promise<Response>
       await started?.returnStart().catch(() => {});
       return unavailable(BUSY_RETRY_MS);
     }
-    if (!cancelled || error !== transfer.signal.reason)
-      logFailure(opts.config.logger, "result download failed", failureRecord({}, error));
+    if (!cancelled || error !== transfer.signal.reason) logDownloadFailure(error);
     return unavailable();
   } finally {
     if (!streaming) transfer.end();
@@ -284,6 +285,7 @@ function streamBody(
   started: StartedDownload,
   transfer: Transfer,
   record: DownloadRecorder,
+  logDownloadFailure: (error: unknown) => void,
 ): ReadableStream<Uint8Array> {
   let next = 0;
   let sent = 0;
@@ -312,14 +314,19 @@ function streamBody(
           const piece = await body.piece(next++);
           if (over) return;
           const last = next === body.pieces;
-          if (last && !(await started.finish())) throw new Error("The download link was already used.");
+          const superseded = last && !(await started.finish());
           if (over) return;
+          if (superseded) {
+            finish(ended("unavailable", sent));
+            return controller.error(new Error("The download link was already used."));
+          }
           if (piece.length) controller.enqueue(piece);
           sent += piece.length;
           if (!last) return;
           controller.close();
           finish({ bytes: body.bytes });
         } catch (error) {
+          logDownloadFailure(error);
           if (over) return;
           finish(ended("unavailable", sent));
           controller.error(error);
