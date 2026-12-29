@@ -2469,12 +2469,16 @@ describe("search records", NODE, () => {
           auth: { type: "headers", headers: { Authorization: `Bearer hung-${CREDENTIAL}` } },
         }),
       );
-      const search = async (options: Parameters<typeof f.search>[1]) => {
+      const search = async (
+        options: Parameters<typeof f.search>[1],
+        args: Parameters<typeof f.search>[0] = { query: "list_alpha_records_0", includeSchemas: "json", limit: 1 },
+      ) => {
         asked = 0;
-        const { page, elapsedMs } = await f.search(
-          { query: "list_alpha_records_0", includeSchemas: "json", limit: 1 },
-          { connectors: [...f.connectors, ...hung], ...options, service: { ...service, ...options?.service } },
-        );
+        const { page, elapsedMs } = await f.search(args, {
+          connectors: [...f.connectors, ...hung],
+          ...options,
+          service: { ...service, ...options?.service },
+        });
         return { page, asked, elapsedMs };
       };
       return { ...f, search };
@@ -2505,15 +2509,106 @@ describe("search records", NODE, () => {
       expect(found.elapsedMs).toBeLessThan(service.discoveryBudgetMs);
     });
 
-    it("reports a connector whose row cannot be read before the budget ends as not asked", async () => {
+    const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const credential = (scope: object) => sentSecretsForRequest(scope).add(NEXT);
+    const privateArguments = (scope: object) =>
+      sentSecretsForRequest(scope).arguments(
+        { pin: "bravo-7788-pin" },
+        { type: "object", properties: { pin: { type: "string", writeOnly: true } } },
+      );
+    const expiring = (key: string, value: string) =>
+      value.startsWith("{") && "expiresAt" in JSON.parse(value) && !key.endsWith(":search")
+        ? JSON.stringify({ ...JSON.parse(value), expiresAt: Date.now() + 900 })
+        : value;
+    type Edit = (key: string, value: string) => string | undefined;
+    it.each<{
+      after: string;
+      sent?: (scope: object) => void;
+      at?: string;
+      slow?: Record<string, number>;
+      store?: Edit;
+    }>([
+      { after: "a record that arrives past the budget", slow: { "other|:search": 1_200 } },
+      {
+        after: "a catalog without a record that takes past the budget",
+        slow: { "alpha|:chunk:": 1_200 },
+        store: (key, value) => (key.includes("alpha") && key.endsWith(":search") ? undefined : value),
+      },
+      { after: "stored text that takes 0.7 s", slow: { ":chunk:": 700 } },
+      {
+        after: "that and a credential that arrives meanwhile",
+        sent: credential,
+        at: ":chunk:",
+        slow: { ":chunk:": 700 },
+      },
+      {
+        after: "private arguments that arrive with a record",
+        sent: privateArguments,
+        at: "other|:search",
+        slow: { "other|:search": 100, ":chunk:": 200 },
+      },
+      {
+        after: "private arguments and catalogs that expire meanwhile",
+        sent: privateArguments,
+        at: "other|:search",
+        slow: { "other|:search": 100, ":chunk:": 200 },
+        store: expiring,
+      },
+    ])(
+      "keeps every stored connector's rows and the total after $after, and asks no connector more",
+      async ({ sent, at = "", slow = {}, store }) => {
+        const f = await besideHung();
+        const args = { query: "list records by owner", includeSchemas: "json" as const, limit: 30 };
+        const known = {};
+        sent?.(known);
+        const listed = await f.search({ store: await f.unrecorded(), scope: known }, args);
+        const has = (key: string, parts: string) =>
+          parts !== "" && parts.split("|").every((part) => key.includes(part));
+        const scope = {};
+        const chunks: string[] = [];
+        const found = await f.search(
+          {
+            store: await f.copy(store),
+            scope,
+            beforeRead: async (key) => {
+              if (key.includes(":chunk:")) chunks.push(key);
+              for (const [part, ms] of Object.entries(slow)) if (has(key, part)) await wait(ms);
+              if (has(key, at)) sent?.(scope);
+            },
+          },
+          args,
+        );
+        const answer = ({ page: { entries, total, catalogErrors } }: typeof found) => ({
+          entries,
+          total,
+          errors: catalogErrors.map(({ connector, code }) => [connector, code]),
+        });
+        expect(new Set(listed.page.entries.map((entry) => entry.connector.id)).size).toBeGreaterThanOrEqual(3);
+        expect(listed.page.catalogErrors.map(({ connector }) => connector)).toEqual(["hung0", "hung1"]);
+        expect(answer(found)).toEqual(answer(listed));
+        expect(found.asked).toBe(listed.asked);
+        expect(f.lists).toEqual([]);
+        if (!sent) expect(chunks).toHaveLength(new Set(chunks).size);
+      },
+      10_000,
+    );
+
+    it("answers when a catalog it ranked never comes from storage, with that connector alone not asked", async () => {
       const f = await besideHung();
-      const found = await f.search({
-        store: await f.copy(),
-        beforeRead: (key) => (key.includes("alpha") && key.includes(":chunk:") ? new Promise(() => {}) : undefined),
-      });
-      expect(found.elapsedMs).toBeLessThan(service.probeTimeoutMs);
-      expect(found.page.entries.filter((entry) => entry.connector.id === "alpha")).toEqual([]);
-      expect(JSON.stringify(found.page)).toContain('"alpha"');
+      const found = await f.search(
+        {
+          store: await f.copy(),
+          service: { unscopedProbeTimeoutMs: 100 },
+          beforeRead: (key) => (key.includes("alpha") && key.includes(":chunk:") ? new Promise(() => {}) : undefined),
+        },
+        { query: "list records by owner", includeSchemas: "json", limit: 30 },
+      );
+      expect(found.elapsedMs).toBeLessThan(service.discoveryBudgetMs + 2 * 1_000 + 500);
+      expect(new Set(found.page.entries.map((entry) => entry.connector.id))).toEqual(
+        new Set(["bravo", "twin", "other"]),
+      );
+      expect(found.page.catalogErrors.map(({ connector }) => connector)).toEqual(["alpha", "hung0", "hung1"]);
+      expect(f.lists).toEqual([]);
     });
   });
 
@@ -2578,13 +2673,9 @@ describe("search records", NODE, () => {
     ]);
   });
 
-  async function behindCustom() {
+  async function behindCustom(nested: object = { type: "object", title: `<${NEXT}>` }) {
     const f = await fleet((team, tools) => {
-      if (team === "alpha")
-        tools[0]!["inputSchema"] = {
-          type: "object",
-          properties: { nested: { type: "object", title: `<${NEXT}>` } },
-        };
+      if (team === "alpha") tools[0]!["inputSchema"] = { type: "object", properties: { nested } };
     });
     const listTools = vi.fn(async () => f.catalogs["alpha"] as unknown as Awaited<ReturnType<Connector["listTools"]>>);
     const custom: Connector = {
@@ -2630,6 +2721,39 @@ describe("search records", NODE, () => {
     expect(JSON.stringify(page.entries[0]!.tool.inputSchema)).toContain('"title":"<[redacted]>"');
     expect(page.catalogErrors).toEqual([expect.objectContaining({ connector: "custom", stale: true })]);
   });
+
+  it("INV-5: reports the failure of a connector that did not answer when its stored catalog may not be listed, asking it once", async () => {
+    const f = await behindCustom({ type: "object", properties: { [NEXT]: { type: "string" } } });
+    const scope = {};
+    sentSecretsForRequest(scope).add(NEXT);
+    const { page } = await f.search({ query: "list_alpha_records_0", includeSchemas: "json" }, scope);
+    expect(f.listTools).toHaveBeenCalledTimes(1);
+    expect(page.entries).toEqual([]);
+    expect(page.catalogErrors).toEqual([expect.objectContaining({ connector: "custom", code: "timeout" })]);
+    expect(JSON.stringify(page)).not.toContain(NEXT);
+  });
+
+  it.each([undefined, "json" as const])(
+    "merges identical tools when only one of their catalogs was read whole and redacted, with schemas %s",
+    async (includeSchemas) => {
+      const f = await fleet((team, tools) => {
+        if (team === "twin") tools[0]!["outputSchema"] = { type: "object", title: `<${NEXT}>` };
+      });
+      const args = { query: "list_twin_records_0", limit: 1, ...(includeSchemas && { includeSchemas }) };
+      const search = (store: KVStorage) => {
+        const scope = {};
+        sentSecretsForRequest(scope).add(NEXT);
+        return f.search(args, { store, scope });
+      };
+      const listed = await search(await f.unrecorded());
+      expect(listed.page.entries[0]!.tool.alsoOn).toHaveLength(1);
+      expect((await search(await f.copy())).page).toEqual(listed.page);
+      const oneRecord = await f.copy((key, value) =>
+        key.includes("twin") && key.endsWith(":search") ? undefined : value,
+      );
+      expect((await search(oneRecord)).page).toEqual(listed.page);
+    },
+  );
 
   it("keeps no record without a vault, whose key alone another process could check it by", async () => {
     const f = await fleet();

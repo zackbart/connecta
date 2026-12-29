@@ -202,9 +202,15 @@ other scans that text itself first. The text is scanned whole: only the index
 cuts it.
 A missing, altered or older record, one whose text holds a credential, private
 arguments, or a returned row that no longer matches or now holds a credential:
-each reads the catalogs it concerns whole instead, in what is left of the
-search's one budget. A record is only written after a response, by a search that
-read or published that catalog whole.
+each reads the catalogs it concerns whole instead. Those reads come from storage
+and have limits of their own, not what is left of the search's budget, so a
+connector with a stored catalog keeps its place however long others took: a
+second for the returned rows' schemas, a first read's limit for a whole catalog,
+two rounds of both at most. A connector is asked again only when storage no
+longer has its catalog, and only within the budget. A record is only written
+after a response, by a search that read or published that catalog whole. One
+over 1 MiB is not written, which takes roughly 1,000 to 1,500 tools in one
+catalog; that catalog is always read whole.
 
 What a record leaves out goes unchecked until something returns it. A full read
 refuses a catalog when a credential appears in any name its schemas hold. A

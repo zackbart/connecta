@@ -20,6 +20,7 @@ import {
 import { retainedCatalogIdentity, STALE_FALLBACK_MS } from "./catalog-cache.js";
 import { carryToolClassification, cloneTool, searchToolFacts, snapshotTool } from "./tool-safety.js";
 import { schemasDigest, takePendingStoredSearches, writeStoredSearch } from "./stored-search.js";
+import { REDACTED } from "./redaction-marker.js";
 import { hasControlCharacters } from "./tool-name.js";
 import { Deferred, Effect, Result, Semaphore } from "effect";
 import {
@@ -91,6 +92,9 @@ interface SearchProbe {
   settle?: { timeoutError: Error; elapsedMs: number };
 }
 
+const rankedFromRecord = (catalog: Result.Result<ToolDef[], unknown>): catalog is Result.Success<ToolDef[], unknown> =>
+  Result.isSuccess(catalog) && catalog.success.some(searchToolFacts);
+
 const SETTLE_RESERVE_MS = 500;
 const CATALOG_PEEK_CONCURRENCY = 16;
 const STALE_READ_TIMEOUT_MS = 1_000;
@@ -106,6 +110,9 @@ const lexicalStores = new WeakMap<object, number>();
 let nextLexicalStore = 0;
 const CLAIM_MARGIN_MS = 2_000;
 const PEEK_KEPT_WAITING_FOR_HEALTH_MS = 1_000;
+
+const schemasHoldMarker = ({ inputSchema, outputSchema }: ToolDef) =>
+  JSON.stringify([inputSchema, outputSchema]).includes(REDACTED);
 
 const NOT_ASKED = "not_asked";
 // Upstream: https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections an invocation has at most six connections waiting for headers, so stale refreshes leave storage the rest
@@ -1649,7 +1656,7 @@ export class CatalogService {
             };
           const peekWithinBudget = Effect.suspend(() =>
             !scoped && connector?.peekCatalog && Date.now() < budgetEnd
-              ? peekSlots.withPermits(1)(this.peek(id, Math.max(shortDeadline, STALE_READ_TIMEOUT_MS), ranks(id)))
+              ? peekSlots.withPermits(1)(this.peek(id, this.storedReadMs(), ranks(id)))
               : Effect.succeed(undefined),
           );
           let peek = yield* peekWithinBudget;
@@ -1850,7 +1857,8 @@ export class CatalogService {
   }
 
   /** What a search found, with the catalogs it ranked from records, or only those of `chosen`, read
-   * whole in the time that search has left. A connector that did not answer it is not asked again. */
+   * whole from storage in the time a first read has. Only one that storage cannot give is asked for,
+   * and within the budget. */
   private readRankedWhole(
     ids: readonly string[],
     found: ReadonlyArray<Result.Result<ToolDef[], unknown>>,
@@ -1859,32 +1867,54 @@ export class CatalogService {
   ): Effect.Effect<Array<Result.Result<ToolDef[], unknown>>> {
     return Effect.gen({ self: this }, function* () {
       const whole = new Map<string, Result.Result<ToolDef[], unknown>>();
-      const unlisted: string[] = [];
-      const readStale = (id: string, ranked: ToolDef[]) =>
+      const unread: string[] = [];
+      const readOne = (id: string, ranked: ToolDef[]) =>
         Effect.gen({ self: this }, function* () {
+          const peek = yield* this.peek(id, this.storedReadMs());
           const staleness = catalogStaleness(ranked);
-          const timeoutMs = Math.ceil(budgetEnd - Date.now());
-          const peek = staleness && timeoutMs > 0 ? yield* this.peek(id, timeoutMs) : undefined;
-          const listing = staleness && peek && this.staleListing(id, peek, staleness);
-          if (listing) whole.set(id, Result.succeed(listing));
-          else unlisted.push(id);
+          const stale = peek && staleness && this.staleListing(id, peek, staleness);
+          if (stale) whole.set(id, Result.succeed(stale));
+          else if (staleness && staleness.code !== NOT_ASKED)
+            whole.set(id, Result.fail(new ConnectorCallError(staleness.code as "timeout", "Catalog lookup failed")));
+          else {
+            const listing = peek && !staleness ? this.storedListing(id, peek) : undefined;
+            if (listing) whole.set(id, listing);
+            else unread.push(id);
+          }
         });
       yield* Effect.forEach(
         ids.flatMap((id, index) => {
           const catalog = found[index]!;
-          return chosen.has(id) && Result.isSuccess(catalog) && catalog.success.some(searchToolFacts)
-            ? [[id, catalog.success] as const]
-            : [];
+          return chosen.has(id) && rankedFromRecord(catalog) ? [[id, catalog.success] as const] : [];
         }),
-        ([id, ranked]) => readStale(id, ranked),
+        ([id, ranked]) => readOne(id, ranked),
         { concurrency: CATALOG_PEEK_CONCURRENCY, discard: true },
       );
-      if (unlisted.length > 0) {
-        const read = yield* this.searchCatalogs(unlisted, "unscoped", { budgetEnd, again: true });
-        unlisted.forEach((id, index) => whole.set(id, read[index]!));
+      if (unread.length > 0) {
+        const asked = yield* this.searchCatalogs(unread, "unscoped", { budgetEnd, again: true });
+        unread.forEach((id, index) => whole.set(id, asked[index]!));
       }
       return ids.map((id, index) => whole.get(id) ?? found[index]!);
     });
+  }
+
+  private storedListing(id: string, peek: CatalogPeek): Result.Result<ToolDef[], unknown> | undefined {
+    try {
+      const tools = peek.tools();
+      return tools && Result.succeed(this.searchView(this.routedTools(this.registry.getConnector(id), tools), "all"));
+    } catch (error) {
+      return Result.fail(error);
+    }
+  }
+
+  /** What a search's read of one stored catalog may take. */
+  private storedReadMs(): number {
+    return Math.max(Math.min(this.probeTimeoutMs, this.unscopedProbeTimeoutMs), STALE_READ_TIMEOUT_MS);
+  }
+
+  /** What reading ranked tools' schemas from storage may take, however little of the budget is left. */
+  private storedRowsMs(budgetEnd: number): number {
+    return Math.max(STALE_READ_TIMEOUT_MS, Math.min(this.storedReadMs(), budgetEnd - Date.now()));
   }
 
   private holdsCatalog(id: string): boolean {
@@ -2222,26 +2252,49 @@ export class CatalogService {
     ).pipe(Effect.catchDefect((error) => Effect.fail(error)));
   }
 
-  /** What tells two tools of one name apart, for names a search record shares with another catalog. */
+  /** What tells two tools of one name apart, for names a search record shares with another catalog.
+   * A catalog read whole may show redacted schemas, so a record's are then read and compared redacted. */
   private schemasOfRepeatedNames(
     matches: readonly { tool: ToolDef }[],
     catalogs: ReadonlyArray<Result.Result<ToolDef[], unknown>>,
+    budgetEnd: number,
   ): Effect.Effect<Map<ToolDef, string>> {
     const matched = new Set(matches.map(({ tool }) => tool.name));
     const named = new Map<string, ToolDef[]>();
     for (const catalog of catalogs)
       for (const tool of Result.isSuccess(catalog) ? catalog.success : [])
         if (matched.has(tool.name)) named.set(tool.name, [...(named.get(tool.name) ?? []), tool]);
-    const repeated = [...named.values()].filter((tools) => tools.length > 1 && tools.some(searchToolFacts)).flat();
-    return Effect.promise(
-      async () =>
-        new Map(
-          await Promise.all(
-            repeated.map(
-              async (tool) => [tool, searchToolFacts(tool)?.schemas ?? (await schemasDigest(tool))] as const,
+    const secrets = sentSecretsForRequest(this.requestScope);
+    const schemas = new Map<ToolDef, string>();
+    const redacted: Array<() => Promise<void>> = [];
+    const digests: Array<Promise<void>> = [];
+    for (const tools of named.values()) {
+      if (tools.length < 2 || !tools.some(searchToolFacts)) continue;
+      const showsRedacted = tools.some((tool) => !searchToolFacts(tool) && schemasHoldMarker(tool));
+      for (const tool of tools) {
+        const facts = searchToolFacts(tool);
+        if (!facts) digests.push(schemasDigest(tool).then((digest) => void schemas.set(tool, digest)));
+        else {
+          schemas.set(tool, facts.schemas);
+          if (showsRedacted)
+            redacted.push(async () => {
+              const read = await facts.readSchemas();
+              if (read) schemas.set(tool, await schemasDigest(secrets.redactCredentials({ ...tool, ...read })));
+            });
+        }
+      }
+    }
+    return Effect.andThen(
+      Effect.promise(() => Promise.all(digests)),
+      Effect.as(
+        redacted.length === 0
+          ? Effect.void
+          : Effect.timeoutOrElse(
+              Effect.promise(() => Promise.allSettled(redacted.map((read) => read()))),
+              { duration: this.storedRowsMs(budgetEnd), orElse: () => Effect.void },
             ),
-          ),
-        ),
+        schemas,
+      ),
     );
   }
 
@@ -2266,7 +2319,7 @@ export class CatalogService {
     return Effect.map(
       withSchemas
         ? Effect.timeoutOrElse(readAll, {
-            duration: Math.max(0, Math.min(this.probeTimeoutMs, budgetEnd - Date.now())),
+            duration: this.storedRowsMs(budgetEnd),
             orElse: () => Effect.void,
           })
         : readAll,
@@ -2301,7 +2354,7 @@ export class CatalogService {
   private searchPage(
     args: CatalogSearchArgs,
     onCatalogReference?: (connector: string, tool?: string) => void,
-    earlier?: { found: Array<Result.Result<ToolDef[], unknown>>; budgetEnd: number },
+    earlier?: { found: Array<Result.Result<ToolDef[], unknown>>; budgetEnd: number; rowsReread?: boolean },
   ): Effect.Effect<CatalogSearchPage, unknown> {
     return Effect.gen({ self: this }, function* () {
       if (args.query !== undefined && typeof args.query !== "string") {
@@ -2358,10 +2411,14 @@ export class CatalogService {
         }));
       const pageReadingWhole = (chosen?: ReadonlySet<string>) =>
         Effect.flatMap(this.readRankedWhole(connectorIds, found, budgetEnd, chosen), (found) =>
-          this.searchPage(args, onCatalogReference, { found, budgetEnd }),
+          this.searchPage(args, onCatalogReference, {
+            found,
+            budgetEnd,
+            rowsReread: chosen !== undefined,
+          }),
         );
       this.storeSearchRecords();
-      const ranked = found.some((catalog) => Result.isSuccess(catalog) && catalog.success.some(searchToolFacts));
+      const ranked = found.some(rankedFromRecord);
       if (ranked && sentSecretsForRequest(this.requestScope).holdsPrivate()) return yield* pageReadingWhole();
       const catalogs = this.shownWhole(connectorIds, found);
       const searchableCatalogs = catalogs.map((catalog, index) =>
@@ -2580,7 +2637,7 @@ export class CatalogService {
         this.uncallable(connector, tool),
         connector.account ? (namedFailures.get(connector.account.product) ?? null) : null,
       ];
-      const schemas = ranked ? yield* this.schemasOfRepeatedNames(matches, searchableCatalogs) : new Map();
+      const schemas = ranked ? yield* this.schemasOfRepeatedNames(matches, searchableCatalogs, budgetEnd) : new Map();
       const named = namedAccounts(query, connectors);
       const namedFailures = new Map<string, string>();
       connectors.forEach((connector, index) => {
@@ -2630,7 +2687,7 @@ export class CatalogService {
       }
       const withSchemas = args.includeSchemas;
       const { listed, leftOut } = yield* this.listedRows(pageMatches, withSchemas !== undefined, budgetEnd);
-      if (leftOut.size > 0) return yield* pageReadingWhole(leftOut);
+      if (leftOut.size > 0) return yield* pageReadingWhole(earlier?.rowsReread ? undefined : leftOut);
       const entries: CatalogSearchEntry[] = pageMatches.map((selected) => {
         const match = { ...selected, tool: cloneTool(listed.get(selected.tool) ?? selected.tool) };
         const others = alsoOn.get(selected);
