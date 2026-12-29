@@ -34,7 +34,8 @@ import {
   markCatalogFreshness,
   markCatalogStale,
 } from "./catalog-freshness.js";
-import { LiveCatalogListing } from "./catalog-policy.js";
+import { LiveCatalogListing, SearchRecordRead } from "./catalog-policy.js";
+import { rankedPeekOf } from "./stored-search.js";
 import { foldedName } from "./catalog.js";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "./catalog-limits.js";
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
@@ -64,7 +65,7 @@ import {
 } from "./runtime/call.js";
 import { getNativeStorage, hasNativeStorage, registerNativeStorage } from "./runtime/native-storage.js";
 import { observeStorageWrites } from "./runtime/request-reads.js";
-import { attachStorageDigestKey } from "./storage-digest.js";
+import { attachStorageDigestKey, hasStorageDigestKey } from "./storage-digest.js";
 import { requestReads } from "./runtime/request-scope.js";
 import { candidateIn, readStoredCredential, storedFields } from "./credential-reads.js";
 import { resolveCredential, unresolvableBinding } from "./secret-resolution.js";
@@ -315,6 +316,9 @@ function namespaced(storage: KVStorage, prefix: string): KVStorage {
 
 export type ConnectorOperationOptions = Pick<ConnectorContext, "signal" | "timeoutMs" | "defer" | "routes">;
 
+/** `ranksOnly` accepts a catalog's search record, whose tools carry no schemas. */
+export type CatalogPeekOptions = ConnectorOperationOptions & { ranksOnly?: boolean };
+
 /**
  * The registry surface a per-connection MCP server consumes: every meta-tool
  * (`src/meta-tools.ts`) and the `execute_code` sandbox bridge (`src/execute.ts`)
@@ -352,6 +356,8 @@ export interface CatalogPeek {
   expiresAt: number;
   /** Whether the connector's own cache would serve this now, with no failure to report. */
   fresh: boolean;
+  /** Its tools carry no schemas: rank with them, then read the catalog for what is returned. */
+  ranksOnly?: boolean;
 }
 
 export type CatalogRefresh =
@@ -422,7 +428,7 @@ export interface RegistryView {
     id: string,
     baseUrl: string,
     requestScope?: object,
-    callOptions?: ConnectorOperationOptions,
+    callOptions?: CatalogPeekOptions,
   ): Promise<CatalogPeek | undefined>;
   refreshCatalog(
     id: string,
@@ -1402,13 +1408,14 @@ export class Registry implements RegistryView {
     id: string,
     baseUrl: string,
     requestScope?: object,
-    callOptions: ConnectorOperationOptions = {},
+    { ranksOnly = false, ...callOptions }: CatalogPeekOptions = {},
     scope?: RegistryScope,
   ): Effect.Effect<CatalogPeek | undefined, unknown> {
     return Effect.gen({ self: this }, function* () {
       const connector = this.connectors.get(id);
       if (!connector || connector.staticTools) return undefined;
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
+      if (ranksOnly && hasStorageDigestKey(ctx)) setViewService(ctx, SearchRecordRead, true);
       yield* attachForwardedCredential(ctx, connector);
       const peek = connector.peekCatalog
         ? yield* authInvoke<ConnectorCatalogPeek | undefined>(connector, "peekCatalog", [ctx])
@@ -1416,6 +1423,18 @@ export class Registry implements RegistryView {
           ? undefined
           : yield* authCall<ConnectorCatalogPeek | undefined>(customCatalogPeek, [ctx, id]);
       if (!peek) return undefined;
+      const ranked = rankedPeekOf(peek);
+      if (ranked) {
+        const { tools, fetchedAt, expiresAt } = ranked;
+        const fresh = connector.peekCatalog !== undefined && expiresAt > Date.now();
+        return {
+          tools: () => this.servedForSearch(connector, tools, fetchedAt, fresh),
+          fetchedAt,
+          expiresAt,
+          fresh,
+          ranksOnly: true,
+        };
+      }
       yield* authInvoke(sentSecretsForRequest(ctx.requestScope ?? ctx), "identify", []);
       const listing = () => {
         if (
@@ -1436,6 +1455,25 @@ export class Registry implements RegistryView {
         fresh: connector.peekCatalog !== undefined && peek.expiresAt > Date.now(),
       };
     });
+  }
+
+  private servedForSearch(
+    connector: Connector,
+    search: readonly ToolDef[],
+    fetchedAt: number,
+    fresh: boolean,
+  ): ToolDef[] {
+    const { id } = connector;
+    const accepted = this.acceptToolNames([...search]);
+    const overrides = this.classification[id];
+    if (fresh) {
+      this.validateClassification(id, accepted, overrides, true);
+      if (!forwardsPrincipal(connector)) {
+        this.catalogObservedAt.set(id, fetchedAt);
+        this.catalogAccess.set(id, { state: "fresh", observedAt: new Date().toISOString() });
+      }
+    }
+    return accepted.filter((tool) => overrides?.[tool.name] !== "hidden").map((tool) => this.publishTool(id, tool));
   }
 
   /** The served catalog excludes control-character names; raw caches stay complete. */
@@ -1539,7 +1577,7 @@ export class Registry implements RegistryView {
     id: string,
     baseUrl: string,
     requestScope?: object,
-    callOptions: ConnectorOperationOptions = {},
+    callOptions: CatalogPeekOptions = {},
     scope?: RegistryScope,
   ): Promise<CatalogPeek | undefined> {
     return runEdge(
@@ -1971,6 +2009,16 @@ class ScopedRegistryView implements RegistryView {
     return caller.pool === undefined || !isWorkspaceAddress(caller.poolOwner);
   }
 
+  private grantedTools(id: string, tools: ToolDef[]): ToolDef[] {
+    const granted = this.scope.toolAccess?.get(id);
+    const expected = granted ?? this.scope.writes?.get(id);
+    if (expected) {
+      const present = new Set(tools.map((tool) => tool.name));
+      for (const name of expected) if (!present.has(name)) this.root.noteAbsentGrant(id, name);
+    }
+    return granted ? tools.filter((tool) => granted.has(tool.name)) : tools;
+  }
+
   listConnectors(): Connector[] {
     return this.root.listConnectors().filter((connector) => this.registryFor(connector.id) !== undefined);
   }
@@ -2148,27 +2196,16 @@ class ScopedRegistryView implements RegistryView {
             throw new Error(`Unknown connector "${args[0]}"`);
           }
           const tools = yield* registryProgram(registry, "getTools", args[0], args[1], args[2], args[3], self.scope);
-          const writes = self.scope.writes?.get(args[0]);
-          if (writes && !self.scope.toolAccess?.has(args[0])) {
-            const present = new Set(tools.map((tool) => tool.name));
-            for (const name of writes) if (!present.has(name)) self.root.noteAbsentGrant(args[0], name);
-          }
-          const granted = self.scope.toolAccess?.get(args[0]);
-          if (!granted) return tools;
-          const visible = tools.filter((tool) => granted.has(tool.name));
-          if (visible.length < granted.size) {
-            const present = new Set(tools.map((tool) => tool.name));
-            for (const name of granted) {
-              if (!present.has(name)) self.root.noteAbsentGrant(args[0], name);
-            }
-          }
-          return carryCatalogFreshness(tools, visible);
+          const visible = self.grantedTools(args[0], tools);
+          return visible === tools ? tools : carryCatalogFreshness(tools, visible);
         }),
       peekCatalog: (self, ...args) =>
         Effect.gen(function* () {
           const registry = self.registryFor(args[0]);
           if (!registry) return undefined;
           const peek = yield* registryProgram(registry, "peekCatalog", args[0], args[1], args[2], args[3], self.scope);
+          if (peek?.ranksOnly && peek.fresh)
+            return { ...peek, tools: () => self.grantedTools(args[0], peek.tools() ?? []) };
           const granted = self.scope.toolAccess?.get(args[0]);
           return peek && granted
             ? { ...peek, tools: () => peek.tools()?.filter((tool) => granted.has(tool.name)) }

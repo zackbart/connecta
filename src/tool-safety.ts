@@ -44,6 +44,22 @@ export function classifyTool(
 
 const repeatAccepted = new WeakSet<ToolDef>();
 
+export type ToolSchemas = Pick<ToolDef, "inputSchema" | "outputSchema">;
+
+/** What ranking reads of a tool whose schemas were left in storage. */
+export interface SearchToolFacts {
+  input: readonly string[];
+  /** A digest of the schemas, and the schemas while storage still holds the ones it names. */
+  schemas: string;
+  readSchemas: () => Promise<ToolSchemas | undefined>;
+}
+const searchTools = new WeakMap<ToolDef, SearchToolFacts>();
+export const searchToolFacts = (tool: ToolDef): SearchToolFacts | undefined => searchTools.get(tool);
+export function markSearchTool(tool: ToolDef, facts: SearchToolFacts): ToolDef {
+  searchTools.set(tool, facts);
+  return tool;
+}
+
 export function carryToolClassification(
   source: ToolDef,
   served: ToolDef,
@@ -51,6 +67,8 @@ export function carryToolClassification(
 ): ToolDef {
   sourceFacts.set(served, factsFor(source));
   if (acceptRepeat) repeatAccepted.add(served);
+  const search = searchTools.get(source);
+  if (search) searchTools.set(served, search);
   return served;
 }
 

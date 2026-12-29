@@ -4355,6 +4355,45 @@ describe("the sent-secret set and what registers in it", () => {
       expect(Math.min(...Object.values(counts)), JSON.stringify(counts)).toBeGreaterThan(5);
     }, 20_000);
 
+    it("finds a text clean of two credential sets together exactly when it is clean of each alone", () => {
+      let seed = 11;
+      const pick = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below;
+      const text = (length: number) => Array.from({ length }, () => "abcXYZ0189+/=_-é"[pick(16)]).join("");
+      const holding = (...values: string[]) => {
+        const secrets = new SentSecrets();
+        for (const value of values) secrets.add(value);
+        return secrets;
+      };
+      const counts = { clean: 0, held: 0 };
+      for (let round = 0; round < 400; round++) {
+        const [one, two] = [text(8 + pick(30)), text(8 + pick(30))];
+        const from = pick(3) ? "" : pick(2) ? one : two;
+        const form = [from, encodeURIComponent(from), utf8Base64(from), from.slice(pick(8), 8 + pick(12))][pick(4)]!;
+        const cut = pick(form.length + 1);
+        const value = [`${text(6)}${form.slice(0, cut)}`, [form.slice(cut), text(pick(20))], { note: text(9) }];
+        const alone = holding(one).holdsNoneIn(value) && holding(two).holdsNoneIn(value);
+        expect(holding(one, two).holdsNoneIn(value), JSON.stringify([one, two, value])).toBe(alone);
+        counts[alone ? "clean" : "held"]++;
+      }
+      expect(Math.min(counts.clean, counts.held), JSON.stringify(counts)).toBeGreaterThan(40);
+    });
+
+    it("names every credential a request holds through its connectors once, whenever it was added", async () => {
+      const [first, second] = ["Kx7mQ2vR9pL4wZ8n", "Hd3Tb6Wy1Fs5Jg0c"];
+      const tags = async (secrets: SentSecrets) =>
+        (await secrets.credentialTags(async (credential) => credential))!.tags.sort();
+      const [connector, request, direct] = [new SentSecrets(), new SentSecrets(), new SentSecrets()];
+      connector.add(first);
+      request.include(connector);
+      expect(await tags(request)).toHaveLength(1);
+      connector.header(`Bearer ${second}`);
+      connector.add(first);
+      direct.header(`Bearer ${second}`);
+      direct.add(first);
+      expect(await tags(request)).toHaveLength(3);
+      expect(await tags(request)).toEqual(await tags(direct));
+    });
+
     it("checks a stored catalog's text about once in an isolate's first search, and a catalog two connectors share once", async () => {
       const listing = (team: string) =>
         Array.from({ length: 20 }, (_, index) => ({

@@ -240,7 +240,7 @@ export const responseCacheKeys = {
     codec: textCodec,
     ttl: {
       kind: "configured",
-      by: "bounded downstream ttlMs; generations, refusal fences and hash refresh baselines expire after 48 hours",
+      by: "bounded downstream ttlMs; generations, refusal fences, hash refresh baselines and search records expire after 48 hours",
     },
     durable: false,
   },
@@ -258,6 +258,7 @@ export const responseCacheKeys = {
   chunk: (entry: string, revision: string, index: number) => validateStorageKey(`${entry}:chunk:${revision}:${index}`),
   chunkSuffix: (partition: string, revision: string, index: number) =>
     validateStorageKey(`${partition}:chunk:${revision}:${index}`),
+  search: (entry: string) => validateStorageKey(`${entry}:search`),
 } as const satisfies Keyed;
 
 /** A GitHub skill source's snapshot expires this long after its last revalidation. */

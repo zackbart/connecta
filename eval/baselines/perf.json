@@ -218,16 +218,16 @@
           "warm": {"storageRoundTrips":1,"storageStatements":1,"tracedRoundTrips":0,"downstreamRequests":0,"downstreamListings":0,"catalogLookups":0,"catalogHits":0,"catalogStores":0,"responseBytes":11714}
         },
         "search_tools": {
-          "first": {"storageRoundTrips":105,"storageStatements":141,"tracedRoundTrips":103,"downstreamRequests":12,"downstreamListings":6,"catalogLookups":12,"catalogHits":0,"catalogStores":6,"responseBytes":1186},
-          "warm": {"storageRoundTrips":15,"storageStatements":15,"tracedRoundTrips":13,"downstreamRequests":0,"downstreamListings":0,"catalogLookups":6,"catalogHits":6,"catalogStores":0,"responseBytes":1186}
+          "first": {"storageRoundTrips":111,"storageStatements":153,"tracedRoundTrips":103,"downstreamRequests":12,"downstreamListings":6,"catalogLookups":12,"catalogHits":0,"catalogStores":6,"responseBytes":1186},
+          "warm": {"storageRoundTrips":15,"storageStatements":15,"tracedRoundTrips":13,"downstreamRequests":0,"downstreamListings":0,"catalogLookups":6,"catalogHits":0,"catalogStores":0,"responseBytes":1186}
         },
         "call_tool": {
           "first": {"storageRoundTrips":6,"storageStatements":6,"tracedRoundTrips":2,"downstreamRequests":1,"downstreamListings":0,"catalogLookups":1,"catalogHits":1,"catalogStores":0,"responseBytes":1237},
           "warm": {"storageRoundTrips":6,"storageStatements":6,"tracedRoundTrips":2,"downstreamRequests":1,"downstreamListings":0,"catalogLookups":1,"catalogHits":1,"catalogStores":0,"responseBytes":1237}
         },
         "execute_code": {
-          "first": {"storageRoundTrips":19,"storageStatements":19,"tracedRoundTrips":12,"downstreamRequests":2,"downstreamListings":0,"catalogLookups":6,"catalogHits":6,"catalogStores":0,"responseBytes":684},
-          "warm": {"storageRoundTrips":19,"storageStatements":19,"tracedRoundTrips":12,"downstreamRequests":2,"downstreamListings":0,"catalogLookups":6,"catalogHits":6,"catalogStores":0,"responseBytes":684}
+          "first": {"storageRoundTrips":22,"storageStatements":22,"tracedRoundTrips":14,"downstreamRequests":2,"downstreamListings":0,"catalogLookups":7,"catalogHits":2,"catalogStores":0,"responseBytes":684},
+          "warm": {"storageRoundTrips":19,"storageStatements":19,"tracedRoundTrips":12,"downstreamRequests":2,"downstreamListings":0,"catalogLookups":6,"catalogHits":2,"catalogStores":0,"responseBytes":684}
         }
       }
     },
@@ -239,16 +239,16 @@
           "warm": {"storageRoundTrips":1,"storageStatements":1,"tracedRoundTrips":0,"downstreamRequests":0,"downstreamListings":0,"catalogLookups":0,"catalogHits":0,"catalogStores":0,"responseBytes":11714}
         },
         "search_tools": {
-          "first": {"storageRoundTrips":105,"storageStatements":141,"tracedRoundTrips":103,"downstreamRequests":12,"downstreamListings":6,"catalogLookups":12,"catalogHits":0,"catalogStores":6,"responseBytes":1186},
-          "warm": {"storageRoundTrips":15,"storageStatements":15,"tracedRoundTrips":13,"downstreamRequests":0,"downstreamListings":0,"catalogLookups":6,"catalogHits":6,"catalogStores":0,"responseBytes":1186}
+          "first": {"storageRoundTrips":111,"storageStatements":153,"tracedRoundTrips":103,"downstreamRequests":12,"downstreamListings":6,"catalogLookups":12,"catalogHits":0,"catalogStores":6,"responseBytes":1186},
+          "warm": {"storageRoundTrips":15,"storageStatements":15,"tracedRoundTrips":13,"downstreamRequests":0,"downstreamListings":0,"catalogLookups":6,"catalogHits":0,"catalogStores":0,"responseBytes":1186}
         },
         "call_tool": {
           "first": {"storageRoundTrips":11,"storageStatements":26,"tracedRoundTrips":7,"downstreamRequests":1,"downstreamListings":0,"catalogLookups":1,"catalogHits":1,"catalogStores":0,"responseBytes":25613},
           "warm": {"storageRoundTrips":11,"storageStatements":26,"tracedRoundTrips":7,"downstreamRequests":1,"downstreamListings":0,"catalogLookups":1,"catalogHits":1,"catalogStores":0,"responseBytes":25613}
         },
         "execute_code": {
-          "first": {"storageRoundTrips":19,"storageStatements":19,"tracedRoundTrips":12,"downstreamRequests":2,"downstreamListings":0,"catalogLookups":6,"catalogHits":6,"catalogStores":0,"responseBytes":684},
-          "warm": {"storageRoundTrips":19,"storageStatements":19,"tracedRoundTrips":12,"downstreamRequests":2,"downstreamListings":0,"catalogLookups":6,"catalogHits":6,"catalogStores":0,"responseBytes":684}
+          "first": {"storageRoundTrips":22,"storageStatements":22,"tracedRoundTrips":14,"downstreamRequests":2,"downstreamListings":0,"catalogLookups":7,"catalogHits":2,"catalogStores":0,"responseBytes":684},
+          "warm": {"storageRoundTrips":19,"storageStatements":19,"tracedRoundTrips":12,"downstreamRequests":2,"downstreamListings":0,"catalogLookups":6,"catalogHits":2,"catalogStores":0,"responseBytes":684}
         }
       }
     }

@@ -16,7 +16,11 @@ export const DEFAULT_PROBE_TIMEOUT_MS = CONFIG_DEFAULTS.discovery.probeTimeoutMs
  */
 export const UNSCOPED_PROBE_TIMEOUT_MS = 5_000;
 
-/** One unscoped search's whole discovery fan-out ends within this many ms. */
+/**
+ * One unscoped search's whole discovery fan-out ends within this many ms: no
+ * connector is asked, or waited for, past it. Reads of stored catalogs have
+ * limits of their own.
+ */
 export const UNSCOPED_DISCOVERY_BUDGET_MS = 9_000;
 
 /** A finite, positive integer number of milliseconds, or undefined. */

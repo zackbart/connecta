@@ -493,6 +493,7 @@ export function remoteMcpConnection(
     authFlow<CatalogPeekEntry | undefined>(function* () {
       if (stateFor(ctx).authRequired) return undefined;
       const read = (yield authCall(readCatalog, [ctx, "peek"])) as Preread & { peek?: CatalogPeekEntry };
+      if (read.peek?.search) return read.peek;
       peeks.set(ctx.requestScope ?? ctx, { identity: retainedCatalogIdentity(ctx), read });
       return read.peek;
     }),

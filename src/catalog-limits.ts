@@ -15,6 +15,7 @@ export const CATALOG_CHUNKS_PER_READ = 8;
 
 /**
  * Generation-derived keys one locating snapshot may select: a refusal fence,
- * private and public manifests, and one read's worth of hinted chunks.
+ * private and public manifests, and one read's worth of hinted chunks beside the
+ * other manifest's search record.
  */
-export const MAX_CATALOG_LOCATOR_SUFFIXES = 3 + CATALOG_CHUNKS_PER_READ;
+export const MAX_CATALOG_LOCATOR_SUFFIXES = 4 + CATALOG_CHUNKS_PER_READ;
