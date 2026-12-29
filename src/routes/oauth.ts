@@ -232,7 +232,7 @@ async function finishOAuthCallback(context: RouteContext): Promise<Response> {
       try {
         const appOrigins = configuredAppOrigins(opts.config.auth);
         if (state !== null && appOrigins.length > 0)
-          returnTo = returnUrl(await opts.registry.oauthReturnTo(id, state), appOrigins);
+          returnTo = returnUrl(await opts.registry.oauthReturnTo(id, state, expectedPrincipalKey), appOrigins);
         if (!(await opts.registry.consumeOAuthHandoff(id, state, expectedPrincipalKey)))
           return refusedBecause("handoff missing, expired or used");
       } catch (err) {

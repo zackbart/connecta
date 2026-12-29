@@ -327,8 +327,8 @@ export const oauthHandoffKeys = {
   },
   handoff: (connectorId: string, stateHash: string) =>
     validateStorageKey(`oauth-handoff:v1:${connectorId}:${stateHash}`),
-  returnTo: (connectorId: string, stateHash: string) =>
-    validateStorageKey(`oauth-return:v1:${connectorId}:${stateHash}`),
+  returnTo: (connectorId: string, stateHash: string, principalHash: string) =>
+    validateStorageKey(`oauth-return:v1:${connectorId}:${stateHash}:${principalHash}`),
 } as const satisfies Keyed;
 
 /**

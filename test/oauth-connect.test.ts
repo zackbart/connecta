@@ -1240,6 +1240,18 @@ describe("connections managed from a trusted app origin", () => {
     expect(finished.headers.get("Location")).toBeNull();
   });
 
+  it("INV-4: another person's start never moves where someone lands, though the provider reuses the state", async () => {
+    const flow = appFlow();
+    const startAuth = flow.startAuth.getMockImplementation()!;
+    let pending: ReturnType<typeof startAuth> | undefined;
+    flow.startAuth.mockImplementation((...args) => (pending ??= startAuth(...args)));
+    await flow.browser(await started(flow), "bob");
+    const other = await flow.app.fetch(new Request(connect(`${APP}/someone-else`), fromApp("alice", "POST")));
+    const { authorizationUrl } = (await other.json()) as { authorizationUrl: string };
+    await flow.browser(authorizationUrl, "alice");
+    expect(landing(await flow.callback("bob"))).toMatchObject({ page: `${APP}/team/connections` });
+  });
+
   it("never touches the return page's storage when no app is trusted", async () => {
     const flow = setup("clerk", "personal", { bobMember: true });
     const get = flow.storage.get.bind(flow.storage);

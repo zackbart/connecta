@@ -365,6 +365,10 @@ export type CatalogRefresh =
   | { status: "cooldown"; lastRefreshAgoMs: number; retryAfterMs: number }
   | { status: "refreshed"; tools: ToolDef[]; previous?: ToolDef[] };
 
+async function oauthReturnKey(connectorId: string, state: string, principalKey: string) {
+  return oauthHandoffKeys.returnTo(connectorId, await sha256Hex(state), await sha256Hex(principalKey));
+}
+
 function claimCatalogRefresh(
   id: string,
 ): Effect.Effect<Extract<CatalogRefresh, { status: "cooldown" }> | undefined, unknown, Storage> {
@@ -894,8 +898,8 @@ export class Registry implements RegistryView {
     return runEdge(registryEdgeProgram(Registry.prototype, this, "oauthCallbackView", connectorId, state));
   }
 
-  oauthReturnTo(connectorId: string, state: string): Promise<string | null> {
-    return runEdge(registryEdgeProgram(Registry.prototype, this, "oauthReturnTo", connectorId, state));
+  oauthReturnTo(connectorId: string, state: string, principalKey: string): Promise<string | null> {
+    return runEdge(registryEdgeProgram(Registry.prototype, this, "oauthReturnTo", connectorId, state, principalKey));
   }
 
   consumeOAuthHandoff(connectorId: string, state: string | null, principalKey: string): Promise<boolean> {
@@ -1830,10 +1834,13 @@ export class Registry implements RegistryView {
             principalKey,
           };
         }).pipe(Effect.provideService(Storage, self.opts.storage)),
-      oauthReturnTo: (self, connectorId, state) =>
+      oauthReturnTo: (self, connectorId, state, principalKey) =>
         Effect.gen(function* () {
-          const digest = yield* Effect.tryPromise({ try: () => sha256Hex(state), catch: (error) => error });
-          return yield* storageGet(oauthHandoffKeys.returnTo(connectorId, digest));
+          const key = yield* Effect.tryPromise({
+            try: () => oauthReturnKey(connectorId, state, principalKey),
+            catch: (error) => error,
+          });
+          return yield* storageGet(key);
         }).pipe(Effect.provideService(Storage, self.opts.storage)),
       consumeOAuthHandoff: (self, connectorId, state, principalKey) =>
         Effect.gen(function* () {
@@ -1846,8 +1853,10 @@ export class Registry implements RegistryView {
           const state = new URL(authorizationUrl).searchParams.get("state");
           if (!state || !principalKey) throw new Error("OAuth requires state and an initiating user");
           if (returnTo !== undefined) {
-            const digest = yield* Effect.tryPromise({ try: () => sha256Hex(state), catch: (error) => error });
-            const key = oauthHandoffKeys.returnTo(id, digest);
+            const key = yield* Effect.tryPromise({
+              try: () => oauthReturnKey(id, state, principalKey),
+              catch: (error) => error,
+            });
             yield* (
               returnTo === null
                 ? storageDelete(key)
