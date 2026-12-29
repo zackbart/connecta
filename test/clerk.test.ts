@@ -535,13 +535,20 @@ describe("clerkAuth inbound auth", () => {
     it.each([
       ["http://app.example.com"],
       ["https://app.example.com/"],
-      ["https://*.example.com/x"],
+      ["https://*.example.com"],
       ["null"],
       ["https://app.example.com", "https://app.example.com"],
       [new URL(BASE).origin],
     ])("refuses the app origins %s", (...appOrigins) => {
       expect(() => clerkAuth({ publishableKey, secretKey: "sk_test_fake", publicUrl: BASE, appOrigins })).toThrow(
         "appOrigins",
+      );
+    });
+
+    it("refuses the deployment's own origin when only the config names it", () => {
+      const auth = clerkAuth({ publishableKey, secretKey: "sk_test_fake", appOrigins: [new URL(BASE).origin] });
+      expect(() => createTestConnecta({ auth, publicUrl: BASE, storage: memoryStorage(), connectors: [] })).toThrow(
+        /must not list this deployment's own publicUrl/,
       );
     });
 

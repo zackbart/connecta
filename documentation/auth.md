@@ -2205,7 +2205,7 @@ cursor, and cancellation starts no further read.
 
 Every browser credential and OAuth mutation needs interactive identity,
 connector visibility, management permission, and an exact same-origin
-`Origin`, except from a [listed app](./app-connections.md).
+`Origin` (or a [listed app](./app-connections.md)'s).
 
 ```ts
 createConnecta({

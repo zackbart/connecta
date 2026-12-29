@@ -1240,6 +1240,19 @@ describe("connections managed from a trusted app origin", () => {
     expect(finished.headers.get("Location")).toBeNull();
   });
 
+  it("never touches the return page's storage when no app is trusted", async () => {
+    const flow = setup("clerk", "personal", { bobMember: true });
+    const get = flow.storage.get.bind(flow.storage);
+    vi.spyOn(flow.storage, "get").mockImplementation(async (key) => {
+      if (key.includes("oauth-return:")) throw new Error("return page storage is down");
+      return get(key);
+    });
+    const own = await flow.app.fetch(new Request(connect(), fromApp("bob", "POST", BASE)));
+    await flow.browser(((await own.json()) as { authorizationUrl: string }).authorizationUrl, "bob");
+    expect((await flow.callback("bob")).status).toBe(200);
+    expect(flow.finishAuth).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses a return page to Connecta's own pages and a link whose app is no longer trusted", async () => {
     const flow = appFlow();
     const own = await flow.app.fetch(new Request(connect(PAGE), fromApp("bob", "POST", BASE)));

@@ -9,6 +9,7 @@ export function isAppOrigin(value: unknown): value is string {
   try {
     const url = new URL(value);
     const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+    if (url.hostname.includes("*")) return false;
     return url.origin === value && (url.protocol === "https:" || (url.protocol === "http:" && loopback));
   } catch {
     return false;
