@@ -1960,7 +1960,7 @@ const CONTRACT_CASES: ContractCase[] = [
   },
   {
     clauses: "R9, L4",
-    name: "a program that passes its host-call budget keeps every completed read fetchable by one new program",
+    name: "a program that passes its host-call budget keeps completed reads, up to a quarter of the stash, fetchable by one new program",
     code: `async () => {
       const rows = [];
       for (let i = 0; i < 30; i++) {
@@ -1969,15 +1969,17 @@ const CONTRACT_CASES: ContractCase[] = [
       return rows;
     }`,
     follows: (outcome) =>
-      `async () => Promise.all(${JSON.stringify(((outcome.value.calls ?? []) as { resultId?: string }[]).map(({ resultId }) => resultId ?? ""))}.map(async (id) => (await connecta.result(id, { all: true })).data.echo))`,
+      `async () => Promise.all(${JSON.stringify(((outcome.value.calls ?? []) as { resultId?: string }[]).flatMap(({ resultId }) => resultId ?? []))}.map(async (id) => (await connecta.result(id, { all: true })).data.echo))`,
     check(outcome, state, follow) {
       expect(outcome.isError, outcome.text).toBe(true);
       expect(outcome.value).not.toHaveProperty("result");
       expect(outcome.value).toMatchObject({ error: { code: "budget_exceeded", retryable: false } });
       expect(outcome.value.note).toContain("calls[].resultId");
-      expect(required(follow).result, required(follow).text).toEqual(
-        Array.from({ length: 20 }, (_, index) => `row-${index}`),
+      const kept = ((outcome.value.calls ?? []) as { resultId?: string }[]).flatMap(({ resultId }, index) =>
+        resultId === undefined ? [] : `row-${index}`,
       );
+      expect(kept).toHaveLength(16);
+      expect(required(follow).result, required(follow).text).toEqual(kept);
       expect(state.calls["reader.read"]).toBe(20);
     },
   },

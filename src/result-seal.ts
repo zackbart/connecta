@@ -46,7 +46,7 @@ export class HeldResults {
   constructor(
     readonly secrets: SentSecrets,
     private readonly request: Pick<RequestOwner, "credentialReads" | "teardown">,
-    readonly recovery = false,
+    readonly stashShare = 1,
   ) {}
 
   /** False once sealing began: a late entry would never become readable, and a late host call never starts. */

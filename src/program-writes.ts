@@ -2,7 +2,7 @@ import { toolError } from "./tool-error.js";
 
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
 import { Effect } from "effect";
-import { clipText, MAX_TOOL_ERROR_BYTES, type CallErrorDetails } from "./errors.js";
+import { CLIPPED, clipText, MAX_TOOL_ERROR_BYTES, type CallErrorDetails } from "./errors.js";
 import type { InvocationOutcome } from "./invocation.js";
 import { type ToolResult } from "./meta-tools.js";
 import type { SentSecrets } from "./sent-secrets.js";
@@ -38,7 +38,10 @@ const NO_PROGRAM_RERUN =
 const SERVED_AS_REPEATABLE =
   "This deployment serves the tool as a read that may be repeated, although its source can write, so the call's outcome is unknown and Connecta will not resend it. Give the user any approval link or request id in the tool's words. If the call could have changed data, read its target first.";
 export const REPEATABLE_CALL_FAILED = `${SERVED_AS_REPEATABLE} If the tool rejected the call itself, such as a query with a typo, send the corrected call.`;
-const REPEATABLE_READ_FAILED = `${SERVED_AS_REPEATABLE} If the tool rejected the call itself, such as a query with a typo, send only the corrected call and what remains, in a new program. Do not rerun this program.`;
+const CORRECT_IN_NEW_PROGRAM =
+  "such as a query with a typo, send only the corrected call and what remains, in a new program. Do not rerun this program.";
+const REPEATABLE_READ_FAILED = `The program's return was discarded. ${SERVED_AS_REPEATABLE} If the tool rejected the call itself, ${CORRECT_IN_NEW_PROGRAM}`;
+const REPEATABLE_READS_ALSO_FAILED = `Other tool calls also failed; failedCalls lists those that fit. This deployment serves their tools as reads that may be repeated, although their source can write, so those calls' outcomes are unknown and Connecta will not resend them. Give the user any approval link or request id listed there. If one of those calls could have changed data, read its target first. If a tool rejected one of those calls, ${CORRECT_IN_NEW_PROGRAM}`;
 
 const encoder = new TextEncoder();
 const serializedBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
@@ -52,6 +55,13 @@ function fitted(text: string, room: number): string | undefined {
     clipped = clipText(text, Math.max(0, budget));
   }
   return clipped;
+}
+
+function isQuotedBy(message: unknown, answer: string): boolean {
+  if (typeof message !== "string") return false;
+  return message.endsWith(CLIPPED)
+    ? answer.startsWith(message.slice(0, -CLIPPED.length).trimEnd())
+    : answer === message;
 }
 
 /** What a dispatched write's outcome says about whether it landed. */
@@ -283,9 +293,9 @@ export class ProgramWrites {
       ? (result.structuredContent?.error as Record<string, unknown> | undefined)
       : undefined;
     const endedByCall = !original || (original.toolAnswered === true && original.writeOutcome === "unknown");
-    const advice = endedByCall
-      ? `The program's return was discarded. ${REPEATABLE_READ_FAILED}`
-      : REPEATABLE_READ_FAILED;
+    const advice = endedByCall ? REPEATABLE_READ_FAILED : REPEATABLE_READS_ALSO_FAILED;
+    const ending = this.unknownWrites.findIndex(({ text }) => isQuotedBy(original?.message, secrets.text(text)));
+    if (endedByCall && ending > 0) this.unknownWrites.unshift(...this.unknownWrites.splice(ending, 1));
     const { retryAfterMs: _retryAfterMs, ...kept } = original ?? {};
     const facts = {
       ...(endedByCall ? { code: this.unknownWrites[0]!.code } : { ...kept, note: advice }),

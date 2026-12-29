@@ -681,8 +681,8 @@ offset in a new program. An id appears in `calls` only once its entry is
 stored, and the note only when one did. The first 20 completed reads are kept,
 sharing one storage deadline (1 s, or a quarter of the time left to answer); an
 entry not stored by then gets no id, so slow storage costs the retention, never the response.
-They are stored only while the deployment's stash is under half full, in entries and bytes, so
-oversized results keep the other half. A write
+They are stored only while the deployment's stash is under half full (a quarter
+after a host-call budget stop, 16 reads by default), in entries and bytes. A write
 never gets a `resultId`; a successful run, or one ended by any other
 budget, returns none. A read whose handle the program already saw reuses that stash at no
 storage cost, and its id appears only once the run's sealing publishes it.
@@ -1066,7 +1066,7 @@ approval token, send only that, as a new call.
 
 Exception: when every source write a run sent is served as `read-repeatable`
 and each unknown one is a tool's own error, such as a rejected query, the run
-fails with that call's code, or with the other error that ended it, and lists
+fails with that call's code and words, or with the other error that ended it, and lists
 them in `failedCalls`, not `unknownWrites`. They still count in
 `writes.unknown`: check the target if they could have changed data, then send
 only the corrected call and what remains, never the program.
@@ -1173,7 +1173,8 @@ contract. QuickJS has no `DOMException`: invalid `atob` or `btoa` input throws a
 encoding but UTF-8 with `RangeError`. Conversions count toward its CPU budget
 (`L5`): roughly 50 to 200 ms per MB of plain text or base64, 600 ms for text full
 of control characters or unpaired surrogates, and up to 0.1 ms per short string,
-so spread thousands of small ones across programs. A per-byte loop costs more.
+so spread thousands of small ones across programs. A conversion can run past the
+budget until elapsed time ends the program. A per-byte loop costs more.
 
 **X9. Values outside JSON.** The Dynamic Worker ends the run; QuickJS converts
 lossily (a cyclic object returns `"[object Object]"`). Neither returns the

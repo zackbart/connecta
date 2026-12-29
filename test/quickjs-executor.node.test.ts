@@ -1320,6 +1320,29 @@ describe("the QuickJS runtime inside the child", () => {
     expect(core.used()).toBeLessThan(100 + 2 * burstMs);
   });
 
+  it.each([
+    ["one row", 1],
+    ["ten rows at once", 10],
+  ])("L5 INV-9: a budget stop inside a caught text conversion sends no write for %s", async (_label, rows) => {
+    const core = modelCore({ tickMs: 1, refreshedByProcessTotal: true });
+    vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(() => {
+      core.busy(10);
+      return new Uint8Array(1);
+    });
+    const write = vi.fn(async () => "written");
+    const outcome = await finished(
+      `async () => Promise.all(Array.from({ length: ${rows} }, async () => {
+        for (;;) {
+          try { new TextEncoder().encode("\\u0001".repeat(300)); } catch { await h.write(); }
+        }
+      }))`,
+      [{ name: "h", fns: { write } }],
+      { cpuTimeMs: 100 },
+    );
+    expect(outcome.error).toBe("Execution exceeded the 100ms guest CPU budget.");
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("L5: charges a guest its CPU time, not the time it waits for a busy machine's cores", async () => {
     const core = modelCore({ tickMs: 4, refreshedByProcessTotal: true });
     const burst = async () => {

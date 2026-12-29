@@ -450,14 +450,14 @@ export interface RegistryView {
    * Reserve deployment-wide capacity before writing a paging envelope's chunks.
    * `holdFirst` charges the whole envelope but leaves chunk 0, which makes the
    * result readable, for the caller to write once the result is sealed.
-   * `recovery` books a failed run's completed read, and only from the first half
-   * of the capacity, so such copies never crowd out an oversized result.
+   * `share` books only while the stash holds less than that fraction of its
+   * capacity, so a failed run's kept reads never crowd out an oversized result.
    */
   stashResult(
     id: string,
     chunks: readonly string[],
     ttlSeconds: number,
-    options?: { readonly holdFirst?: boolean; readonly recovery?: boolean },
+    options?: { readonly holdFirst?: boolean; readonly share?: number },
   ): Promise<boolean>;
   /**
    * Give back a stashed result nobody can name any more. Best effort: a failure
@@ -1170,7 +1170,7 @@ export class Registry implements RegistryView {
     id: string,
     chunks: readonly string[],
     ttlSeconds: number,
-    options: { readonly partition?: string; readonly holdFirst?: boolean; readonly recovery?: boolean } = {},
+    options: { readonly partition?: string; readonly holdFirst?: boolean; readonly share?: number } = {},
   ): Promise<boolean> {
     return runOnPartition(
       registryEdgeProgram(Registry.prototype, this, "stashResult", id, chunks, ttlSeconds, options),
@@ -1625,10 +1625,10 @@ export class Registry implements RegistryView {
       stashResult: (self, id, chunks, ttlSeconds, options = {}) =>
         Effect.gen({ self }, function* () {
           const partition = options.partition ?? scopes.results;
-          const share = options.recovery ? 2 : 1;
-          const maxBytes = (this.opts.results?.maxStashBytes ?? CONFIG_DEFAULTS.results.maxStashBytes) / share;
+          const share = options.share ?? 1;
+          const maxBytes = (this.opts.results?.maxStashBytes ?? CONFIG_DEFAULTS.results.maxStashBytes) * share;
           const maxEntries = Math.floor(
-            (this.opts.results?.maxStashEntries ?? CONFIG_DEFAULTS.results.maxStashEntries) / share,
+            (this.opts.results?.maxStashEntries ?? CONFIG_DEFAULTS.results.maxStashEntries) * share,
           );
           const bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
           if (bytes > maxBytes || maxEntries === 0) return false;
@@ -2039,7 +2039,7 @@ class ScopedRegistryView implements RegistryView {
     id: string,
     chunks: readonly string[],
     ttlSeconds: number,
-    options: { readonly holdFirst?: boolean; readonly recovery?: boolean } = {},
+    options: { readonly holdFirst?: boolean; readonly share?: number } = {},
   ): Promise<boolean> {
     return this.root.stashResult(id, chunks, ttlSeconds, {
       ...options,
