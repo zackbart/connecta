@@ -41,6 +41,7 @@ function setup(
     clerkFrontend?: string;
     ui?: boolean;
     sibling?: boolean;
+    appOrigins?: readonly string[];
     hooks?: Partial<Pick<Connector, "verifyCallbackIssuer" | "verifyCallbackParameters" | "consumeAuthError">>;
     warnings?: string[];
   } = {},
@@ -87,6 +88,7 @@ function setup(
               ...(options.clerkFrontend ? { frontendApiUrl: options.clerkFrontend } : {}),
             }),
             activityActorNamespace: "https://clerk.example.test",
+            ...(options.appOrigins ? { appOrigins: options.appOrigins } : {}),
           }));
   const namespace = provider === "access" ? "cloudflare-access" : "https://clerk.example.test";
   const build = (maintainerIds: string[]) => {
@@ -1114,5 +1116,146 @@ describe("OAuth identity and signature boundaries", () => {
     expect((await wrongKey.fetch(new Request(original, { headers: { Cookie: "__session=alice" } }))).status).toBe(400);
     expect(flow.startAuth).not.toHaveBeenCalled();
     expect((await flow.browser(original.href, "alice")).status).toBe(302);
+  });
+});
+
+describe("connections managed from a trusted app origin", () => {
+  const APP = "https://app.example.test";
+  const PAGE = `${APP}/team/connections?view=mine`;
+  const fromApp = (user: string, method = "GET", origin = APP) => ({
+    method,
+    headers: { Origin: origin, Authorization: `Bearer ${user}` },
+  });
+  const connect = (returnTo?: string) =>
+    `${BASE}/ui/oauth/service?mode=continue${returnTo === undefined ? "" : `&return_to=${encodeURIComponent(returnTo)}`}`;
+  const appFlow = (authScope: "personal" | "shared" = "personal", options: Parameters<typeof setup>[2] = {}) =>
+    setup("clerk", authScope, { bobMember: true, appOrigins: [APP], ...options });
+  const started = async (flow: ReturnType<typeof setup>, user = "bob") => {
+    const response = await flow.app.fetch(new Request(connect(PAGE), fromApp(user, "POST")));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBe(APP);
+    return ((await response.json()) as { authorizationUrl: string }).authorizationUrl;
+  };
+  const landing = (response: Response) => {
+    expect(response.status).toBe(303);
+    const url = new URL(response.headers.get("Location")!);
+    return { page: `${url.origin}${url.pathname}`, ...Object.fromEntries(url.searchParams) };
+  };
+  const landed = (result: string) => ({
+    page: `${APP}/team/connections`,
+    view: "mine",
+    connection: "service",
+    connection_result: result,
+  });
+
+  it.each(["bob", "alice"])("lists, connects and returns %s to the app that asked", async (user) => {
+    const flow = appFlow();
+    const listed = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp(user)));
+    expect(listed.headers.get("Access-Control-Allow-Origin")).toBe(APP);
+    expect(listed.headers.get("Vary")).toContain("Origin");
+    expect(await listed.json()).toMatchObject({
+      schemaVersion: 1,
+      connectors: [
+        {
+          id: "service",
+          authScope: "personal",
+          connection: { state: "auth_required" },
+          manage: { kind: "oauth", actions: ["connect", "restart", "disconnect"] },
+        },
+      ],
+    });
+    const begun = await flow.browser(await started(flow, user), user);
+    expect(begun.headers.get("Location")).toContain(AS);
+    expect(landing(await flow.callback(user))).toEqual(landed("connected"));
+    expect(flow.finishAuth).toHaveBeenCalledTimes(1);
+    const removed = await flow.app.fetch(new Request(`${BASE}/ui/oauth/service`, fromApp(user, "DELETE")));
+    expect(removed.status).toBe(204);
+  });
+
+  it("returns a declined consent, a failed exchange and a failed start to the app", async () => {
+    const declined = appFlow("personal", { hooks: { consumeAuthError: async () => {} } });
+    const begun = await declined.browser(await started(declined), "bob");
+    const state = new URL(begun.headers.get("Location")!).searchParams.get("state")!;
+    const refused = await declined.browser(`${BASE}/oauth/callback/service?error=access_denied&state=${state}`, "bob");
+    expect(landing(refused)).toEqual(landed("denied"));
+
+    const failed = appFlow();
+    await failed.browser(await started(failed), "bob");
+    failed.finishAuth.mockRejectedValueOnce(new Error("exchange refused"));
+    expect(landing(await failed.callback("bob"))).toEqual(landed("exchange_failed"));
+
+    const unstarted = appFlow();
+    unstarted.startAuth.mockRejectedValueOnce(new Error("provider down"));
+    expect(landing(await unstarted.browser(await started(unstarted), "bob"))).toEqual(landed("start_failed"));
+  });
+
+  it("INV-4: never sends another person, or an unknown callback, to the app", async () => {
+    const flow = appFlow();
+    const link = await started(flow);
+    expect((await flow.browser(link, "alice")).status).toBe(403);
+    await flow.browser(link, "bob");
+    expect((await flow.callback("alice")).status).toBe(400);
+    expect((await flow.callback("bob", "forged")).status).toBe(400);
+    expect(flow.finishAuth).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "https://evil.example.test/",
+    "https://app.example.test.evil.test/",
+    `${APP}@evil.test/`,
+    "javascript:alert(1)",
+    "/team",
+    `${APP}/#fragment`,
+    `${APP}/${"a".repeat(1100)}`,
+  ])("refuses to return to %s", async (returnTo) => {
+    const response = await appFlow().app.fetch(new Request(connect(returnTo), fromApp("bob", "POST")));
+    expect(response.status).toBe(400);
+  });
+
+  it("refuses a return page to Connecta's own pages and a link whose app is no longer trusted", async () => {
+    const flow = appFlow();
+    const own = await flow.app.fetch(new Request(connect(PAGE), fromApp("bob", "POST", BASE)));
+    expect(own.status).toBe(400);
+    const link = await started(flow);
+    const removed = setup("clerk", "personal", { bobMember: true });
+    expect((await removed.browser(link, "bob")).status).toBe(400);
+  });
+
+  it("INV-4: an app reaches no shared connection, not even a maintainer's", async () => {
+    const flow = appFlow("shared");
+    const listed = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp("alice")));
+    expect(await listed.json()).toMatchObject({ connectors: [] });
+    for (const method of ["POST", "DELETE"]) {
+      const response = await flow.app.fetch(new Request(`${BASE}/ui/oauth/service`, fromApp("alice", method)));
+      expect(response.status, method).toBe(403);
+    }
+  });
+
+  it("INV-4: an unlisted origin and a cookie session from the app change nothing", async () => {
+    const flow = appFlow();
+    const foreign = await flow.app.fetch(new Request(connect(), fromApp("bob", "POST", "https://evil.example.test")));
+    expect(foreign.status).toBe(403);
+    expect(foreign.headers.get("Access-Control-Allow-Origin")).toBeNull();
+    const cookie = await flow.app.fetch(
+      new Request(connect(), { method: "POST", headers: { Origin: APP, Cookie: "__session=bob" } }),
+    );
+    expect(cookie.status).toBe(403);
+  });
+
+  it("answers preflight and grants CORS on the connection routes only", async () => {
+    const flow = appFlow();
+    const preflight = (path: string, origin = APP) =>
+      flow.app.fetch(new Request(`${BASE}${path}`, { method: "OPTIONS", headers: { Origin: origin } }));
+    const allowed = await preflight("/ui/oauth/service");
+    expect(allowed.status).toBe(204);
+    expect(allowed.headers.get("Access-Control-Allow-Origin")).toBe(APP);
+    expect(allowed.headers.get("Access-Control-Allow-Credentials")).toBeNull();
+    expect(
+      (await preflight("/ui/oauth/service", "https://evil.example.test")).headers.get("Access-Control-Allow-Origin"),
+    ).toBeNull();
+    for (const path of ["/ui/api/config", "/ui/data", "/ui/access-tokens", "/ui/connectors/service"]) {
+      const response = await flow.app.fetch(new Request(`${BASE}${path}`, fromApp("alice")));
+      expect(response.headers.get("Access-Control-Allow-Origin"), path).toBeNull();
+    }
   });
 });

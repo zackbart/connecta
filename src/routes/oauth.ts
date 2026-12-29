@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { configuredAppOrigins, isReturnUrl, returnToApp } from "../app-origin.js";
 import { htmlSecurityHeaders } from "../html-security.js";
 import { authorizationCredential } from "../inbound-credential.js";
 import { closeConnectorScope } from "../connector-scope.js";
@@ -145,6 +146,9 @@ async function finishOAuthCallback(context: RouteContext): Promise<Response> {
     await equalizeRefusalCost(connectorContext, state);
     return refused();
   }
+  let returnTo: string | null = null;
+  const finish = (reason: OAuthCallbackReason, expected?: string) =>
+    returnTo ? returnToApp(returnTo, id, reason) : html(reason, opts, connector, expected);
   try {
     const expectedPrincipalKey = callbackTarget?.principalKey;
     const browserIdentity = await authorizeUiIdentity(
@@ -226,6 +230,8 @@ async function finishOAuthCallback(context: RouteContext): Promise<Response> {
     if (error !== null && !connector.consumeAuthError) return refused();
     {
       try {
+        const stored = state === null ? null : await opts.registry.oauthReturnTo(id, state);
+        if (isReturnUrl(stored, configuredAppOrigins(opts.config.auth))) returnTo = stored;
         if (!(await opts.registry.consumeOAuthHandoff(id, state, expectedPrincipalKey)))
           return refusedBecause("handoff missing, expired or used");
       } catch (err) {
@@ -234,7 +240,7 @@ async function finishOAuthCallback(context: RouteContext): Promise<Response> {
           "OAuth callback handoff could not be consumed; no authorization code was exchanged",
           failureRecord({ connector: id }, err),
         );
-        return html("handoff_failed", opts, connector);
+        return finish("handoff_failed");
       }
     }
     if (error !== null) {
@@ -247,16 +253,19 @@ async function finishOAuthCallback(context: RouteContext): Promise<Response> {
           "OAuth error callback consent could not be consumed; no authorization code was exchanged",
           failureRecord({ connector: id }, err),
         );
-        return withSessionCookies(html("handoff_failed", opts, connector), browserIdentity.sessionCookies);
+        return withSessionCookies(finish("handoff_failed"), browserIdentity.sessionCookies);
       }
-      return withSessionCookies(html(providerErrorReason(error), opts), browserIdentity.sessionCookies);
+      return withSessionCookies(
+        returnTo ? finish(providerErrorReason(error)) : html(providerErrorReason(error), opts),
+        browserIdentity.sessionCookies,
+      );
     }
     if (accountRestrictionOf(connector))
       attachCaller(connectorContext, { identity: browserIdentity.identity, authenticated: true });
     try {
       await connector.finishAuth(code!, connectorContext, url.searchParams);
       await callbackRegistry!.invalidateStored(id);
-      return withSessionCookies(html("connected", opts, connector), browserIdentity.sessionCookies);
+      return withSessionCookies(finish("connected"), browserIdentity.sessionCookies);
     } catch (err) {
       if (claimedByAnotherCallback(err)) {
         opts.config.logger.warn(
@@ -278,14 +287,14 @@ async function finishOAuthCallback(context: RouteContext): Promise<Response> {
         opts.config.logger.warn(
           `[connecta] refused an OAuth callback for connector ${loggableValue(id)}: ${reason}. Nothing was stored.`,
         );
-        return withSessionCookies(html(reason, opts, connector, expected), browserIdentity.sessionCookies);
+        return withSessionCookies(finish(reason, expected), browserIdentity.sessionCookies);
       }
       opts.config.logger.warn(
         `[connecta] OAuth callback for connector ${loggableValue(id)} failed ` +
           `with 500: the authorization code exchange failed${exchangeErrorCode(err)}. ` +
           "Check the connector's client configuration and re-run authorization.",
       );
-      return withSessionCookies(html("exchange_failed", opts, connector), browserIdentity.sessionCookies);
+      return withSessionCookies(finish("exchange_failed"), browserIdentity.sessionCookies);
     }
   } finally {
     await closeConnectorScope(connector, connectorContext, context.defer);

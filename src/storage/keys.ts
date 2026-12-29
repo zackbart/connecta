@@ -319,7 +319,7 @@ export const oauthHandoffKeys = {
   family: {
     name: "oauth-handoff",
     scope: "root",
-    prefixes: ["oauth-handoff:v1:"],
+    prefixes: ["oauth-handoff:v1:", "oauth-return:v1:"],
     version: { number: 1, in: "key" },
     codec: textCodec,
     ttl: { kind: "fixed", seconds: OAUTH_HANDOFF_TTL_SECONDS },
@@ -327,6 +327,8 @@ export const oauthHandoffKeys = {
   },
   handoff: (connectorId: string, stateHash: string) =>
     validateStorageKey(`oauth-handoff:v1:${connectorId}:${stateHash}`),
+  returnTo: (connectorId: string, stateHash: string) =>
+    validateStorageKey(`oauth-return:v1:${connectorId}:${stateHash}`),
 } as const satisfies Keyed;
 
 /**

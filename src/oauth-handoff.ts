@@ -1,3 +1,4 @@
+import { configuredAppOrigins, isReturnUrl } from "./app-origin.js";
 import { decodeBase64url, encodeBase64url, sha256Hex } from "./bytes.js";
 import { upwardStep } from "./upward.js";
 import { authCall, authInvoke, authFlow, authStorage, authValue, registerAuth } from "./auth/native.js";
@@ -21,6 +22,8 @@ interface Handoff {
   force: boolean;
   /** The first link of a forced flow, whose rounds share one reset. Absent on that link. */
   flow?: string;
+  /** Where in the requesting app the browser goes once consent ends. Absent for links Connecta's own pages and MCP issue. */
+  returnTo?: string;
 }
 
 function encodeHandoff(h: Handoff): string {
@@ -33,6 +36,7 @@ function encodeHandoff(h: Handoff): string {
     h.nonce,
     h.force ? "1" : "0",
     h.flow ?? "",
+    ...(h.returnTo ? [h.returnTo] : []),
   ]
     .map((field) => `${field.length}:${field}`)
     .join("");
@@ -41,7 +45,7 @@ function encodeHandoff(h: Handoff): string {
 function decodeHandoff(value: string): Handoff {
   const fields: string[] = [];
   let offset = 0;
-  while (offset < value.length && fields.length < 8) {
+  while (offset < value.length && fields.length < 9) {
     const colon = value.indexOf(":", offset);
     const lengthText = value.slice(offset, colon);
     if (colon < offset || !/^(0|[1-9][0-9]*)$/.test(lengthText)) throw new Error("Invalid handoff field");
@@ -51,8 +55,8 @@ function decodeHandoff(value: string): Handoff {
     fields.push(value.slice(offset, offset + length));
     offset += length;
   }
-  const [connector, owner, principal, origin, expiry, nonce, force, flow] = fields;
-  if (fields.length !== 8 || offset !== value.length || !/^[0-9a-z]+$/.test(expiry!) || !/^[01]$/.test(force!))
+  const [connector, owner, principal, origin, expiry, nonce, force, flow, returnTo] = fields;
+  if (fields.length < 8 || offset !== value.length || !/^[0-9a-z]+$/.test(expiry!) || !/^[01]$/.test(force!))
     throw new Error("Invalid handoff fields");
   return {
     connector: connector!,
@@ -63,6 +67,7 @@ function decodeHandoff(value: string): Handoff {
     nonce: nonce!,
     force: force === "1",
     ...(flow ? { flow } : {}),
+    ...(returnTo ? { returnTo } : {}),
   };
 }
 
@@ -133,8 +138,9 @@ export function oauthConnectUrl(
   principal: string | undefined,
   force = false,
   opaque = false,
+  returnTo?: string,
 ): Promise<string> {
-  return runEdge(oauthConnectUrlNative(opts, baseUrl, connectorId, principal, force, opaque));
+  return runEdge(oauthConnectUrlNative(opts, baseUrl, connectorId, principal, force, opaque, returnTo));
 }
 const oauthConnectUrlNative = /* @__PURE__ */ registerAuth(
   oauthConnectUrl,
@@ -145,6 +151,7 @@ const oauthConnectUrlNative = /* @__PURE__ */ registerAuth(
     principal: string | undefined,
     force: boolean = false,
     opaque: boolean = false,
+    returnTo?: string,
   ) {
     return authFlow<string>(function* () {
       return (yield* upwardStep(
@@ -155,6 +162,8 @@ const oauthConnectUrlNative = /* @__PURE__ */ registerAuth(
           principal,
           force,
           opaque,
+          undefined,
+          returnTo,
         ]),
       )).url;
     });
@@ -169,8 +178,9 @@ export function oauthConnectLink(
   force = false,
   opaque = false,
   flow?: string,
+  returnTo?: string,
 ): Promise<{ url: string; nonce: string }> {
-  return runEdge(oauthConnectLinkNative(opts, baseUrl, connectorId, principal, force, opaque, flow));
+  return runEdge(oauthConnectLinkNative(opts, baseUrl, connectorId, principal, force, opaque, flow, returnTo));
 }
 const oauthConnectLinkNative = /* @__PURE__ */ registerAuth(
   oauthConnectLink,
@@ -182,6 +192,7 @@ const oauthConnectLinkNative = /* @__PURE__ */ registerAuth(
     force: boolean = false,
     opaque: boolean = false,
     flow?: string,
+    returnTo?: string,
   ) {
     return authFlow<{ url: string; nonce: string }>(function* () {
       const unavailable = oauthConnectUnavailable(opts);
@@ -198,6 +209,7 @@ const oauthConnectLinkNative = /* @__PURE__ */ registerAuth(
         nonce: crypto.randomUUID(),
         force,
         ...(flow ? { flow } : {}),
+        ...(returnTo ? { returnTo } : {}),
       };
       const vault = opts.config.vault!;
       if (opaque && (!vault.seal || !vault.open))
@@ -375,6 +387,7 @@ function* signedHandoff(opts: ServerOptions, baseUrl: string, connectorId: strin
       (typeof h.flow !== "string" || !/^[a-f0-9-]{36}$/.test(h.flow) || h.flow === h.nonce || !h.force)
     )
       return null;
+    if (h.returnTo !== undefined && !isReturnUrl(h.returnTo, configuredAppOrigins(opts.config.auth))) return null;
     return h;
   } catch {
     return null;

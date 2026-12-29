@@ -1317,7 +1317,7 @@ describe("production HTTP dispatcher", () => {
     );
     const caller = new AbortController();
     const ctx = context("/connect/crm", { signal: caller.signal });
-    ctx.opts = { config: { ui: { handle } } } as unknown as RouteContext["opts"];
+    ctx.opts = { config: { auth: [], ui: { handle } } } as unknown as RouteContext["opts"];
     let settled = false;
     const done = runEdge(route(ctx), { signal: caller.signal }).then(
       () => {

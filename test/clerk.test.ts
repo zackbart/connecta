@@ -496,6 +496,54 @@ describe("clerkAuth inbound auth", () => {
       });
     });
 
+    it("INV-4: accepts an app origin's session only as a Bearer from that origin on connection routes", async () => {
+      const APP = "https://app.example.com";
+      mocks.authenticateRequest.mockResolvedValue({
+        toAuth: () => ({
+          isAuthenticated: true,
+          tokenType: "session_token",
+          userId: "user_123",
+          sessionClaims: { azp: APP },
+        }),
+      });
+      const auth = clerkAuth({
+        publishableKey,
+        secretKey: "sk_test_fake",
+        publicUrl: BASE,
+        appOrigins: [APP, "http://localhost:5173"],
+      });
+      const status = async (path: string, headers: Record<string, string>) => {
+        const result = await auth.authorize(new Request(`${BASE}${path}`, { headers }), BASE);
+        return result.ok ? 200 : result.response.status;
+      };
+      const bearer = { Authorization: "Bearer app-session" };
+      for (const path of [
+        "/ui/api/connections",
+        "/ui/oauth/notes",
+        "/ui/credentials/notes",
+        "/ui/credentials/notes/test",
+      ])
+        expect(await status(path, { ...bearer, Origin: APP }), path).toBe(200);
+      for (const path of ["/ui/api/config", "/ui/data", "/ui/access-tokens", "/connect/notes", "/oauth/callback/notes"])
+        expect(await status(path, { ...bearer, Origin: APP }), path).toBe(401);
+      expect(await status("/ui/api/connections", bearer)).toBe(401);
+      expect(await status("/ui/api/connections", { ...bearer, Origin: BASE })).toBe(401);
+      expect(await status("/ui/api/connections", { ...bearer, Origin: "http://localhost:5173" })).toBe(401);
+      expect(await status("/ui/api/connections", { Origin: APP, Cookie: "__session=app-session" })).toBe(401);
+    });
+
+    it.each([
+      ["http://app.example.com"],
+      ["https://app.example.com/"],
+      ["https://*.example.com/x"],
+      ["null"],
+      ["https://app.example.com", "https://app.example.com"],
+    ])("refuses the app origins %s", (...appOrigins) => {
+      expect(() => clerkAuth({ publishableKey, secretKey: "sk_test_fake", publicUrl: BASE, appOrigins })).toThrow(
+        "appOrigins",
+      );
+    });
+
     it.each([{ expired: true }, { subject: "user_other" }, { client_id: "client_other" }])(
       "rejects an opaque verification response that disagrees with SDK authentication: %j",
       async (claims) => {

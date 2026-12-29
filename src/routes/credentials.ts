@@ -1,3 +1,4 @@
+import { appRequestOrigin, configuredAppOrigins } from "../app-origin.js";
 import { failureRecord, logFailure } from "../operator-record.js";
 import { Effect } from "effect";
 import { claimConnectorScopeCleanup } from "../connector-scope.js";
@@ -182,7 +183,8 @@ function credentialRequest(
     const vault = opts.config.vault;
     if (!vault) return yield* refuse("credential storage is not configured", 503);
     const sources = secretSourceMap(opts.config.secretSources);
-    if (!isSameOrigin(request, baseUrl)) {
+    const appOrigin = appRequestOrigin(request, configuredAppOrigins(opts.config.auth));
+    if (!appOrigin && !isSameOrigin(request, baseUrl)) {
       return yield* refuse("same-origin request required", 403);
     }
     const authz = yield* authorizedPerson(context, "credential management");
@@ -191,7 +193,7 @@ function credentialRequest(
     const connector = registry.getConnector(connectorId);
     const credential = connector?.credential;
     if (!connector || !credential) return yield* refuse("unknown credential slot", 404);
-    if (!mayManageConnector(opts, authz, connector)) {
+    if ((appOrigin && connector.authScope !== "personal") || !mayManageConnector(opts, authz, connector)) {
       return yield* refuse("credential management is not permitted", 403);
     }
     const personal = connector.authScope === "personal";

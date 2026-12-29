@@ -1,6 +1,7 @@
 import { isRecord } from "../json-record.js";
 import type { ClerkGateClient, ClerkUser } from "./clerk-sdk/client.js";
 import { Effect } from "effect";
+import { appRequestOrigin, isAppOrigin } from "../app-origin.js";
 import { authorizationCredential, authorizationRequest, isMachineCredential } from "../inbound-credential.js";
 import { fromSignal, runEdge } from "../runtime/run.js";
 import {
@@ -64,6 +65,14 @@ export interface ClerkAuthOptions {
    */
   organizationId?: string;
   /**
+   * Exact origins of your own apps on this same Clerk instance, e.g.
+   * `["https://app.example.com"]`. A person signed in to one may list, connect
+   * and disconnect their own personal connections here from that app, by
+   * sending its session token as a Bearer. Shared connections, operator data
+   * and tokens stay refused. HTTPS, or HTTP on loopback.
+   */
+  appOrigins?: readonly string[];
+  /**
    * Email domains this deployment admits, e.g. `["acme.com"]`. An
    * authenticated user whose verified primary email is not on one of them is
    * rejected exactly like a `gate` rejection. Matching is exact on the whole
@@ -119,6 +128,14 @@ function fapiUrl(publishableKey: string): string {
     throw new Error("clerkAuth: `publishableKey` does not decode to a Frontend API domain." + shape);
   }
   return `https://${domain}`;
+}
+
+function validatedAppOrigins(origins: ClerkAuthOptions["appOrigins"]): readonly string[] {
+  if (origins === undefined) return [];
+  if (!Array.isArray(origins) || !origins.every(isAppOrigin) || new Set(origins).size !== origins.length) {
+    throw new Error("clerkAuth: `appOrigins` must be distinct exact HTTPS origins, or HTTP on loopback.");
+  }
+  return [...origins];
 }
 
 const GATE_ALLOWED_TTL_MS = 60 * 1000;
@@ -609,6 +626,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   const inFlightActivityLabelIds = new Set<string>();
   let activeActivityLabelLookups = 0;
 
+  const appOrigins = validatedAppOrigins(opts.appOrigins);
   const resolveBase = (baseUrl: string) => opts.publicUrl ?? baseUrl;
 
   const cacheActivityLabel = (userId: string, label: string | undefined): void => {
@@ -791,6 +809,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     kind: "clerk",
     interactiveOperator: true,
     ...(opts.publicUrl === undefined ? { requiresPublicUrl: true as const } : {}),
+    ...(appOrigins.length ? { appOrigins } : {}),
     recognizesCredential: (request) => {
       if (authorizationCredential(request).kind !== "absent") return !isMachineCredential(request);
       return (
@@ -940,7 +959,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
               }
               const azp = auth.sessionClaims?.azp;
               const origin = new URL(resolveBase(baseUrl)).origin;
-              if (azp && azp !== origin) {
+              if (azp && azp !== origin && azp !== appRequestOrigin(request, appOrigins)) {
                 logDenial("session_origin_mismatch");
                 return { ok: false, response: unauthorized(baseUrl, tokenPresent, request) };
               }

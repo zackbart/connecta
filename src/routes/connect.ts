@@ -1,3 +1,4 @@
+import { returnToApp } from "../app-origin.js";
 import { catalogOwnerPartition } from "../catalog-policy.js";
 import { forgetSignInSkips } from "../discovery-health.js";
 import { ConnectorCallError } from "../errors.js";
@@ -165,6 +166,8 @@ async function connect(context: RouteContext): Promise<Response> {
   let ctx = registry.contextFor(id, baseUrl, scope, context.defer ? { defer: context.defer } : {});
   const timeoutError = new ConnectorCallError("timeout", "OAuth authorization start timed out");
   let claimed = false;
+  const startFailed = (error: string, status: number) =>
+    handoff.returnTo && claimed ? returnToApp(handoff.returnTo, id, "start_failed") : refuse(error, status);
   try {
     const claim = await claimOAuthConnectStart(opts, handoff);
     if (claim === "pending") return starting();
@@ -188,7 +191,7 @@ async function connect(context: RouteContext): Promise<Response> {
                   target = new URL(started.authorizationUrl);
                 } catch {}
                 if (target && ["https:", "http:"].includes(target.protocol) && !target.username && !target.password) {
-                  await registry.bindOAuthHandoff(id, target.href);
+                  await registry.bindOAuthHandoff(id, target.href, undefined, handoff.returnTo);
                 } else {
                   return { ...started, authorizationUrl: undefined };
                 }
@@ -206,7 +209,9 @@ async function connect(context: RouteContext): Promise<Response> {
       await runEdge(forgetSignInSkips(catalogOwnerPartition(ctx).storage, id, opts.config.logger));
       if (!(await finishOAuthConnectStart(opts, handoff, "started"))) return invalidLink();
       return withSessionCookies(
-        new Response("This connector is already connected.", { headers: { "Cache-Control": "no-store" } }),
+        handoff.returnTo
+          ? returnToApp(handoff.returnTo, id, "connected")
+          : new Response("This connector is already connected.", { headers: { "Cache-Control": "no-store" } }),
         authz.sessionCookies,
       );
     }
@@ -220,7 +225,7 @@ async function connect(context: RouteContext): Promise<Response> {
           state: status.state,
         }),
       );
-      return refuse(
+      return startFailed(
         status.state === "auth_required"
           ? "OAuth authorization requires consent but no safe URL is available"
           : "OAuth authorization could not start",
@@ -229,7 +234,7 @@ async function connect(context: RouteContext): Promise<Response> {
     }
     const target = new URL(status.authorizationUrl);
     if (!["https:", "http:"].includes(target.protocol) || target.username || target.password)
-      return refuse("OAuth authorization returned no safe URL", 502);
+      return startFailed("OAuth authorization returned no safe URL", 502);
     if (!(await finishOAuthConnectStart(opts, handoff, "started"))) return invalidLink();
     return withSessionCookies(
       new Response(null, { status: 302, headers: { Location: target.href, "Cache-Control": "no-store" } }),
@@ -238,9 +243,9 @@ async function connect(context: RouteContext): Promise<Response> {
   } catch (error) {
     await drainOAuthStartResets(scope);
     await registry.invalidateStored(id);
-    if (error === timeoutError) return refuse("OAuth authorization start timed out", 504);
+    if (error === timeoutError) return startFailed("OAuth authorization start timed out", 504);
     logFailure(opts.config.logger, "OAuth start failed", failureRecord({ connector: id }, error));
-    return refuse("OAuth authorization could not start", 400);
+    return startFailed("OAuth authorization could not start", 400);
   } finally {
     await drainOAuthStartResets(scope);
     await closeConnectorScope(connector, ctx, context.defer);

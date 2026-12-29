@@ -497,7 +497,7 @@ export interface RegistryView {
   withCatalogObservations(id: string, baseUrl: string, status: ConnectorStatus): ConnectorStatus;
   invalidateStored(id: string): Promise<void>;
   /** Bind returned OAuth state to its initiating user for either owner scope. */
-  bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string): Promise<void>;
+  bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string, returnTo?: string): Promise<void>;
 }
 
 /**
@@ -886,6 +886,10 @@ export class Registry implements RegistryView {
     return runEdge(registryEdgeProgram(Registry.prototype, this, "oauthCallbackView", connectorId, state));
   }
 
+  oauthReturnTo(connectorId: string, state: string): Promise<string | null> {
+    return runEdge(registryEdgeProgram(Registry.prototype, this, "oauthReturnTo", connectorId, state));
+  }
+
   consumeOAuthHandoff(connectorId: string, state: string | null, principalKey: string): Promise<boolean> {
     return runEdge(
       registryEdgeProgram(Registry.prototype, this, "consumeOAuthHandoff", connectorId, state, principalKey),
@@ -1215,9 +1219,9 @@ export class Registry implements RegistryView {
     return Boolean(this.opts.credentialUi);
   }
 
-  bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string): Promise<void> {
+  bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string, returnTo?: string): Promise<void> {
     return runEdge(
-      registryEdgeProgram(Registry.prototype, this, "bindOAuthHandoff", id, authorizationUrl, principalKey),
+      registryEdgeProgram(Registry.prototype, this, "bindOAuthHandoff", id, authorizationUrl, principalKey, returnTo),
     );
   }
 
@@ -1813,16 +1817,27 @@ export class Registry implements RegistryView {
             principalKey,
           };
         }).pipe(Effect.provideService(Storage, self.opts.storage)),
+      oauthReturnTo: (self, connectorId, state) =>
+        Effect.gen(function* () {
+          const digest = yield* Effect.tryPromise({ try: () => sha256Hex(state), catch: (error) => error });
+          return yield* storageGet(oauthHandoffKeys.returnTo(connectorId, digest));
+        }).pipe(Effect.provideService(Storage, self.opts.storage)),
       consumeOAuthHandoff: (self, connectorId, state, principalKey) =>
         Effect.gen(function* () {
           if (!state) return false;
           const digest = yield* Effect.tryPromise({ try: () => sha256Hex(state), catch: (error) => error });
           return yield* storageCompareAndSet(oauthHandoffKeys.handoff(connectorId, digest), principalKey, null);
         }).pipe(Effect.provideService(Storage, self.opts.storage)),
-      bindOAuthHandoff: (self, id, authorizationUrl, principalKey) =>
+      bindOAuthHandoff: (self, id, authorizationUrl, principalKey, returnTo) =>
         Effect.gen(function* () {
           const state = new URL(authorizationUrl).searchParams.get("state");
           if (!state || !principalKey) throw new Error("OAuth requires state and an initiating user");
+          if (returnTo !== undefined) {
+            const digest = yield* Effect.tryPromise({ try: () => sha256Hex(state), catch: (error) => error });
+            yield* storageSet(oauthHandoffKeys.returnTo(id, digest), returnTo, {
+              ttlSeconds: OAUTH_HANDOFF_TTL_SECONDS,
+            }).pipe(Effect.provideService(Storage, self.opts.storage));
+          }
           yield* registryProgram(self, "storeOAuthHandoff", id, state, principalKey);
         }),
       getTools: (self, id, baseUrl, requestScope, callOptions = {}, scope) =>
@@ -2164,9 +2179,22 @@ class ScopedRegistryView implements RegistryView {
     return this.root.credentialUiAvailable();
   }
 
-  async bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string): Promise<void> {
+  async bindOAuthHandoff(
+    id: string,
+    authorizationUrl: string,
+    principalKey?: string,
+    returnTo?: string,
+  ): Promise<void> {
     return runEdge(
-      registryEdgeProgram(ScopedRegistryView.prototype, this, "bindOAuthHandoff", id, authorizationUrl, principalKey),
+      registryEdgeProgram(
+        ScopedRegistryView.prototype,
+        this,
+        "bindOAuthHandoff",
+        id,
+        authorizationUrl,
+        principalKey,
+        returnTo,
+      ),
     );
   }
   static {
@@ -2257,8 +2285,15 @@ class ScopedRegistryView implements RegistryView {
           const registry = self.registryFor(id);
           return registry ? registryProgram(registry, "invalidateStored", id) : Effect.succeed(undefined);
         }),
-      bindOAuthHandoff: (self, id, authorizationUrl, principalKey) =>
-        registryProgram(self.root, "bindOAuthHandoff", id, authorizationUrl, principalKey ?? self.scope.principalKey),
+      bindOAuthHandoff: (self, id, authorizationUrl, principalKey, returnTo) =>
+        registryProgram(
+          self.root,
+          "bindOAuthHandoff",
+          id,
+          authorizationUrl,
+          principalKey ?? self.scope.principalKey,
+          returnTo,
+        ),
     });
   }
 }
