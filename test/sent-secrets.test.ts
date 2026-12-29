@@ -4378,6 +4378,22 @@ describe("the sent-secret set and what registers in it", () => {
       expect(Math.min(counts.clean, counts.held), JSON.stringify(counts)).toBeGreaterThan(40);
     });
 
+    it("names every credential a request holds through its connectors once, whenever it was added", async () => {
+      const [first, second] = ["Kx7mQ2vR9pL4wZ8n", "Hd3Tb6Wy1Fs5Jg0c"];
+      const tags = async (secrets: SentSecrets) =>
+        (await secrets.credentialTags(async (credential) => credential))!.tags.sort();
+      const [connector, request, direct] = [new SentSecrets(), new SentSecrets(), new SentSecrets()];
+      connector.add(first);
+      request.include(connector);
+      expect(await tags(request)).toHaveLength(1);
+      connector.header(`Bearer ${second}`);
+      connector.add(first);
+      direct.header(`Bearer ${second}`);
+      direct.add(first);
+      expect(await tags(request)).toHaveLength(3);
+      expect(await tags(request)).toEqual(await tags(direct));
+    });
+
     it("checks a stored catalog's text about once in an isolate's first search, and a catalog two connectors share once", async () => {
       const listing = (team: string) =>
         Array.from({ length: 20 }, (_, index) => ({

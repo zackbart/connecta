@@ -192,17 +192,27 @@ one that registered after a catalog was scanned would have it scanned again.
 reads of that catalog: names, titles, descriptions, annotations and input field
 text, with each tool's span and schema digest in the stored text. An unscoped
 search ranks from it any catalog its isolate does not already hold, then reads
-schemas only for the rows it returns. It
+schemas only for the rows it returns, when asked for them. It
 grants nothing: the manifest, grant, generation and refusal checks run as for a
 catalog read, and run again before a schema is taken. The record is sealed under
 the vault's `storageDigestKey()` for one key, package version and catalog
-fingerprint, and names, by HMAC, the credential forms its text was found clean
-of. A request holding any other form scans that text itself first, and every
-returned row is redacted under the request's own set whatever the record says.
+fingerprint; without that key there are no records. It names, by HMAC, the
+credentials its text was found clean of, newest kept first. A request holding any
+other scans that text itself first. The text is scanned whole: only the index
+cuts it.
 A missing, altered or older record, one whose text holds a credential, private
-arguments, or a row that no longer matches: each reads the catalogs whole
-instead, never fewer tools. A record is only written after a response, by a
-search that read or published that catalog whole.
+arguments, or a returned row that no longer matches or now holds a credential:
+each reads the catalogs it concerns whole instead, in what is left of the
+search's one budget. A record is only written after a response, by a search that
+read or published that catalog whole.
+
+What a record leaves out goes unchecked until something returns it. A full read
+refuses a catalog when a credential appears in any name its schemas hold. A
+search ranking from its record does so only for a tool name or an indexed
+top-level field name; for the rest (nested names, enum values, output schema
+names, top-level names past the indexed text) it refuses only when it returns
+that tool's schemas. Until then it lists the catalog, that tool included, with
+nothing of the name in the answer or the ranking.
 
 **Result stash.** Its bounds are the deployment's, not an isolate's: every
 charge is a row in one ledger record booked by CAS before any chunk is

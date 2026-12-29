@@ -1,6 +1,6 @@
 import type { ListToolsResult } from "@modelcontextprotocol/client";
 import { hasInvalidHeaderDeclaration } from "./header-declarations.js";
-import { inputParts } from "./catalog.js";
+import { indexedInput } from "./catalog.js";
 import { MAX_CATALOG_CHUNK_BYTES, MAX_CATALOG_TOOLS } from "./catalog-limits.js";
 import { sha256Hex } from "./bytes.js";
 import { deepFreeze } from "./immutable-data.js";
@@ -69,8 +69,8 @@ const proverFor = (ctx: ConnectorContext): Prover => ({
 });
 
 async function underTags<T>({ secrets, digest }: Prover, decide: (tags: string[]) => T): Promise<T | undefined> {
-  const tag = async (form: string) =>
-    (await digest(JSON.stringify(["stored-search-form", form]))).slice(TAG_START, TAG_START + TAG_UNITS);
+  const tag = async (credential: string) =>
+    (await digest(JSON.stringify(["stored-search-credential", credential]))).slice(TAG_START, TAG_START + TAG_UNITS);
   for (let attempt = 0; attempt < MAX_TAGGINGS; attempt++) {
     const held = await secrets.credentialTags(tag);
     if (!held) return undefined;
@@ -83,8 +83,9 @@ const splitTags = (tags: string): string[] =>
   Array.from({ length: tags.length / TAG_UNITS }, (_, index) => tags.slice(index * TAG_UNITS, (index + 1) * TAG_UNITS));
 
 function joinTags(held: readonly string[], earlier: readonly string[]): string {
-  const all = new Set([...held, ...earlier]);
-  return [...(all.size > MAX_KEPT_TAGS ? held : all)].sort().join("");
+  const now = new Set(held);
+  const others = earlier.filter((tag) => !now.has(tag));
+  return [...others.slice(Math.max(0, others.length + now.size - MAX_KEPT_TAGS)), ...now].join("");
 }
 
 const seal = ({ digest }: Prover, key: string, tags: string, body: string): Promise<string> =>
@@ -175,7 +176,7 @@ async function recordOf({ fingerprint, text, tools: accepted }: ListedCatalog): 
     end = start + listed.length;
     const { name, title, description, annotations } = tool;
     tools.push([
-      [name, title ?? 0, description ?? 0, annotations ?? 0, inputParts(tool as ToolDef)],
+      [name, title ?? 0, description ?? 0, annotations ?? 0, indexedInput(tool as ToolDef)],
       await schemasDigest(tool as ToolDef),
       start,
       end,

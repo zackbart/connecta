@@ -1028,7 +1028,8 @@ export class SentSecrets {
   private walked = new WeakMap<object, WalkMark>();
   private walkedText: { text: string; mark: WalkMark } | undefined;
   private identity: { inputs: string; digest: string } | undefined;
-  private readonly formTags = new Map<string, Promise<string>>();
+  /** Each credential added, whose forms follow from it alone, and its tag once asked for. */
+  private readonly added = new Map<string, Promise<string> | undefined>();
   private privateChars = 0;
   /** The longest form; whether any comes from a value shorter than K; whether any is not ASCII. */
   private widestForm = 0;
@@ -1109,6 +1110,7 @@ export class SentSecrets {
   include(source: SentSecrets): void {
     if (source === this) return;
     source.recipients.add(this);
+    for (const credential of source.added.keys()) this.noteAdded(credential);
     for (const [form, kind] of source.forms) this.store(form, kind, source.frames.get(form) ?? 0);
     this.unregistered(source.unmatched);
   }
@@ -1117,8 +1119,15 @@ export class SentSecrets {
    * `frame` units, such as a header's `Basic `, are framing too. */
   add(value: string, frame = 0): void {
     if (value.length < MIN_SECRET_LENGTH) return;
+    this.noteAdded(JSON.stringify([value, String(frame)]));
     this.register(value, CREDENTIAL, frame);
     for (const framing of ["Bearer ", "token "]) this.register(framing + value, CREDENTIAL, framing.length + frame);
+  }
+
+  private noteAdded(credential: string): void {
+    if (this.added.has(credential)) return;
+    this.added.set(credential, undefined);
+    for (const recipient of this.recipients) recipient.noteAdded(credential);
   }
 
   /** Explicit secrets use the same floor as every other credential. */
@@ -1396,20 +1405,17 @@ export class SentSecrets {
     if (held.inputs() === inputs) held.identity = { inputs, digest };
   }
 
-  /** One tag per registered credential form, unless this request also holds private arguments. A form
-   * is found in a text or not whatever else is registered, so text clean of some forms is clean of
-   * fewer. */
+  /** One tag per credential added, unless this request also holds private arguments. A credential is
+   * found in a text or not whatever else is registered, so text clean of some is clean of fewer. */
   async credentialTags(
-    tag: (form: string) => Promise<string>,
+    tag: (credential: string) => Promise<string>,
   ): Promise<{ tags: string[]; current: () => boolean } | undefined> {
     const { revision } = this;
     const current = () => this.revision === revision && this.unmatched === Infinity && !this.holdsPrivate();
     if (!current()) return undefined;
     const tags = await Promise.all(
-      [...this.forms].map(([form, kind]) => {
-        const named = JSON.stringify([form, kind, String(this.frames.get(form) ?? 0)]);
-        let tagged = this.formTags.get(named);
-        if (!tagged) this.formTags.set(named, (tagged = tag(named)));
+      [...this.added].map(([credential, tagged]) => {
+        if (!tagged) this.added.set(credential, (tagged = tag(credential)));
         return tagged;
       }),
     );

@@ -65,7 +65,7 @@ import {
 } from "./runtime/call.js";
 import { getNativeStorage, hasNativeStorage, registerNativeStorage } from "./runtime/native-storage.js";
 import { observeStorageWrites } from "./runtime/request-reads.js";
-import { attachStorageDigestKey } from "./storage-digest.js";
+import { attachStorageDigestKey, hasStorageDigestKey } from "./storage-digest.js";
 import { requestReads } from "./runtime/request-scope.js";
 import { candidateIn, readStoredCredential, storedFields } from "./credential-reads.js";
 import { resolveCredential, unresolvableBinding } from "./secret-resolution.js";
@@ -1415,7 +1415,7 @@ export class Registry implements RegistryView {
       const connector = this.connectors.get(id);
       if (!connector || connector.staticTools) return undefined;
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
-      if (ranksOnly) setViewService(ctx, SearchRecordRead, true);
+      if (ranksOnly && hasStorageDigestKey(ctx)) setViewService(ctx, SearchRecordRead, true);
       yield* attachForwardedCredential(ctx, connector);
       const peek = connector.peekCatalog
         ? yield* authInvoke<ConnectorCatalogPeek | undefined>(connector, "peekCatalog", [ctx])
@@ -1426,7 +1426,7 @@ export class Registry implements RegistryView {
       const ranked = rankedPeekOf(peek);
       if (ranked) {
         const { tools, fetchedAt, expiresAt } = ranked;
-        const fresh = expiresAt > Date.now();
+        const fresh = connector.peekCatalog !== undefined && expiresAt > Date.now();
         return {
           tools: () => this.servedForSearch(connector, tools, fetchedAt, fresh),
           fetchedAt,
@@ -2009,6 +2009,16 @@ class ScopedRegistryView implements RegistryView {
     return caller.pool === undefined || !isWorkspaceAddress(caller.poolOwner);
   }
 
+  private grantedTools(id: string, tools: ToolDef[]): ToolDef[] {
+    const granted = this.scope.toolAccess?.get(id);
+    const expected = granted ?? this.scope.writes?.get(id);
+    if (expected) {
+      const present = new Set(tools.map((tool) => tool.name));
+      for (const name of expected) if (!present.has(name)) this.root.noteAbsentGrant(id, name);
+    }
+    return granted ? tools.filter((tool) => granted.has(tool.name)) : tools;
+  }
+
   listConnectors(): Connector[] {
     return this.root.listConnectors().filter((connector) => this.registryFor(connector.id) !== undefined);
   }
@@ -2186,27 +2196,16 @@ class ScopedRegistryView implements RegistryView {
             throw new Error(`Unknown connector "${args[0]}"`);
           }
           const tools = yield* registryProgram(registry, "getTools", args[0], args[1], args[2], args[3], self.scope);
-          const writes = self.scope.writes?.get(args[0]);
-          if (writes && !self.scope.toolAccess?.has(args[0])) {
-            const present = new Set(tools.map((tool) => tool.name));
-            for (const name of writes) if (!present.has(name)) self.root.noteAbsentGrant(args[0], name);
-          }
-          const granted = self.scope.toolAccess?.get(args[0]);
-          if (!granted) return tools;
-          const visible = tools.filter((tool) => granted.has(tool.name));
-          if (visible.length < granted.size) {
-            const present = new Set(tools.map((tool) => tool.name));
-            for (const name of granted) {
-              if (!present.has(name)) self.root.noteAbsentGrant(args[0], name);
-            }
-          }
-          return carryCatalogFreshness(tools, visible);
+          const visible = self.grantedTools(args[0], tools);
+          return visible === tools ? tools : carryCatalogFreshness(tools, visible);
         }),
       peekCatalog: (self, ...args) =>
         Effect.gen(function* () {
           const registry = self.registryFor(args[0]);
           if (!registry) return undefined;
           const peek = yield* registryProgram(registry, "peekCatalog", args[0], args[1], args[2], args[3], self.scope);
+          if (peek?.ranksOnly && peek.fresh)
+            return { ...peek, tools: () => self.grantedTools(args[0], peek.tools() ?? []) };
           const granted = self.scope.toolAccess?.get(args[0]);
           return peek && granted
             ? { ...peek, tools: () => peek.tools()?.filter((tool) => granted.has(tool.name)) }

@@ -241,23 +241,24 @@ function* inputWords(tool: ToolDef): Iterable<string> {
   }
 }
 
-export function inputParts(tool: ToolDef, limit = MAX_INPUT_TEXT_PER_TOOL): string[] {
-  let left = Math.min(MAX_INPUT_TEXT_PER_TOOL, limit);
-  const parts: string[] = [];
-  if (left <= 0) return parts;
+/** The input texts a tool's index reads from, each whole. Only the index cuts the last one: a
+ * credential the cut would split is still there to find. */
+export function indexedInput(tool: ToolDef, limit = MAX_INPUT_TEXT_PER_TOOL): string[] {
+  let left = limit;
+  const texts: string[] = [];
   for (const text of inputWords(tool)) {
-    const part = text.length > left ? text.slice(0, left) : text;
-    parts.push(part);
-    left -= part.length + 1;
+    texts.push(text);
+    left -= text.length + 1;
     if (left <= 0) break;
   }
-  return parts;
+  return texts;
 }
 
 function inputTexts(tools: ToolDef[]): string[] {
   let catalogLeft = MAX_INPUT_TEXT_PER_CATALOG;
   return tools.map((tool) => {
-    const text = inputParts(tool, catalogLeft).join(" ");
+    const limit = Math.max(0, Math.min(MAX_INPUT_TEXT_PER_TOOL, catalogLeft));
+    const text = indexedInput(tool, limit).join(" ").slice(0, limit);
     catalogLeft -= text.length;
     return text;
   });

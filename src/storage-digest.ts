@@ -30,6 +30,9 @@ export function attachStorageDigestKey(ctx: ConnectorContext, vault: CredentialV
   setViewService(ctx, StorageDigestKey, key);
 }
 
+/** Whether every process of this deployment digests alike. Without a vault's key, each has its own. */
+export const hasStorageDigestKey = (ctx: ConnectorContext): boolean => serviceFor(ctx, StorageDigestKey) !== undefined;
+
 /**
  * `hmac:<hex>` of a secret-bearing value, for a stored key only. Stable for one
  * deployment key, so equal inputs still address the same entry.
