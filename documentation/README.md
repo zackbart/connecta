@@ -17,6 +17,7 @@ For a new deployment, start with [Deploying Connecta](./deploying.md).
 | Organize an agent's pools and tiers                | [Organizing an agent's pools](./auth.md#organizing-an-agents-pools)                                            |
 | Limit a connector to some people or agents         | [Connector members](./auth.md#connector-members)                                                               |
 | Add a person (maintainer or pool member)           | [Add a person](./auth.md#add-a-person), [member page](./operator-ui.md#use-the-member-page)                    |
+| Let people connect accounts from your own app      | [Connections in your own app](./app-connections.md)                                                            |
 | Connect Google hosted MCP with a service account   | [Google tokens and shared-agent/personal-people setup](./auth.md#google-service-account-tokens-and-hosted-mcp) |
 | Connect a shared credential                        | [Connect a shared credential](./auth.md#connect-a-shared-credential)                                           |
 | Read a shared credential from a secret store       | [Secret sources](./auth.md#read-a-credential-from-a-secret-source), [Deadbolt](./auth.md#deadbolt)             |

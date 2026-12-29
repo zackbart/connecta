@@ -1,3 +1,4 @@
+import { appRequestOrigin, configuredAppOrigins, returnUrl } from "../app-origin.js";
 import { OAuthRevocationError } from "../auth/downstream-revocation.js";
 import { Effect, Result } from "effect";
 import { closeScope } from "../runtime/connector-scope.js";
@@ -16,7 +17,8 @@ function startMode(url: URL): "continue" | "restart" | null {
 function oauthManagementRequest(context: RouteContext, connectorId: string): Effect.Effect<Response, Answer> {
   const { request, baseUrl, defer, opts } = context;
   return Effect.gen(function* () {
-    if (!isSameOrigin(request, baseUrl)) {
+    const appOrigin = appRequestOrigin(request, configuredAppOrigins(opts.config.auth));
+    if (!appOrigin && !isSameOrigin(request, baseUrl)) {
       return yield* refuse("same-origin request required", 403);
     }
     const authz = yield* authorizedPerson(context, "OAuth management");
@@ -28,7 +30,7 @@ function oauthManagementRequest(context: RouteContext, connectorId: string): Eff
     if (!connector || (!connects && !disconnectAuth)) {
       return yield* refuse("unknown OAuth connector", 404);
     }
-    if (!mayManageConnector(opts, authz, connector)) {
+    if ((appOrigin && connector.authScope !== "personal") || !mayManageConnector(opts, authz, connector)) {
       return yield* refuse("credential management is not permitted", 403);
     }
     if (connector.authScope === "personal" && !authz.principalKey) {
@@ -47,10 +49,15 @@ function oauthManagementRequest(context: RouteContext, connectorId: string): Eff
     }
 
     if (!disconnecting) {
+      const requested = context.url.searchParams.get("return_to");
+      const returnTo = appOrigin ? returnUrl(requested, [appOrigin]) : undefined;
+      if (requested !== null && !returnTo) {
+        return yield* refuse("return_to must be a page of the app sending this request", 400);
+      }
       const unavailable = oauthConnectUnavailable(opts);
       if (unavailable) return yield* refuse(unavailable, 403);
       const authorizationUrl = yield* Effect.tryPromise({
-        try: () => oauthConnectUrl(opts, baseUrl, connectorId, authz.principalKey, mode === "restart"),
+        try: () => oauthConnectUrl(opts, baseUrl, connectorId, authz.principalKey, mode === "restart", false, returnTo),
         catch: () => new Answer(privateJson({ error: "OAuth connection link could not be created" }, { status: 502 })),
       });
       const target = new URL(authorizationUrl);

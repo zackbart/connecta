@@ -195,6 +195,18 @@ export interface OperatorConnectorPoolCell {
   runsAs: OperatorRunsAs;
 }
 
+/**
+ * The caller's own personal connections, as `GET /ui/api/connections` serves
+ * them to the deployment's own pages and to `clerkAuth({ appOrigins })` apps.
+ * A maintainer's rows name no pool.
+ */
+export interface OperatorConnections {
+  schemaVersion: 1;
+  connectors: OperatorMemberConnector[];
+  /** Opaque admitted identity partition; never an authorization credential. */
+  viewerKey: string;
+}
+
 /** Served for both roles; a field a role does not receive is null or empty, never omitted. */
 export interface OperatorUiContractV2 {
   schemaVersion: 2;

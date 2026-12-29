@@ -365,6 +365,10 @@ export type CatalogRefresh =
   | { status: "cooldown"; lastRefreshAgoMs: number; retryAfterMs: number }
   | { status: "refreshed"; tools: ToolDef[]; previous?: ToolDef[] };
 
+async function oauthReturnKey(connectorId: string, state: string, principalKey: string) {
+  return oauthHandoffKeys.returnTo(connectorId, await sha256Hex(state), await sha256Hex(principalKey));
+}
+
 function claimCatalogRefresh(
   id: string,
 ): Effect.Effect<Extract<CatalogRefresh, { status: "cooldown" }> | undefined, unknown, Storage> {
@@ -496,8 +500,16 @@ export interface RegistryView {
   /** Rebuild a status with this partition's latest bounded observations, without probing. */
   withCatalogObservations(id: string, baseUrl: string, status: ConnectorStatus): ConnectorStatus;
   invalidateStored(id: string): Promise<void>;
-  /** Bind returned OAuth state to its initiating user for either owner scope. */
-  bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string): Promise<void>;
+  /**
+   * Bind returned OAuth state to its initiating user for either owner scope.
+   * A provider may reuse a pending state, so `returnTo: null` clears the page an earlier start left on it.
+   */
+  bindOAuthHandoff(
+    id: string,
+    authorizationUrl: string,
+    principalKey?: string,
+    returnTo?: string | null,
+  ): Promise<void>;
 }
 
 /**
@@ -886,6 +898,10 @@ export class Registry implements RegistryView {
     return runEdge(registryEdgeProgram(Registry.prototype, this, "oauthCallbackView", connectorId, state));
   }
 
+  oauthReturnTo(connectorId: string, state: string, principalKey: string): Promise<string | null> {
+    return runEdge(registryEdgeProgram(Registry.prototype, this, "oauthReturnTo", connectorId, state, principalKey));
+  }
+
   consumeOAuthHandoff(connectorId: string, state: string | null, principalKey: string): Promise<boolean> {
     return runEdge(
       registryEdgeProgram(Registry.prototype, this, "consumeOAuthHandoff", connectorId, state, principalKey),
@@ -1215,9 +1231,14 @@ export class Registry implements RegistryView {
     return Boolean(this.opts.credentialUi);
   }
 
-  bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string): Promise<void> {
+  bindOAuthHandoff(
+    id: string,
+    authorizationUrl: string,
+    principalKey?: string,
+    returnTo?: string | null,
+  ): Promise<void> {
     return runEdge(
-      registryEdgeProgram(Registry.prototype, this, "bindOAuthHandoff", id, authorizationUrl, principalKey),
+      registryEdgeProgram(Registry.prototype, this, "bindOAuthHandoff", id, authorizationUrl, principalKey, returnTo),
     );
   }
 
@@ -1813,16 +1834,35 @@ export class Registry implements RegistryView {
             principalKey,
           };
         }).pipe(Effect.provideService(Storage, self.opts.storage)),
+      oauthReturnTo: (self, connectorId, state, principalKey) =>
+        Effect.gen(function* () {
+          const key = yield* Effect.tryPromise({
+            try: () => oauthReturnKey(connectorId, state, principalKey),
+            catch: (error) => error,
+          });
+          return yield* storageGet(key);
+        }).pipe(Effect.provideService(Storage, self.opts.storage)),
       consumeOAuthHandoff: (self, connectorId, state, principalKey) =>
         Effect.gen(function* () {
           if (!state) return false;
           const digest = yield* Effect.tryPromise({ try: () => sha256Hex(state), catch: (error) => error });
           return yield* storageCompareAndSet(oauthHandoffKeys.handoff(connectorId, digest), principalKey, null);
         }).pipe(Effect.provideService(Storage, self.opts.storage)),
-      bindOAuthHandoff: (self, id, authorizationUrl, principalKey) =>
+      bindOAuthHandoff: (self, id, authorizationUrl, principalKey, returnTo) =>
         Effect.gen(function* () {
           const state = new URL(authorizationUrl).searchParams.get("state");
           if (!state || !principalKey) throw new Error("OAuth requires state and an initiating user");
+          if (returnTo !== undefined) {
+            const key = yield* Effect.tryPromise({
+              try: () => oauthReturnKey(id, state, principalKey),
+              catch: (error) => error,
+            });
+            yield* (
+              returnTo === null
+                ? storageDelete(key)
+                : storageSet(key, returnTo, { ttlSeconds: OAUTH_HANDOFF_TTL_SECONDS })
+            ).pipe(Effect.provideService(Storage, self.opts.storage));
+          }
           yield* registryProgram(self, "storeOAuthHandoff", id, state, principalKey);
         }),
       getTools: (self, id, baseUrl, requestScope, callOptions = {}, scope) =>
@@ -2164,9 +2204,22 @@ class ScopedRegistryView implements RegistryView {
     return this.root.credentialUiAvailable();
   }
 
-  async bindOAuthHandoff(id: string, authorizationUrl: string, principalKey?: string): Promise<void> {
+  async bindOAuthHandoff(
+    id: string,
+    authorizationUrl: string,
+    principalKey?: string,
+    returnTo?: string | null,
+  ): Promise<void> {
     return runEdge(
-      registryEdgeProgram(ScopedRegistryView.prototype, this, "bindOAuthHandoff", id, authorizationUrl, principalKey),
+      registryEdgeProgram(
+        ScopedRegistryView.prototype,
+        this,
+        "bindOAuthHandoff",
+        id,
+        authorizationUrl,
+        principalKey,
+        returnTo,
+      ),
     );
   }
   static {
@@ -2257,8 +2310,15 @@ class ScopedRegistryView implements RegistryView {
           const registry = self.registryFor(id);
           return registry ? registryProgram(registry, "invalidateStored", id) : Effect.succeed(undefined);
         }),
-      bindOAuthHandoff: (self, id, authorizationUrl, principalKey) =>
-        registryProgram(self.root, "bindOAuthHandoff", id, authorizationUrl, principalKey ?? self.scope.principalKey),
+      bindOAuthHandoff: (self, id, authorizationUrl, principalKey, returnTo) =>
+        registryProgram(
+          self.root,
+          "bindOAuthHandoff",
+          id,
+          authorizationUrl,
+          principalKey ?? self.scope.principalKey,
+          returnTo,
+        ),
     });
   }
 }

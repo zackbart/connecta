@@ -3,6 +3,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { appPreflight, configuredAppOrigins, namedAppOrigin, withAppCors } from "../app-origin.js";
 import { notFoundResponse } from "../branding.js";
 import { authorizationCredential } from "../inbound-credential.js";
 import { failureRecord, logFailure } from "../operator-record.js";
@@ -50,6 +51,10 @@ export function createRouteDispatcher(
     (context) =>
       Effect.gen(function* () {
         const ui = context.opts.config.ui;
+        const appOrigin = ui
+          ? namedAppOrigin(context.request, configuredAppOrigins(context.opts.config.auth))
+          : undefined;
+        if (appOrigin && context.request.method === "OPTIONS") return appPreflight(appOrigin);
         const response = ui ? yield* Effect.uninterruptible(Effect.promise(() => ui.handle(context))) : null;
         if (response?.status === 401) {
           const authorizationHeader = authorizationCredential(context.request).kind;
@@ -66,7 +71,8 @@ export function createRouteDispatcher(
             ),
           );
         }
-        return response ?? (yield* program(context));
+        if (response) return appOrigin ? withAppCors(response, appOrigin) : response;
+        return yield* program(context);
       });
   const optional =
     (program: (context: RouteContext) => Effect.Effect<Response | null, unknown>): Program =>

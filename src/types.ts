@@ -982,6 +982,12 @@ export interface InboundAuth {
    */
   requiresPublicUrl?: true;
   /**
+   * Exact origins of other apps whose signed-in people may manage their own
+   * personal connections here. `authorize` must accept those apps' sessions
+   * only on the connection routes.
+   */
+  appOrigins?: readonly string[];
+  /**
    * Recognize credential syntax or trusted runtime context, without verifying
    * it or doing I/O. The first recognizing provider owns the verdict, including
    * refusals. Human routes reject recognized machine credentials without

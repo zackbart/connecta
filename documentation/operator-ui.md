@@ -397,7 +397,7 @@ admits them and manages its own auth (or the pool serves an admitted dependent
 using its grant). A credential slot offers `save` when a vault is configured,
 `clear` when a value is stored in the member's partition, and `test` when one
 is stored in the declared shape and the connector has a test hook; an
-unreadable partition offers `save` alone, so read stored-ness from `actions`.
+unreadable partition offers `save` alone, so judge storage by `actions`.
 OAuth offers `connect` and `restart` when the connector has `startAuth`,
 `finishAuth` and `verifyState` and the deployment can sign the hand-off, and
 `disconnect` when it has `disconnectAuth`. With `reconnectKeepsGrant: true`
@@ -422,8 +422,9 @@ disconnect only `disconnectAuth`. Clearing or testing an empty partition is
 409 with `problem: "credential_required"`; clear's body is
 `{ "error": "no credential is stored to clear", "problem": "credential_required" }`.
 A stored value that cannot be read can still be cleared, the one action
-accepted beyond what `manage` lists. Public HTML shells and static assets carry
-no catalog data. Empty credential declarations report `credential_required`
+accepted beyond what `manage` lists. `GET /ui/api/connections` serves
+[your own app](./app-connections.md). Public HTML shells and assets carry no
+catalog data. Empty credential declarations report `credential_required`
 before any status or catalog probe.
 
 `GET /ui/data` supplies provisional rows and permissions, and performs no
@@ -433,10 +434,10 @@ the reader's disclosure. A failed or timed-out connector releases its own scope
 while siblings finish. Its status and catalog read has 8 seconds, after which
 the downstream read is aborted, inside the whole row's deadline; a
 `discovery.probeTimeoutMs` of 8 seconds or less is the only deadline (agent
-discovery keeps the full probe deadline). When only the 8-second downstream read times out, the row can still
-carry an eligible credential card so the operator can fix the slot; when the
-whole row's deadline expires it carries `connector_timeout` and permissions but
-no credential card, and shows **Not responding** with a fix prompt and Refresh.
+discovery keeps the full one). When only the 8-second read times out, the row
+can still carry a credential card to fix the slot; past the row's
+deadline it carries `connector_timeout` and permissions but no credential
+card, and shows **Not responding** with a fix prompt and Refresh.
 A failed listing can report `catalog_failed`; other failures are
 `connector_unavailable` (**Unavailable**).
 

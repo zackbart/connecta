@@ -269,6 +269,7 @@ export function operatorUi(options: { branding?: ConnectaBranding } = {}): Opera
 export type {
   OperatorUiContract,
   OperatorUiContractV2,
+  OperatorConnections,
   OperatorRole,
   OperatorMember,
   OperatorPoolV2,

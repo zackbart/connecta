@@ -1,3 +1,4 @@
+import { appRequestOrigin, configuredAppOrigins } from "../app-origin.js";
 import { accountRestrictionOf } from "../oauth-account.js";
 import { storedAuthObservation } from "../auth/stored-observation.js";
 import { agentDescriptions } from "../agent-description.js";
@@ -17,6 +18,7 @@ import { resolveDiscoveryConcurrency } from "../concurrency.js";
 import { identityStorageKey } from "../identity.js";
 import type {
   OperatorAgent,
+  OperatorConnections,
   OperatorConnectorOverlay,
   OperatorConnectorPoolCell,
   OperatorGrant,
@@ -37,6 +39,8 @@ import { uiProblemFor } from "../ui.js";
 import { workspaceSubjectOf } from "../workspace-subject.js";
 import {
   authorized,
+  authorizedPerson,
+  managementRegistry,
   operatorViewer,
   operatorViewerKey,
   refuse,
@@ -53,6 +57,7 @@ import {
   privateJson,
   readsActivity,
   type RouteContext,
+  isSameOrigin,
 } from "./shared.js";
 
 const cachedMaintainers = new WeakSet<RouteContext>();
@@ -758,9 +763,10 @@ function memberConnector(
   const id = connector.id;
   const personal = connector.authScope === "personal";
   const serving = pools.filter(([, pool]) => servesConnector(pool, id));
-  const granted = serving.some(([, pool]) => !pool.access.toolAccess?.has(id))
-    ? "all"
-    : new Set(serving.flatMap(([, pool]) => [...pool.access.toolAccess!.get(id)!]));
+  const granted =
+    pools.length === 0 || serving.some(([, pool]) => !pool.access.toolAccess?.has(id))
+      ? "all"
+      : new Set(serving.flatMap(([, pool]) => [...pool.access.toolAccess!.get(id)!]));
   const scope = requestScope(activity);
   type Seen = { connection: OperatorMemberConnector["connection"]; tools: ToolDef[] };
   return Effect.gen(function* () {
@@ -897,7 +903,41 @@ function configRead(context: RouteContext): Effect.Effect<Response, Answer> {
   });
 }
 
+function connectionsRead(context: RouteContext): Effect.Effect<Response, Answer> {
+  const { opts, request } = context;
+  return Effect.gen(function* () {
+    if (
+      request.headers.has("origin") &&
+      !isSameOrigin(request, context.baseUrl) &&
+      !appRequestOrigin(request, configuredAppOrigins(opts.config.auth))
+    ) {
+      return yield* refuse("same-origin request required", 403);
+    }
+    const authz = yield* authorizedPerson(context, "connection management");
+    const registry = yield* managementRegistry(context, authz);
+    const pools = memberPools(context, authz);
+    const activity = routeActivityContext(context, authz);
+    const connectors = yield* Effect.forEach(
+      registry
+        .listConnectors()
+        .filter((connector) => connector.authScope === "personal" && mayManageConnector(opts, authz, connector)),
+      (connector) => memberConnector(context, authz, registry, connector, pools, activity),
+      { concurrency: resolveDiscoveryConcurrency(opts.config.discovery.concurrency) },
+    );
+    const connections: OperatorConnections = {
+      schemaVersion: 1,
+      connectors,
+      viewerKey: yield* operatorViewerKey(context, authz),
+    };
+    return privateJson(connections);
+  });
+}
+
 export async function routeUiConfig(context: RouteContext): Promise<Response | null> {
+  if (context.path === "/ui/api/connections") {
+    if (context.request.method !== "GET") return privateJson({ error: "method not allowed" }, { status: 405 });
+    return serveOperator(connectionsRead(context), context.request.signal);
+  }
   if (context.path !== "/ui/api/config") return null;
   if (context.request.method !== "GET") return privateJson({ error: "method not allowed" }, { status: 405 });
   return serveOperator(configRead(context), context.request.signal);

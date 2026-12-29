@@ -2205,7 +2205,7 @@ cursor, and cancellation starts no further read.
 
 Every browser credential and OAuth mutation needs interactive identity,
 connector visibility, management permission, and an exact same-origin
-`Origin`.
+`Origin` (or a [listed app](./app-connections.md)'s).
 
 ```ts
 createConnecta({
@@ -2409,17 +2409,16 @@ underscores. Malformed `allowedDomains` entries can appear in configuration
 errors.
 
 Clerk session tokens authenticate operator routes and browser OAuth callbacks
-only. A verified session's nonempty `azp` must match the deployment origin;
-sessions without `azp` are accepted. MCP rejections keep the `401` Bearer
+only. A session's nonempty `azp` must match the deployment, or a
+[listed app](./app-connections.md); one without `azp` is accepted. MCP rejections keep the `401` Bearer
 challenge and `resource_metadata` URL that
 [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#token-handling)
 requires. Authentication logs carry fixed codes such as
-`oauth_binding_mismatch`, `oauth_client_not_allowed`, and
-`oauth_verification_failed`, never tokens, client ids, claimed audiences, or
-upstream text. Connecta bundles a reviewed copy of Clerk's SDK with its own
+`oauth_binding_mismatch`, never tokens, client ids, claimed audiences, or
+upstream text. Connecta bundles a reviewed Clerk SDK with its own
 fetch, so workerd never prints an upstream `Content-Type`; it patches no global
-`fetch`, `Response`, or `console`, and the SDK's telemetry stays inert even
-with debug output enabled. The optional `@clerk/backend` peer (`^3.12.0`)
+`fetch`, `Response`, or `console`, and SDK telemetry stays inert even with
+debug on. The optional `@clerk/backend` peer (`^3.12.0`)
 supplies only the JWT decoder. `gate` receives Connecta's `ClerkGateClient`,
 which declares `users.getUser` and the identity, name, and email fields
 Connecta uses, without importing the consumer's Clerk types.
