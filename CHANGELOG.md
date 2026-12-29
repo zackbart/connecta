@@ -2,6 +2,16 @@
 
 All notable changes to this package are documented here.
 
+## 1.0.0-rc.8 — 2026-12-29
+
+This eighth release candidate lets your own web app show the accounts people already have. When a deployment runs Google Workspace through domain-wide delegation, the connections route from the last release candidate now also says which of those connectors act as the signed-in person, and with which address.
+
+It only adds to that reply. There is nothing to migrate, and a deployment without a `subject` mapping gets an empty list. Core and the Eve helper move together to 1.0.0-rc.8. The edge-auth package stays at 0.2.2.
+
+### Added
+
+- `GET /ui/api/connections` now also returns `delegated`: the Google Workspace connectors that act as the signed-in person through domain-wide delegation, each with the address it acts as, so your own app can show them as already set up. The address comes from the `subject` mapping and Google is not asked. See [accounts with nothing to connect](documentation/app-connections.md#accounts-with-nothing-to-connect).
+
 ## 1.0.0-rc.7 — 2026-12-29
 
 This seventh release candidate lets your own web app show people their connections. A deployment on `clerkAuth` can list its app in `appOrigins`, and that app, on the same Clerk instance, can then list, connect and disconnect the signed-in person's own personal connections and bring them back to its own page when consent ends.
