@@ -19,6 +19,7 @@ import { identityStorageKey } from "../identity.js";
 import type {
   OperatorAgent,
   OperatorConnections,
+  OperatorDelegatedConnector,
   OperatorConnectorOverlay,
   OperatorConnectorPoolCell,
   OperatorGrant,
@@ -36,7 +37,8 @@ import { closeScope } from "../runtime/connector-scope.js";
 import { withDeadlineEffect } from "../runtime/run.js";
 import type { Connector, ConnectorStatus, IdentityReference, ToolDef } from "../types.js";
 import { uiProblemFor } from "../ui.js";
-import { workspaceSubjectOf } from "../workspace-subject.js";
+import { mappedAddress } from "../workspace-address.js";
+import { type SubjectMapping, workspaceSubjectOf } from "../workspace-subject.js";
 import {
   authorized,
   authorizedPerson,
@@ -903,6 +905,58 @@ function configRead(context: RouteContext): Effect.Effect<Response, Answer> {
   });
 }
 
+const SUBJECT_LOOKUP_TIMEOUT_MS = 5_000;
+
+function mappedAccount(
+  context: RouteContext,
+  authz: Authorized,
+  subject: SubjectMapping,
+  connectors: readonly Connector[],
+): Effect.Effect<OperatorDelegatedConnector[]> {
+  const { opts, request } = context;
+  return withDeadlineEffect(
+    (signal) =>
+      Effect.tryPromise({
+        try: async () => mappedAddress(await subject(authz.identity, { signal })),
+        catch: () => new Error("The subject mapping failed."),
+      }),
+    {
+      timeoutMs: Math.min(SUBJECT_LOOKUP_TIMEOUT_MS, opts.config.discovery.probeTimeoutMs),
+      signal: request.signal,
+      timeoutError: new Error("The subject mapping timed out."),
+    },
+  ).pipe(
+    Effect.map((account) =>
+      account === undefined ? [] : connectors.map(({ id, title }) => ({ id, title: title ?? id, account })),
+    ),
+    Effect.catch(() =>
+      Effect.sync(() => {
+        for (const { id } of connectors) {
+          logFailure(opts.config.logger, "workspace account lookup failed", failureRecord({ connector: id }));
+        }
+        return [];
+      }),
+    ),
+  );
+}
+
+function delegatedConnectors(
+  context: RouteContext,
+  authz: Authorized,
+  reachable: readonly Connector[],
+): Effect.Effect<OperatorDelegatedConnector[]> {
+  if (authz.identity.agent !== undefined) return Effect.succeed([]);
+  const mappings = new Map<SubjectMapping, Connector[]>();
+  for (const connector of reachable) {
+    const workspace = workspaceSubjectOf(connector);
+    if (workspace?.kind !== "mapping" || !context.opts.registry.connectorAdmits(connector.id, authz.identity)) continue;
+    mappings.set(workspace.subject, [...(mappings.get(workspace.subject) ?? []), connector]);
+  }
+  return Effect.forEach(mappings, ([subject, connectors]) => mappedAccount(context, authz, subject, connectors), {
+    concurrency: "unbounded",
+  }).pipe(Effect.map((accounts) => accounts.flat()));
+}
+
 function connectionsRead(context: RouteContext): Effect.Effect<Response, Answer> {
   const { opts, request } = context;
   return Effect.gen(function* () {
@@ -917,16 +971,19 @@ function connectionsRead(context: RouteContext): Effect.Effect<Response, Answer>
     const registry = yield* managementRegistry(context, authz);
     const pools = memberPools(context, authz);
     const activity = routeActivityContext(context, authz);
-    const connectors = yield* Effect.forEach(
-      registry
-        .listConnectors()
-        .filter((connector) => connector.authScope === "personal" && mayManageConnector(opts, authz, connector)),
+    const reachable = registry.listConnectors();
+    const listed = Effect.forEach(
+      reachable.filter((connector) => connector.authScope === "personal" && mayManageConnector(opts, authz, connector)),
       (connector) => memberConnector(context, authz, registry, connector, pools, activity),
       { concurrency: resolveDiscoveryConcurrency(opts.config.discovery.concurrency) },
     );
+    const [connectors, delegated] = yield* Effect.all([listed, delegatedConnectors(context, authz, reachable)], {
+      concurrency: "unbounded",
+    });
     const connections: OperatorConnections = {
       schemaVersion: 1,
       connectors,
+      delegated,
       viewerKey: yield* operatorViewerKey(context, authz),
     };
     return privateJson(connections);

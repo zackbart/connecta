@@ -30,12 +30,12 @@ manage.
 
 ## Routes
 
-| Request                                             | Does                                                                                                    |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `GET /ui/api/connections`                           | Lists the person's own personal connectors as `OperatorConnections` from `@zackbart/connecta/ui`        |
-| `POST /ui/oauth/<id>?mode=continue&return_to=<url>` | Answers `{ state, authorizationUrl }`; navigate the browser there. `mode=restart` replaces the grant    |
-| `DELETE /ui/oauth/<id>`                             | Disconnects                                                                                             |
-| `PUT`, `DELETE /ui/credentials/<id>`, `POST …/test` | Saves, clears and tests a credential, as the [contract](./operator-ui.md#operator-data-contract) states |
+| Request                                             | Does                                                                                                                                                                 |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /ui/api/connections`                           | Lists the person's own personal connectors, and their [delegated accounts](#accounts-with-nothing-to-connect), as `OperatorConnections` from `@zackbart/connecta/ui` |
+| `POST /ui/oauth/<id>?mode=continue&return_to=<url>` | Answers `{ state, authorizationUrl }`; navigate the browser there. `mode=restart` replaces the grant                                                                 |
+| `DELETE /ui/oauth/<id>`                             | Disconnects                                                                                                                                                          |
+| `PUT`, `DELETE /ui/credentials/<id>`, `POST …/test` | Saves, clears and tests a credential, as the [contract](./operator-ui.md#operator-data-contract) states                                                              |
 
 Offer only the actions in each connector's `manage.actions`. A maintainer sees
 their own personal connectors too, with `pools: []`. Both kinds of person get
@@ -47,6 +47,24 @@ reads the session's `azp`, which Clerk sets on every browser session; a token
 minted without one through Clerk's Backend API is not an app session and
 follows [the ordinary rules](./auth.md). So do requests without the listed
 `Origin` and an explicit Bearer: a cross-origin one is 403.
+
+## Accounts with nothing to connect
+
+`delegated` in the `GET /ui/api/connections` reply lists the Google Workspace
+connectors that act as the person through
+[domain-wide delegation](./providers.md#delegation-mode), as
+`{ id, title, account }`. `account` is the address the `subject` mapping gives
+that person. They have no grant and nothing to connect or disconnect, so show
+them as already set up. The products of one `googleAccount()` with a `title`
+share it and the address: group them into one row. Without a `title`, each has
+its product's name.
+
+The address comes from your configuration, and Google is not asked: it says
+whose account a call would open, not that Google accepts it. A connector the
+person can't reach, one with a fixed `subject`, one whose mapping has no
+address for them, and one whose mapping fails or takes over five seconds are all
+left out. A failure is logged as `workspace account lookup failed`. Connectors
+that share a mapping function share one lookup.
 
 ## Returning to the app
 

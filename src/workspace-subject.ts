@@ -1,15 +1,18 @@
 import { tagCallerIdentity } from "./connector-caller.js";
+import type { AuthenticatedIdentity } from "./types.js";
 
-type WorkspaceSubjectKind = { kind: "mapping" } | { kind: "fixed"; subject: string };
+export type SubjectMapping = (
+  identity: Readonly<AuthenticatedIdentity>,
+  options: { signal?: AbortSignal },
+) => string | undefined | Promise<string | undefined>;
+
+type WorkspaceSubjectKind = { kind: "mapping"; subject: SubjectMapping } | { kind: "fixed"; subject: string };
 
 const tagged = new WeakMap<object, WorkspaceSubjectKind>();
 
 /** Tag a Workspace connector with its subject kind, returning it unchanged. */
-export function tagWorkspaceSubject<C extends object>(
-  connector: C,
-  subject: string | ((...args: never[]) => unknown),
-): C {
-  tagged.set(connector, typeof subject === "string" ? { kind: "fixed", subject } : { kind: "mapping" });
+export function tagWorkspaceSubject<C extends object>(connector: C, subject: string | SubjectMapping): C {
+  tagged.set(connector, typeof subject === "string" ? { kind: "fixed", subject } : { kind: "mapping", subject });
   if (typeof subject !== "string") tagCallerIdentity(connector);
   return connector;
 }

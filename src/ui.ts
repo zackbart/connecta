@@ -270,6 +270,7 @@ export type {
   OperatorUiContract,
   OperatorUiContractV2,
   OperatorConnections,
+  OperatorDelegatedConnector,
   OperatorRole,
   OperatorMember,
   OperatorPoolV2,
