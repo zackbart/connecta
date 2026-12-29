@@ -4,7 +4,7 @@ import { CALL_ADMISSION, ACCOUNT, MEMBERS } from "../../../connectors/option-sha
 import type { ProviderOptions } from "../../../provider.js";
 import { ConnectorCallError } from "../../../errors.js";
 import type { AuthenticatedIdentity, ConnectorCallAdmissionPolicy, ConnectorContext } from "../../../types.js";
-import { isWorkspaceAddress } from "../../../workspace-address.js";
+import { isWorkspaceAddress, mappedAddress } from "../../../workspace-address.js";
 import { allowedAccounts, type OAuthPersonalAccounts } from "../../../oauth-account.js";
 import { parseServiceAccount, type GoogleServiceAccount, type ServiceAccountKey } from "./service-account.js";
 
@@ -254,12 +254,13 @@ export async function subjectFor(
       `This caller has no Google Workspace account mapped for ${provider}. An operator maps signed-in identities to Workspace addresses in the deployment's subject config; nothing a call sends can choose one.`,
     );
   }
-  if (typeof mapped !== "string" || !isWorkspaceAddress(mapped.trim())) {
+  const address = mappedAddress(mapped);
+  if (address === undefined) {
     throw new ConnectorCallError(
       "connector_call_failed",
       `The deployment's ${provider} subject mapping returned something that is not an email address.`,
       { retryable: false },
     );
   }
-  return mapped.trim();
+  return address;
 }

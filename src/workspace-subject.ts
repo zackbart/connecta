@@ -1,8 +1,7 @@
 import { tagCallerIdentity } from "./connector-caller.js";
 import type { AuthenticatedIdentity } from "./types.js";
-import { isWorkspaceAddress } from "./workspace-address.js";
 
-type SubjectMapping = (
+export type SubjectMapping = (
   identity: Readonly<AuthenticatedIdentity>,
   options: { signal?: AbortSignal },
 ) => string | undefined | Promise<string | undefined>;
@@ -29,16 +28,4 @@ export function workspaceSubjectOf(connector: object): WorkspaceSubjectKind | un
     if (subject) return subject;
   }
   return undefined;
-}
-
-/** The Workspace address a mapped connector acts as for this person; undefined for any other connector or without one. */
-export async function mappedWorkspaceAddress(
-  connector: object,
-  identity: Readonly<AuthenticatedIdentity>,
-  signal: AbortSignal,
-): Promise<string | undefined> {
-  const workspace = workspaceSubjectOf(connector);
-  if (workspace?.kind !== "mapping" || identity.agent !== undefined) return undefined;
-  const address = (await workspace.subject(identity, { signal }))?.trim();
-  return isWorkspaceAddress(address) ? address : undefined;
 }

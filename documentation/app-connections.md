@@ -55,14 +55,16 @@ connectors that act as the person through
 [domain-wide delegation](./providers.md#delegation-mode), as
 `{ id, title, account }`. `account` is the address the `subject` mapping gives
 that person. They have no grant and nothing to connect or disconnect, so show
-them as already set up. The products of one `googleAccount()` share a title and
-an address: group them into one row.
+them as already set up. The products of one `googleAccount()` with a `title`
+share it and the address: group them into one row. Without a `title`, each has
+its product's name.
 
 The address comes from your configuration, and Google is not asked: it says
 whose account a call would open, not that Google accepts it. A connector the
 person can't reach, one with a fixed `subject`, one whose mapping has no
-address for them, and one whose mapping fails are all left out. A failure is
-logged as `workspace account lookup failed`.
+address for them, and one whose mapping fails or takes over five seconds are all
+left out. A failure is logged as `workspace account lookup failed`. Connectors
+that share a mapping function share one lookup.
 
 ## Returning to the app
 

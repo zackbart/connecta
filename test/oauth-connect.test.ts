@@ -56,6 +56,8 @@ function setup(
     sibling?: boolean;
     appOrigins?: readonly string[];
     beside?: readonly Connector[];
+    colleagues?: readonly string[];
+    probeTimeoutMs?: number;
     hooks?: Partial<
       Pick<
         Connector,
@@ -99,7 +101,7 @@ function setup(
       ? machineAuth("machine")
       : provider === "access"
         ? cloudflareAccessAuth()
-        : ["alice", "bob"].map((user) => ({
+        : ["alice", "bob", ...(options.colleagues ?? [])].map((user) => ({
             ...fakeClerkAuth({
               token: user,
               userId: user,
@@ -124,13 +126,14 @@ function setup(
                   "service",
                   ...(options.beside ?? []).map(({ id }) => id).filter((id) => !id.startsWith("unpooled_")),
                 ],
-                members: [{ namespace, id: "bob" }],
+                members: ["bob", ...(options.colleagues ?? [])].map((id) => ({ namespace, id })),
               },
             },
           }
         : {}),
       storage,
       publicUrl: BASE,
+      ...(options.probeTimeoutMs === undefined ? {} : { discovery: { probeTimeoutMs: options.probeTimeoutMs } }),
       logger: options.warnings
         ? {
             ...silentLogger,
@@ -1203,10 +1206,9 @@ describe("connections managed from a trusted app origin", () => {
     expect(removed.status).toBe(204);
   });
 
-  it("lists each person's own delegated Workspace account, and nothing they don't reach", async () => {
-    const accounts: Record<string, string> = { alice: "alice@example.com", bob: " bob@example.com " };
+  const mailbox = async () => {
     const account = await serviceAccount();
-    const mapped = (id: string, subject: GoogleWorkspaceSubject, members?: Connector["members"]) =>
+    return (id: string, subject: GoogleWorkspaceSubject, members?: Connector["members"]) =>
       gmail(id, {
         title: "Mail",
         purpose: "Mail",
@@ -1214,37 +1216,73 @@ describe("connections managed from a trusted app origin", () => {
         subject,
         ...(members ? { members } : {}),
       });
+  };
+  const delegatedTo = async (flow: ReturnType<typeof setup>, user: string) => {
+    const response = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp(user)));
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { connectors: { id: string }[]; delegated: unknown };
+    expect(body.connectors.map(({ id }) => id)).toEqual(["service"]);
+    return body.delegated;
+  };
+
+  it("lists each person's own delegated Workspace account, and nothing they don't reach", async () => {
+    const accounts: Record<string, string> = {
+      alice: "alice@example.com",
+      bob: " bob@example.com ",
+      carol: "carol@example.com",
+    };
+    const mapped = await mailbox();
+    const only = (id: string) => [{ namespace: "https://clerk.example.test", id }];
     const own: GoogleWorkspaceSubject = ({ principal }) => accounts[principal!.id];
-    const warnings: string[] = [];
     const flow = appFlow("personal", {
-      warnings,
+      colleagues: ["carol"],
       beside: [
         mapped("mail", own),
         mapped("fixed", "shared@example.com"),
-        mapped("unmapped", () => undefined),
-        mapped("invalid", () => "not an address"),
-        mapped("broken", () => {
-          throw new Error("directory down: private detail");
-        }),
-        mapped("alices", own, [{ namespace: "https://clerk.example.test", id: "alice" }]),
+        mapped("team_mail", (person) => (person.principal!.id === "alice" ? undefined : own(person, {}))),
+        mapped("alices", own, only("alice")),
+        mapped("bobs", own, only("bob")),
         mapped("unpooled_mail", own),
       ],
     });
     const outbound = vi.spyOn(globalThis, "fetch");
-    const delegated = async (user: string) => {
-      const response = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp(user)));
-      const body = (await response.json()) as { connectors: { id: string }[]; delegated: unknown };
-      expect(body.connectors.map(({ id }) => id)).toEqual(["service"]);
-      return body.delegated;
-    };
-    expect(await delegated("bob")).toEqual([{ id: "mail", title: "Mail", account: "bob@example.com" }]);
-    expect(await delegated("alice")).toEqual(
-      ["mail", "alices", "unpooled_mail"].map((id) => ({ id, title: "Mail", account: "alice@example.com" })),
-    );
+    const reached = (account: string, ids: string[]) => ids.map((id) => ({ id, title: "Mail", account }));
+    const [bob, carol, alice] = await Promise.all(["bob", "carol", "alice"].map((user) => delegatedTo(flow, user)));
+    expect(bob).toEqual(reached("bob@example.com", ["mail", "bobs", "team_mail"]));
+    expect(carol).toEqual(reached("carol@example.com", ["mail", "team_mail"]));
+    expect(alice).toEqual(reached("alice@example.com", ["mail", "alices", "unpooled_mail"]));
     expect(outbound).not.toHaveBeenCalled();
-    expect(warnings.join()).toContain("broken");
-    expect(warnings.join()).not.toContain("private detail");
     outbound.mockRestore();
+  });
+
+  it("leaves out a Workspace account whose mapping fails, hangs or answers with anything but an address", async () => {
+    const mapped = await mailbox();
+    const hanging = vi.fn((_person: unknown, _context: { signal?: AbortSignal }) => new Promise<undefined>(() => {}));
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const warnings: string[] = [];
+    const flow = appFlow("personal", {
+      warnings,
+      probeTimeoutMs: 50,
+      beside: [
+        mapped("mail", () => "bob@example.com"),
+        mapped("unmapped", () => undefined),
+        mapped("invalid", () => "not an address"),
+        mapped("boxed", (() => new String("alice@example.com")) as unknown as GoogleWorkspaceSubject),
+        mapped("broken", () => {
+          throw new Error("directory down: private detail");
+        }),
+        mapped("hostile", () => {
+          throw revoked.proxy;
+        }),
+        ...Array.from({ length: 9 }, (_, index) => mapped(`hanging_${index}`, hanging)),
+      ],
+    });
+    expect(await delegatedTo(flow, "bob")).toEqual([{ id: "mail", title: "Mail", account: "bob@example.com" }]);
+    expect(hanging).toHaveBeenCalledOnce();
+    expect(hanging.mock.calls[0]![1].signal!.aborted).toBe(true);
+    for (const id of ["broken", "hostile", "hanging_0", "hanging_8"]) expect(warnings.join()).toContain(`"${id}"`);
+    expect(warnings.join()).not.toMatch(/private detail|@example\.com/);
   });
 
   it("returns a declined consent, a failed exchange and a failed start to the app", async () => {
