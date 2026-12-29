@@ -3,6 +3,7 @@ import { fork } from "node:child_process";
 import type { EventEmitter } from "node:events";
 import { fileURLToPath, URL } from "node:url";
 import { promiseHooks } from "node:v8";
+import { runInThisContext } from "node:vm";
 import { QuickJSContext } from "quickjs-emscripten";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -20,6 +21,91 @@ import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { calcConnector, makeRegistry, silentLogger } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 20_000 });
+
+const TEXT_FUNCTION_REPORT = String.raw`() => {
+  const report = [];
+  const attempt = (run) => {
+    try { return run(); }
+    catch (error) { return { name: error.name, ...(typeof error.code === "number" ? { code: error.code } : {}) }; }
+  };
+  const bytes = (values) => new Uint8Array(values);
+  const decode = (values, options) => attempt(() => new TextDecoder("utf-8", options).decode(bytes(values)));
+  const stream = (chunks, options) => {
+    const decoder = new TextDecoder("utf-8", options);
+    return attempt(() => [
+      ...chunks.map((chunk) => decoder.decode(bytes(chunk), { stream: true })),
+      decoder.decode(),
+      decoder.decode(bytes([0xef, 0xbb, 0xbf, 0x62])),
+    ]);
+  };
+  const modes = [undefined, { fatal: true }, { ignoreBOM: true }];
+
+  for (const text of ["", " ", "YQ==", "YQ=", "YQ", "YWI=", "YWI", " Y Q\n=\t=\f\r", "YQ===", "=", "====", "Y", "YW-_", "YQ==YQ==", "YR==", "YWJj=", "\u00a0YQ==", "YQ\0==", "\0", "é", null, undefined, 1234, "+/+/"])
+    report.push(attempt(() => atob(text)));
+  for (const text of ["", "a", "ab", "abc", "\0\xff\x80", "\u0100", "\ud800", null, 5]) report.push(attempt(() => btoa(text)));
+  report.push(attempt(() => atob()), attempt(() => btoa()));
+
+  for (const text of [undefined, "", "a\0b", "é✓😀", "\ud800", "\udc00x", "\ud83d\ud83d\ude00", null])
+    report.push(Array.from(new TextEncoder().encode(text)));
+  for (const size of [0, 1, 2, 3, 4, 5, 6, 7, 10]) {
+    const target = bytes(size).fill(9);
+    const { read, written } = new TextEncoder().encodeInto("aé😀\ud800z", target);
+    report.push([read, written, Array.from(target)]);
+  }
+
+  const malformed = [[0xff], [0xe2, 0x82], [0xe0, 0x80, 0x80], [0xf0, 0x9f, 0x98], [0xf0, 0x9f, 0x98, 0x41], [0xed, 0xa0, 0x80], [0xc0, 0xaf], [0xf5, 0x80], [0xef, 0xbb, 0xbf, 0x61], [0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf], [0, 1], [0xf4, 0x90, 0x80, 0x80]];
+  const streams = [[[0xf0], [0x9f], [0x98], [0x80, 0x61]], [[0xef], [0xbb], [0xbf, 0x61]], [[0xe2, 0x82]], [[0xe0], [0x80]], [[], [0xef, 0xbb, 0xbf], [0xef, 0xbb, 0xbf]]];
+  for (const mode of modes) {
+    for (const values of malformed) report.push(decode(values, mode));
+    for (const chunks of streams) report.push(stream(chunks, mode));
+  }
+  for (const mode of [{ fatal: true }, { fatal: true, ignoreBOM: true }])
+    for (const failing of [{ stream: true }, undefined])
+      for (const prior of [[], [0x61]]) {
+        const decoder = new TextDecoder("utf-8", mode);
+        report.push([
+          decoder.decode(bytes(prior), { stream: true }),
+          attempt(() => decoder.decode(bytes([0x61, 0xff]), failing)),
+          decoder.decode(bytes([0xef, 0xbb, 0xbf, 0x62]), { stream: true }),
+          decoder.decode(bytes([0xef, 0xbb, 0xbf, 0x63])),
+        ]);
+      }
+  for (const label of ["UTF8", " utf-8\n", "unicode-1-1-utf-8", "ut f-8", "nope", ""])
+    report.push(attempt(() => new TextDecoder(label).encoding).name ?? "utf-8");
+  report.push(
+    attempt(() => new TextDecoder().decode("text")).name,
+    new TextDecoder().decode(new DataView(bytes([97, 98, 99]).buffer, 1, 1)),
+    new TextDecoder().decode(bytes([97]).buffer),
+  );
+
+  let seed = 7;
+  const random = (limit) => (seed = (seed * 1103515245 + 12345) % 2147483648) % limit;
+  const units = [0x00, 0x41, 0x7f, 0x80, 0xbf, 0xc2, 0xe0, 0xa0, 0xed, 0x9f, 0xef, 0xbb, 0xf0, 0x90, 0xf4, 0x8f, 0xff];
+  for (let i = 0; i < 300; i++) {
+    const values = Array.from({ length: random(9) }, () => units[random(units.length)]);
+    const cut = random(values.length + 1);
+    report.push(decode(values), decode(values, { fatal: true }), stream([values.slice(0, cut), values.slice(cut)]));
+    const text = Array.from({ length: random(9) }, () => "ABz9+/= \n-"[random(10)]).join("");
+    report.push(attempt(() => atob(text)));
+  }
+
+  for (const length of [1, 2, 3, 71, 72, 73, 95, 96, 97, 98, 255, 256, 257]) {
+    const binary = Array.from({ length }, (_, i) => String.fromCharCode((i * 89 + length) % 256)).join("");
+    const ascii = Array.from({ length }, (_, i) => String.fromCharCode((i * 5 + length) % 128)).join("");
+    report.push(btoa(binary), atob(btoa(binary)) === binary, attempt(() => btoa(binary + "\u0100")));
+    report.push(Array.from(new TextEncoder().encode(ascii)), new TextDecoder().decode(new TextEncoder().encode(ascii)) === ascii);
+    report.push(new TextDecoder().decode(new TextEncoder().encode(ascii + "é")) === ascii + "é");
+  }
+
+  const text = "aé✓😀\ud800\0".repeat(20_000);
+  const encoded = new TextEncoder().encode(text);
+  report.push(encoded.length, new TextDecoder().decode(encoded) === text.replaceAll("\ud800", "\ufffd"));
+  const binary = Array.from({ length: 100_000 }, (_, i) => String.fromCharCode((i * 7919) % 256)).join("");
+  const base64 = btoa(binary);
+  report.push(base64.length, atob(base64) === binary, atob(base64.replace(/(.{76})/g, "$1\n")) === binary);
+  report.push(attempt(() => atob(base64 + "!")), attempt(() => atob("=" + base64)));
+  return report;
+}`;
 
 describe("quickJsExecutor", () => {
   let executor: AdmittingExecutor;
@@ -101,6 +187,50 @@ describe("quickJsExecutor", () => {
     const lines = await small.execute(`async () => "\\n".repeat(2_621_440)`, []);
     expect(lines.error).toBeUndefined();
     expect(lines.result).toBe("\n".repeat(2_621_440));
+  });
+
+  it("matches the platform's text and base64 functions on valid, malformed, streamed and chunk-spanning input", async () => {
+    const out = await executor.execute(`async () => (${TEXT_FUNCTION_REPORT})()`, []);
+    expect(out.error).toBeUndefined();
+    const expected = runInThisContext(`(${TEXT_FUNCTION_REPORT})()`) as unknown[];
+    expect(expected.length).toBeGreaterThan(1_000);
+    expect(out.result).toEqual(JSON.parse(JSON.stringify(expected)));
+  });
+
+  it("reports exhausted memory from a text function as an ordinary guest error and stays usable", async () => {
+    const small = quickJsExecutor({ memoryLimitBytes: 4 * 1024 * 1024, cpuTimeMs: 20_000 });
+    onTestFinished(() => small.close?.());
+    const exhausted = await small.execute(
+      `async () => {
+        const bytes = new Uint8Array(60_000), base64 = "QUJD".repeat(15_000), text = "é".repeat(60_000);
+        const escapedWide = "✓" + "\\u0001".repeat(16_383);
+        const rooms = Array.from({ length: 17 }, (_, i) => 20_000 + i * 40_000);
+        const operations = [
+          [() => new TextDecoder().decode(bytes), rooms],
+          [() => atob(base64), rooms],
+          [() => btoa(base64), rooms],
+          [() => new TextEncoder().encode(text), rooms],
+          [() => new TextEncoder().encode(escapedWide), [460_000, 470_000, 480_000, 490_000]],
+        ];
+        const seen = new Set();
+        for (const [operation, sizes] of operations)
+          for (const room of sizes) {
+            let hole = new ArrayBuffer(room);
+            const held = [];
+            for (let size = 1 << 20; size >= 1_024; )
+              try { held.push(new ArrayBuffer(size)); } catch { size >>= 1; }
+            hole = undefined;
+            let outcome;
+            try { operation(); outcome = "ok"; } catch (error) { outcome = error; }
+            held.length = 0;
+            seen.add(outcome === "ok" ? "ok" : outcome.message);
+          }
+        return [...seen].sort();
+      }`,
+      [],
+    );
+    expect(exhausted).toEqual({ result: ["ok", "out of memory"] });
+    expect(await small.execute(`async () => atob("QUJD")`, [])).toEqual({ result: "ABC" });
   });
 
   it("refuses a string return whose transfer exceeds the guest CPU budget", async () => {

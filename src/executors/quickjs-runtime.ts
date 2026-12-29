@@ -6,6 +6,7 @@ import type { ExecuteResult, ExecutorProvider } from "../types.js";
 import { InvocationFailure } from "../invocation-failure.js";
 import { msg, tokenPrefix } from "../errors.js";
 import { withoutProgramTerminator } from "../program-source.js";
+import { installTextCodec, TEXT_GLOBALS_SCRIPT } from "./quickjs-text.js";
 import { hostCallLabel, MAX_QUICKJS_LOG_TRANSPORT_BYTES, serializedBytes } from "./quickjs-protocol.js";
 
 export interface QuickJsRuntimeOptions {
@@ -97,6 +98,7 @@ export function normalizeCode(code: string): string {
 
 function setupScript(providers: ExecutorProvider[]): string {
   const lines: string[] = [
+    TEXT_GLOBALS_SCRIPT,
     `(() => {
   const call = globalThis.__call;
   const log = globalThis.__log;
@@ -572,6 +574,7 @@ export async function executeQuickJs(
     }
   };
 
+  installTextCodec(ctx);
   const setup = runGuest(() => ctx.evalCode(setupScript(providers)));
   if (setup.error) {
     const rejection = rejected(setup.error);
