@@ -471,6 +471,7 @@ export type FailureEvent =
   | "discovery health write failed"
   | "pool tool grant is unreachable"
   | "call failed"
+  | "workspace account lookup failed"
   | "input schema unusable; arguments are not validated"
   | "catalog chunk cleanup failed"
   | "catalog fence failed"

@@ -195,6 +195,14 @@ export interface OperatorConnectorPoolCell {
   runsAs: OperatorRunsAs;
 }
 
+/** A Workspace connector that acts as the caller's own mapped account, with nothing for them to connect. */
+export interface OperatorDelegatedConnector {
+  id: string;
+  title: string;
+  /** The Workspace address its calls act as for this person. */
+  account: string;
+}
+
 /**
  * The caller's own personal connections, as `GET /ui/api/connections` serves
  * them to the deployment's own pages and to `clerkAuth({ appOrigins })` apps.
@@ -203,6 +211,12 @@ export interface OperatorConnectorPoolCell {
 export interface OperatorConnections {
   schemaVersion: 1;
   connectors: OperatorMemberConnector[];
+  /**
+   * The Workspace connectors the caller reaches through domain-wide delegation
+   * as themselves. One whose `subject` mapping has no address for them, or
+   * fails, is left out. The address comes from configuration: Google is not asked.
+   */
+  delegated: OperatorDelegatedConnector[];
   /** Opaque admitted identity partition; never an authorization credential. */
   viewerKey: string;
 }

@@ -8,6 +8,7 @@ import { tagGrantOwner } from "../src/oauth-grant-owner.js";
 import { sha256Hex } from "../src/bytes.js";
 import { oauthConnectKeys, responseCacheKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
+import { gmail, type GoogleWorkspaceSubject } from "../src/providers/gmail/index.js";
 import type { Connector } from "../src/types.js";
 import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
@@ -17,6 +18,18 @@ import { silentLogger } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 const AS = "https://consent.example/authorize";
+const serviceAccount = async () => {
+  const { privateKey } = (await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const der = new Uint8Array((await crypto.subtle.exportKey("pkcs8", privateKey)) as ArrayBuffer);
+  return {
+    clientEmail: "directory@project.iam.gserviceaccount.com",
+    privateKey: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----`,
+  };
+};
 const deployments: ReturnType<typeof createTestConnecta>[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -42,6 +55,7 @@ function setup(
     ui?: boolean;
     sibling?: boolean;
     appOrigins?: readonly string[];
+    beside?: readonly Connector[];
     hooks?: Partial<
       Pick<
         Connector,
@@ -79,7 +93,7 @@ function setup(
         tagGrantOwner(connector, "service", grant),
         tagGrantOwner({ ...connector, id: "service_drive" }, "service", grant),
       ]
-    : [connector];
+    : [connector, ...(options.beside ?? [])];
   const auth =
     options.interactive === false
       ? machineAuth("machine")
@@ -102,7 +116,19 @@ function setup(
       connectors,
       auth,
       ...(options.interactive === false ? {} : { maintainers: maintainerIds.map((id) => ({ namespace, id })) }),
-      ...(options.bobMember ? { pools: { team: { tools: ["service"], members: [{ namespace, id: "bob" }] } } } : {}),
+      ...(options.bobMember
+        ? {
+            pools: {
+              team: {
+                tools: [
+                  "service",
+                  ...(options.beside ?? []).map(({ id }) => id).filter((id) => !id.startsWith("unpooled_")),
+                ],
+                members: [{ namespace, id: "bob" }],
+              },
+            },
+          }
+        : {}),
       storage,
       publicUrl: BASE,
       logger: options.warnings
@@ -1175,6 +1201,50 @@ describe("connections managed from a trusted app origin", () => {
     expect(flow.finishAuth).toHaveBeenCalledTimes(1);
     const removed = await flow.app.fetch(new Request(`${BASE}/ui/oauth/service`, fromApp(user, "DELETE")));
     expect(removed.status).toBe(204);
+  });
+
+  it("lists each person's own delegated Workspace account, and nothing they don't reach", async () => {
+    const accounts: Record<string, string> = { alice: "alice@example.com", bob: " bob@example.com " };
+    const account = await serviceAccount();
+    const mapped = (id: string, subject: GoogleWorkspaceSubject, members?: Connector["members"]) =>
+      gmail(id, {
+        title: "Mail",
+        purpose: "Mail",
+        serviceAccount: account,
+        subject,
+        ...(members ? { members } : {}),
+      });
+    const own: GoogleWorkspaceSubject = ({ principal }) => accounts[principal!.id];
+    const warnings: string[] = [];
+    const flow = appFlow("personal", {
+      warnings,
+      beside: [
+        mapped("mail", own),
+        mapped("fixed", "shared@example.com"),
+        mapped("unmapped", () => undefined),
+        mapped("invalid", () => "not an address"),
+        mapped("broken", () => {
+          throw new Error("directory down: private detail");
+        }),
+        mapped("alices", own, [{ namespace: "https://clerk.example.test", id: "alice" }]),
+        mapped("unpooled_mail", own),
+      ],
+    });
+    const outbound = vi.spyOn(globalThis, "fetch");
+    const delegated = async (user: string) => {
+      const response = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp(user)));
+      const body = (await response.json()) as { connectors: { id: string }[]; delegated: unknown };
+      expect(body.connectors.map(({ id }) => id)).toEqual(["service"]);
+      return body.delegated;
+    };
+    expect(await delegated("bob")).toEqual([{ id: "mail", title: "Mail", account: "bob@example.com" }]);
+    expect(await delegated("alice")).toEqual(
+      ["mail", "alices", "unpooled_mail"].map((id) => ({ id, title: "Mail", account: "alice@example.com" })),
+    );
+    expect(outbound).not.toHaveBeenCalled();
+    expect(warnings.join()).toContain("broken");
+    expect(warnings.join()).not.toContain("private detail");
+    outbound.mockRestore();
   });
 
   it("returns a declined consent, a failed exchange and a failed start to the app", async () => {

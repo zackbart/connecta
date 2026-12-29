@@ -19,6 +19,7 @@ import { identityStorageKey } from "../identity.js";
 import type {
   OperatorAgent,
   OperatorConnections,
+  OperatorDelegatedConnector,
   OperatorConnectorOverlay,
   OperatorConnectorPoolCell,
   OperatorGrant,
@@ -36,7 +37,7 @@ import { closeScope } from "../runtime/connector-scope.js";
 import { withDeadlineEffect } from "../runtime/run.js";
 import type { Connector, ConnectorStatus, IdentityReference, ToolDef } from "../types.js";
 import { uiProblemFor } from "../ui.js";
-import { workspaceSubjectOf } from "../workspace-subject.js";
+import { mappedWorkspaceAddress, workspaceSubjectOf } from "../workspace-subject.js";
 import {
   authorized,
   authorizedPerson,
@@ -903,6 +904,43 @@ function configRead(context: RouteContext): Effect.Effect<Response, Answer> {
   });
 }
 
+function delegatedConnectors(
+  context: RouteContext,
+  authz: Authorized,
+  reachable: readonly Connector[],
+): Effect.Effect<OperatorDelegatedConnector[]> {
+  const { opts, request } = context;
+  return Effect.forEach(
+    reachable.filter(
+      (connector) =>
+        workspaceSubjectOf(connector)?.kind === "mapping" &&
+        opts.registry.connectorAdmits(connector.id, authz.identity),
+    ),
+    (connector) =>
+      bounded(
+        context,
+        () =>
+          Effect.tryPromise({
+            try: () => mappedWorkspaceAddress(connector, authz.identity, request.signal),
+            catch: (error) => error,
+          }),
+        (error) => {
+          logFailure(
+            opts.config.logger,
+            "workspace account lookup failed",
+            failureRecord({ connector: connector.id }, error),
+          );
+          return Effect.succeed(undefined);
+        },
+      ).pipe(
+        Effect.map((account) =>
+          account === undefined ? [] : [{ id: connector.id, title: connector.title ?? connector.id, account }],
+        ),
+      ),
+    { concurrency: resolveDiscoveryConcurrency(opts.config.discovery.concurrency) },
+  ).pipe(Effect.map((found) => found.flat()));
+}
+
 function connectionsRead(context: RouteContext): Effect.Effect<Response, Answer> {
   const { opts, request } = context;
   return Effect.gen(function* () {
@@ -917,16 +955,16 @@ function connectionsRead(context: RouteContext): Effect.Effect<Response, Answer>
     const registry = yield* managementRegistry(context, authz);
     const pools = memberPools(context, authz);
     const activity = routeActivityContext(context, authz);
+    const reachable = registry.listConnectors();
     const connectors = yield* Effect.forEach(
-      registry
-        .listConnectors()
-        .filter((connector) => connector.authScope === "personal" && mayManageConnector(opts, authz, connector)),
+      reachable.filter((connector) => connector.authScope === "personal" && mayManageConnector(opts, authz, connector)),
       (connector) => memberConnector(context, authz, registry, connector, pools, activity),
       { concurrency: resolveDiscoveryConcurrency(opts.config.discovery.concurrency) },
     );
     const connections: OperatorConnections = {
       schemaVersion: 1,
       connectors,
+      delegated: yield* delegatedConnectors(context, authz, reachable),
       viewerKey: yield* operatorViewerKey(context, authz),
     };
     return privateJson(connections);
