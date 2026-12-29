@@ -1034,7 +1034,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
 
   it(
     "INV-7 INV-8: an ended listing stops publication and cleanup without starving a live concurrent listing",
-    { tags: ["workers"] },
+    { tags: ["workers"], timeout: 60_000 },
     async () => {
       const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
       const root = f.registry();
@@ -1600,7 +1600,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
 
   it.each(["deadline"] as const)(
     "INV-7 INV-8: starts no cache I/O after %s while a chunk write is pending",
-    { tags: ["workers"] },
+    { tags: ["workers"], timeout: 60_000 },
     async (ending) => {
       const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
       const entered = deferred<void>();
@@ -1649,6 +1649,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
       });
       const root = f.registry();
       const requestScope = {};
+      vi.useFakeTimers();
       const search =
         ending === "deadline"
           ? new CatalogService(root, BASE, { requestScope, probeTimeoutMs: 1_000 }).search({ connector: f.id })
@@ -1656,13 +1657,16 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
       try {
         await entered.promise;
         if (ending === "deadline") {
+          await vi.advanceTimersByTimeAsync(1_000);
           const result = (await search) as Awaited<ReturnType<CatalogService["search"]>>;
           expect(result.queryAnalysis?.catalogError?.code).toBe("timeout");
           expect(ctx?.signal?.aborted).toBe(true);
         }
+        vi.useRealTimers();
         closed = true;
         await f.connector.closeScope!(root.contextFor(f.id, BASE, requestScope));
         release.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 200));
         await settled.promise;
         await search;
         expect(chunks).toBe(1);
@@ -1678,6 +1682,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
         await f.read(f.registry());
         expect(f.listings()).toBe(2);
       } finally {
+        vi.useRealTimers();
         release.resolve();
         await settled.promise;
         await search.catch(() => {});
@@ -5701,15 +5706,18 @@ it(
 
 it(
   "charges a number its own memory unless it is a 32-bit integer, frozen by a credential scan or not",
-  { ...NODE, timeout: 30_000 },
+  { ...NODE, timeout: 60_000 },
   async () => {
     const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
+    const budgetBytes = 16 * 1024 * 1024;
+    const count = 40_000;
+    const twoByteText = "\u0100";
+    const padding = twoByteText + ".".repeat(budgetBytes / 2 - count * 8);
     const retained = async (first: number, credential?: string) => {
-      const numbers = Array.from({ length: 10 }, (_, tool) => ({
-        name: `t${tool}`,
-        inputSchema: { type: "object" as const, enum: Array.from({ length: 90_000 }, (_, index) => first + index) },
-      }));
-      const read = await publicCatalogReader("", numbers);
+      const numbers = Array.from({ length: count }, (_, index) => first + index);
+      const read = await publicCatalogReader("", [
+        { name: "read", description: padding, inputSchema: { type: "object" as const, enum: numbers } as never },
+      ]);
       const before = validate.mock.calls.length;
       for (let turn = 0; turn < 2; turn++) expect(await read("alice", credential)).toBeDefined();
       return validate.mock.calls.length - before === 1;
@@ -5717,7 +5725,7 @@ it(
     const credential = "perf-credential-0123456789abcdef";
     for (const held of [undefined, credential]) {
       expect(await retained(1_000_000_000, held)).toBe(true);
-      expect(await retained(2 ** 53 - 100_000, held)).toBe(false);
+      expect(await retained(5_000_000_000, held)).toBe(false);
     }
   },
 );

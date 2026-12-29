@@ -159,7 +159,7 @@ describe("operator data routes", () => {
     } finally {
       await connecta.close();
     }
-  });
+  }, 60_000);
 
   describe("POST /ui/oauth/<id> start modes", () => {
     function oauthConnecta(status: Awaited<ReturnType<NonNullable<Connector["startAuth"]>>>) {

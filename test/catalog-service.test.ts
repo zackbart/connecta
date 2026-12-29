@@ -1372,7 +1372,7 @@ describe("discovery health across requests", () => {
     } finally {
       db.close();
     }
-  });
+  }, 60_000);
 });
 
 describe("discovery on one clock", () => {

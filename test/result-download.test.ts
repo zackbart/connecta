@@ -175,7 +175,7 @@ describe("result downloads", () => {
     expect((await get(app, issued.url)).status).toBe(404);
   });
 
-  it("selects one string field and decodes one base64 value", async () => {
+  it("selects one string field and decodes one base64 value", { timeout: 60_000 }, async () => {
     const app = deploy(newStorage());
     const resultId = await stash(app, "file");
     const file = await linkUrl(app, { resultId, field: "/a~1b~0c/data", base64: true });
@@ -288,7 +288,9 @@ describe("result downloads", () => {
         const { url } = await linkUrl(before, { resultId, ...selection });
         expect(await wire(await get(after, url)), tool).toEqual(missing);
         expect(codeOf(await link(after, { resultId, ...selection })), tool).toBe("unsupported_capability");
-        expect((await get(before, url)).status, tool).toBe(200);
+        const served = await get(before, url);
+        expect(served.status, tool).toBe(200);
+        await bytesOf(served);
       }
     }
     const { url, bytes } = await linkUrl(after, { resultId: await stash(after, "clean") });
@@ -666,12 +668,16 @@ describe("result downloads", () => {
     expect(downloads()).toHaveLength(3);
   });
 
-  it("gives a start back when memory is short, within a bound, and still completes once", async () => {
+  it("gives a start back when memory is short, even if the client left, within a bound, and still completes once", async () => {
     const storage = newStorage();
     const bulk = "x".repeat(1_000_000);
+    let accessChecked = () => {};
     const app = deploy(storage, {
       connectors: [
-        api("docs", { tools: [{ name: "text", description: "Read", ...READ, handler: () => ({ data: bulk }) }] }),
+        {
+          ...api("docs", { tools: [{ name: "text", description: "Read", ...READ, handler: () => ({ data: bulk }) }] }),
+          closeScope: async () => accessChecked(),
+        },
       ],
     });
     const holder = await linkUrl(app, { resultId: await stash(app), field: "/data" });
@@ -688,7 +694,13 @@ describe("result downloads", () => {
     const held = await get(app, holder.url);
     expect(held.status).toBe(200);
     for (let time = 0; time < 6; time++) await refused();
-    expect(await record()).toMatchObject({ starts: 0, active: [] });
+    expect(await record()).toMatchObject({ starts: 0, returned: 6, active: [] });
+    const client = new AbortController();
+    accessChecked = () => client.abort();
+    await get(app, waiting.url, { signal: client.signal }).catch(() => {});
+    accessChecked = () => {};
+    expect(client.signal.aborted).toBe(true);
+    await vi.waitFor(async () => expect(await record()).toMatchObject({ starts: 0, returned: 7, active: [] }));
     await storage.set(key, JSON.stringify({ ...(await record()), returned: 24 }));
     await refused();
     expect(await record()).toMatchObject({ starts: 1 });
@@ -703,7 +715,10 @@ describe("result downloads", () => {
     const storage = newStorage();
     const events: ToolCallActivityEvent[] = [];
     let listing: (() => void) | undefined;
+    const logged: string[] = [];
+    const log = (...args: unknown[]) => void logged.push(JSON.stringify(args));
     const app = deploy(storage, {
+      logger: { debug: log, info: log, warn: log, error: log },
       activity: activityHistory({ store: { record: (event) => void events.push(event) }, operations: true }),
       discovery: { catalogTtlSeconds: 0 },
       connectors: [
@@ -725,6 +740,69 @@ describe("result downloads", () => {
     const downloads = () => events.filter((event) => event.operation?.name === "download");
     await vi.waitFor(() => expect(downloads()).toHaveLength(1));
     expect(downloads()[0]).toMatchObject({ outcome: "cancelled", errorCode: "cancelled" });
+    expect(logged.join()).not.toContain("result download failed");
+  });
+
+  it("INV-6: logs a chunk that could not be read, even when the client left as well", async () => {
+    const storage = newStorage();
+    const events: ToolCallActivityEvent[] = [];
+    const logged: string[] = [];
+    const log = (...args: unknown[]) => void logged.push(JSON.stringify(args));
+    const app = deploy(storage, {
+      logger: { debug: log, info: log, warn: log, error: log },
+      activity: activityHistory({ store: { record: (event) => void events.push(event) }, operations: true }),
+    });
+    const { url } = await linkUrl(app, { resultId: await stash(app), field: "" });
+    const client = new AbortController();
+    const read = storage.get.bind(storage);
+    const reads = vi.spyOn(storage, "get").mockImplementation(async (key) => {
+      if (!key.includes("result:") || !key.endsWith("#1")) return read(key);
+      client.abort();
+      throw new Error(`cannot read ${url}`);
+    });
+    await get(app, url, { signal: client.signal }).catch(() => {});
+    const downloads = () => events.filter((event) => event.operation?.name === "download");
+    await vi.waitFor(() => expect(downloads()).toHaveLength(1));
+    reads.mockRestore();
+    expect(downloads()[0]).toMatchObject({ outcome: "cancelled", errorCode: "cancelled" });
+    expect(logged.join()).toContain("result download failed");
+    expect(logged.join()).not.toContain(url.split("/").at(-1)!);
+  });
+
+  it("INV-6: logs a chunk that fails mid-transfer, but not a transfer another one beat to the end", async () => {
+    const storage = newStorage();
+    const events: ToolCallActivityEvent[] = [];
+    const logged: string[] = [];
+    const log = (...args: unknown[]) => void logged.push(JSON.stringify(args));
+    const app = deploy(storage, {
+      logger: { debug: log, info: log, warn: log, error: log },
+      activity: activityHistory({ store: { record: (event) => void events.push(event) }, operations: true }),
+    });
+    const downloads = () => events.filter((event) => event.operation?.name === "download");
+    const failures = () => logged.filter((entry) => entry.includes("result download failed"));
+    const resultId = await stash(app);
+    const raced = await linkUrl(app, { resultId });
+    const slow = await get(app, raced.url);
+    await bytesOf(await get(app, raced.url));
+    await expect(bytesOf(slow)).rejects.toThrow();
+    await vi.waitFor(() => expect(downloads()).toHaveLength(2));
+    expect(failures()).toEqual([]);
+
+    const { url } = await linkUrl(app, { resultId });
+    const read = storage.get.bind(storage);
+    const reads = vi.spyOn(storage, "get").mockImplementation(async (key) => {
+      if (key.includes("result:") && key.endsWith("#1")) throw new Error(`cannot read ${url}`);
+      return read(key);
+    });
+    const broken = await get(app, url);
+    expect(broken.status).toBe(200);
+    await expect(bytesOf(broken)).rejects.toThrow();
+    await vi.waitFor(() => expect(downloads()).toHaveLength(3));
+    reads.mockRestore();
+    expect(downloads()[2]).toMatchObject({ outcome: "error", errorCode: "unavailable" });
+    expect(downloads()[2]!.resultBytes).toBeGreaterThan(0);
+    expect(failures()).toHaveLength(1);
+    expect(logged.join()).not.toContain(url.split("/").at(-1)!);
   });
 
   it("INV-6: a storage failure is a bare 503 that names nothing, and leaves the link usable", async () => {

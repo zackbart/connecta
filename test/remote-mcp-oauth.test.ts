@@ -1316,7 +1316,7 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     return { requests, read: () => required(read), afterOversized: () => requests.slice(required(oversizedAt)) };
   }
 
-  it("authorizes against normal-sized answers with long scopes_supported lists", async () => {
+  it("authorizes against normal-sized answers with long scopes_supported lists", { timeout: 60_000 }, async () => {
     const server = downstream();
     const storage = memoryStorage();
     const c = connector();

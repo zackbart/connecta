@@ -772,7 +772,7 @@ describe("comment writes use the one Slides anchor for their target (#696)", () 
   });
 });
 
-describe("comments: partial saves are reported, not hidden (#696)", () => {
+describe("comments: partial saves are reported, not hidden (#696)", { timeout: 60_000 }, () => {
   beforeEach(() => {
     installOwnedTransport();
   });

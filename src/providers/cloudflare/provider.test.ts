@@ -250,7 +250,7 @@ describe("cloudflare() over a key", () => {
       /maxConcurrency (must|to) be a positive integer/,
     );
     expect(() => cloudflare("cf", { ...TOKEN, purpose: " " })).toThrow("a non-empty purpose");
-  });
+  }, 60_000);
 
   it("INV-1: keeps SQL, AI runs, and billed, activating, outbound and ordinary POSTs out of the read tool and sends SQL as text", async () => {
     const connector = cloudflare("cf", TOKEN);

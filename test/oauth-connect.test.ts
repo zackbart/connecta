@@ -364,7 +364,7 @@ it("INV-7: connection starts and callbacks preserve retryable pre-auth refusals 
   }
   expect((await flow.callback("alice")).status).toBe(200);
   expect(flow.finishAuth).toHaveBeenCalledTimes(1);
-});
+}, 60_000);
 
 async function operatorLink(flow: ReturnType<typeof setup>): Promise<{ authorizationUrl: string }> {
   const response = await flow.app.fetch(

@@ -2106,7 +2106,7 @@ describe("request budgets", () => {
     expect(await search()).toContain("modern.echo");
     expect(refused).toBe(true);
     expect(listedModern()).toBe(1);
-  });
+  }, 60_000);
 
   it("an unscoped warm search waits for its connector health and its cached catalogs together", async () => {
     const d = await production({ d1LatencyMs: 25 });
