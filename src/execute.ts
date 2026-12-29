@@ -1923,9 +1923,10 @@ export function createExecuteTool(
         );
       });
       const retained = Effect.tap(answered, (result) => {
-        if (budgetFailure || failureCode(result) === "budget_exceeded") return Effect.void;
+        if (failureCode(result) === "budget_exceeded" && !(budgetFailure instanceof HostCallBudgetExceeded))
+          return Effect.void;
         if (!result.isError && !programWrites.outcomeUnknown) return Effect.void;
-        const recovered = new HeldResults(sentSecrets, requestOwner(requestScope));
+        const recovered = new HeldResults(sentSecrets, requestOwner(requestScope), true);
         return programCalls.retainReads({
           answerBy: ceiling.answerBy,
           signal: callerSignal,

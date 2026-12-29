@@ -670,7 +670,7 @@ are not listed; `hostCalls` counts everything.
   `refused` (never sent).
 - `durationMs`: from entry to outcome.
 
-When the run fails other than by a budget refusal, each completed read (source
+When the run fails, budget exhaustion on host calls included, each completed read (source
 and served classification both read) gets a `resultId`, stashed under its own
 binding for 15 minutes and sealed as `R4a` says. A `note` says to read each
 with `connecta.result(resultId, { all: true })` in a new program instead of
@@ -680,9 +680,11 @@ checking `connecta.budget()` and returning the partial reduction and
 offset in a new program. An id appears in `calls` only once its entry is
 stored, and the note only when one did. The first 20 completed reads are kept,
 sharing one storage deadline (1 s, or a quarter of the time left to answer); an
-entry not stored by then gets no id, so slow storage costs the retention, never the response. A write
-never gets a `resultId`; a successful run or a `budget_exceeded` run returns
-none. A read whose handle the program already saw reuses that stash at no
+entry not stored by then gets no id, so slow storage costs the retention, never the response.
+They are stored only while the deployment's stash is under half full, in entries and bytes, so
+oversized results keep the other half. A write
+never gets a `resultId`; a successful run, or one ended by any other
+budget, returns none. A read whose handle the program already saw reuses that stash at no
 storage cost, and its id appears only once the run's sealing publishes it.
 
 ## Emitted output
@@ -900,7 +902,7 @@ included), lets sent writes drain under `W9`, and releases the lease. On
 Workers guest computation may continue briefly with no host access (`X3`). The
 error carries `hostCalls` (`attempted` normally 21, `admitted` 20,
 `succeeded + failed === attempted`, later attempts and `emit` excluded) and
-`calls` without any `resultId`. No budget refills.
+`calls`, whose completed reads are retained as `R9` says. No budget refills.
 
 **L5.** The guest is memory-, stack- and CPU-bounded; exhausting a bound ends
 the run with an error and never degrades the host. QuickJS enforces an explicit

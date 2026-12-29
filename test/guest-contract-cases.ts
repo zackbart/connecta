@@ -1959,6 +1959,29 @@ const CONTRACT_CASES: ContractCase[] = [
     },
   },
   {
+    clauses: "R9, L4",
+    name: "a program that passes its host-call budget keeps every completed read fetchable by one new program",
+    code: `async () => {
+      const rows = [];
+      for (let i = 0; i < 30; i++) {
+        try { rows.push((await connecta.call("reader.read", { value: "row-" + i })).data.echo); } catch {}
+      }
+      return rows;
+    }`,
+    follows: (outcome) =>
+      `async () => Promise.all(${JSON.stringify(((outcome.value.calls ?? []) as { resultId?: string }[]).map(({ resultId }) => resultId ?? ""))}.map(async (id) => (await connecta.result(id, { all: true })).data.echo))`,
+    check(outcome, state, follow) {
+      expect(outcome.isError, outcome.text).toBe(true);
+      expect(outcome.value).not.toHaveProperty("result");
+      expect(outcome.value).toMatchObject({ error: { code: "budget_exceeded", retryable: false } });
+      expect(outcome.value.note).toContain("calls[].resultId");
+      expect(required(follow).result, required(follow).text).toEqual(
+        Array.from({ length: 20 }, (_, index) => `row-${index}`),
+      );
+      expect(state.calls["reader.read"]).toBe(20);
+    },
+  },
+  {
     clauses: "R1, V5",
     name: "INV-9: a program that wrote and returned nothing says so and sends the write once",
     code: `async () => { await connecta.call("reader.wipe"); }`,
