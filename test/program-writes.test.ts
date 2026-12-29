@@ -1147,6 +1147,168 @@ describe("classification and pool endpoints (#706)", () => {
     expect(failing.writes()).toHaveLength(1);
   });
 
+  describe("a read-repeatable tool that answers with an error", () => {
+    const rejecting = (options: Partial<WorldOptions> = {}) =>
+      world({
+        trackerKind: "mcp",
+        classification: { tracker: { close_issue: "read-repeatable" } },
+        write: (name) =>
+          name === "close_issue"
+            ? { isError: true, content: [{ type: "text", text: 'column "totl" does not exist' }] }
+            : { content: [{ type: "text", text: "posted" }] },
+        ...options,
+      });
+    const query: Program = (connecta) => connecta.call!("tracker.close_issue", { id: 1 });
+
+    const NEVER_RERUN = /run the program again|run it again|send it again|safe to repeat/i;
+
+    it.each([
+      ["uncaught in a read program", true, query],
+      ["caught in a read program", true, async (connecta: Guest) => query(connecta).catch(() => "caught")],
+      ["uncaught in a writing program", false, query],
+    ] as const)("INV-1 INV-9: %s leads with the tool's words, sent once", async (_label, readProgram, program) => {
+      const w = rejecting({ readProgram });
+      const failed = value(await w.run(program));
+      expect(failed.error).toMatchObject({
+        code: "connector_call_failed",
+        retryable: false,
+        writes: { succeeded: 0, failed: 0, unknown: 1 },
+        failedCalls: [{ address: "tracker.close_issue", code: "connector_call_failed", toolAnswered: true }],
+      });
+      expect(failed.error.message).toMatch(/^tracker\.close_issue answered: column "totl" does not exist\n/);
+      expect(failed.error.message).toContain("If the call could have changed data, read its target first");
+      expect(failed.error.message).toContain("Give the user any approval link or request id");
+      expect(failed.error.message).toContain("send only the corrected call and what remains, in a new program");
+      expect(failed.error).not.toHaveProperty("unknownWrites");
+      expect(JSON.stringify(failed)).not.toMatch(NEVER_RERUN);
+      expect(failed).not.toHaveProperty("result");
+      expect(failed.calls).toEqual([
+        { address: "tracker.close_issue", outcome: "unknown", durationMs: expect.any(Number) },
+      ]);
+      expect(w.writes()).toHaveLength(1);
+    });
+
+    it.each([
+      [
+        "earlier",
+        async (connecta: Guest) => {
+          await query(connecta);
+          return await query(connecta);
+        },
+      ],
+      ["concurrent", async (connecta: Guest) => Promise.all([query(connecta), query(connecta)])],
+    ] as const)("INV-9: counts an %s call that succeeded and never advises a rerun", async (_label, program) => {
+      let sent = 0;
+      const w = rejecting({
+        write: () =>
+          ++sent === 1
+            ? { content: [{ type: "text", text: "refunded" }] }
+            : { isError: true, content: [{ type: "text", text: "syntax error" }] },
+      });
+      const failed = value(await w.run(program));
+      expect(failed.error).toMatchObject({
+        code: "connector_call_failed",
+        writes: { succeeded: 1, failed: 0, unknown: 1 },
+      });
+      expect(failed.error.message).toContain("Do not rerun this program");
+      expect(JSON.stringify(failed)).not.toMatch(NEVER_RERUN);
+      expect(w.writes()).toHaveLength(2);
+    });
+
+    it("keeps the error that ended the run when a caught answer was not the reason", async () => {
+      const w = rejecting();
+      const failed = value(
+        await w.run(async (connecta) => {
+          await query(connecta).catch(() => undefined);
+          throw new TypeError("rows is not iterable");
+        }),
+      );
+      expect(failed.error).toMatchObject({
+        code: "program_error",
+        message: expect.stringContaining("rows is not iterable"),
+        retryable: false,
+        writes: { succeeded: 0, failed: 0, unknown: 1 },
+        failedCalls: [{ address: "tracker.close_issue", message: 'column "totl" does not exist' }],
+        note: expect.stringContaining("Do not rerun this program"),
+      });
+      expect(JSON.stringify(failed)).not.toMatch(NEVER_RERUN);
+    });
+
+    it("keeps the host-call budget stop that ended the run after a caught answer", async () => {
+      const w = rejecting({ readProgram: true });
+      const failed = value(
+        await w.run(async (connecta) => {
+          await query(connecta).catch(() => undefined);
+          for (;;) await connecta.search!({ query: "issue" });
+        }),
+      );
+      expect(failed.error).toMatchObject({
+        code: "budget_exceeded",
+        message: expect.stringContaining("host-call budget exceeded"),
+        writes: { unknown: 1 },
+        failedCalls: [{ address: "tracker.close_issue" }],
+      });
+      expect(JSON.stringify(failed)).not.toMatch(NEVER_RERUN);
+    });
+
+    it("INV-9: keeps every unknown-write warning when the program also sent an ordinary write", async () => {
+      const w = rejecting();
+      const failed = value(
+        await w.run(async (connecta) => {
+          await connecta.call!("tracker.post", {});
+          return await query(connecta);
+        }),
+      );
+      expect(failed.error).toMatchObject({
+        code: "write_outcome_unknown",
+        writes: { succeeded: 1, failed: 0, unknown: 1 },
+        unknownWrites: [{ address: "tracker.close_issue", toolAnswered: true }],
+      });
+      expect(failed.error.message).toContain("Do not rerun this program");
+      expect(w.writes()).toHaveLength(2);
+    });
+
+    it("INV-9: keeps every unknown-write warning when another call's answer was lost", async () => {
+      let sent = 0;
+      const w = rejecting({
+        write: () => {
+          if (++sent === 1) return { isError: true, content: [{ type: "text", text: "rejected" }] };
+          throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+        },
+      });
+      const failed = value(await w.run(async (connecta) => Promise.allSettled([query(connecta), query(connecta)])));
+      expect(failed.error).toMatchObject({ code: "write_outcome_unknown", writes: { unknown: 2 } });
+      expect(failed.error.message).toContain("Do not rerun this program");
+      expect(w.writes()).toHaveLength(2);
+    });
+
+    it("INV-9: keeps every unknown-write warning for the same answer from an ordinary write", async () => {
+      const w = rejecting({ classification: {} });
+      const failed = value(await w.run(query));
+      expect(failed.error).toMatchObject({ code: "write_outcome_unknown", writes: { unknown: 1 } });
+      expect(failed.error.message).toContain("Do not rerun this program");
+      expect(failed.calls[0].outcome).toBe("unknown");
+    });
+
+    it("tells a direct caller to check the target before a corrected call, as the outcome stays unknown", async () => {
+      const w = rejecting();
+      const failed = await createMetaTools(w.registry, BASE).callTool({
+        address: "tracker.close_issue",
+        args: { id: 1 },
+      });
+      expect(failed.structuredContent).toMatchObject({
+        error: {
+          retryable: false,
+          writeOutcome: "unknown",
+          retry: expect.stringMatching(
+            /outcome is unknown.*approval link.*read its target first.*send the corrected call\.$/,
+          ),
+        },
+      });
+      expect(w.writes()).toHaveLength(1);
+    });
+  });
+
   it("INV-1 INV-9: read-repeatable reports an unknown outcome when an opaque connector loses the answer", async () => {
     let sent = 0;
     const connector: Connector = {

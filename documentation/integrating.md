@@ -233,7 +233,9 @@ classification: {
   It stays refused by `execute_read_code`.
 - `"read-repeatable"` also admits source-write or unannotated tools to
   `execute_read_code`, for a tool the deployment accepts a host may resend,
-  such as one that atomically creates at most one view per stable id. Prefer
+  such as one that atomically creates at most one view per stable id. An error
+  such a tool answers with still has an unknown outcome, but the agent may
+  correct that call ([writes](./code-mode.md#writes)). Prefer
   `"read"`: if a vendor later declares a write, `"read"` fails safe and
   `"read-repeatable"` does not.
 

@@ -5,7 +5,14 @@ import type { AgentRouteNames } from "./types.js";
 import { authCall, registerAuthMethod } from "./auth/native.js";
 import { withAuthorizationHandoffEffect } from "./authorization-handoff.js";
 import { hasControlCharacters } from "./tool-name.js";
-import { cloneTool, isWriteLike, READ_PROGRAM_SOURCE, readProgramRefuses, writeRefusal } from "./tool-safety.js";
+import {
+  acceptsRepeat,
+  cloneTool,
+  isWriteLike,
+  READ_PROGRAM_SOURCE,
+  readProgramRefuses,
+  writeRefusal,
+} from "./tool-safety.js";
 import { Cause, Context, Effect, Exit, type Scope } from "effect";
 import { type ActivityCallSource, type ActivityRequestContext, type AgentFriction } from "./activity.js";
 import { CallAdmissionError, isCallAdmissionError, type CallAdmissionPermit } from "./call-admission.js";
@@ -58,6 +65,7 @@ import {
   knownProviderFailure,
   openLogicalCall,
 } from "./provider-call.js";
+import { REPEATABLE_CALL_FAILED } from "./program-writes.js";
 import { classifyWriteOutcome, settleWrite, settleWriteResult } from "./write-outcome.js";
 import {
   classificationDigest,
@@ -455,9 +463,11 @@ export class InvocationService {
             writeOutcome: "unknown",
             ...(!recovery && error.retry === undefined
               ? {
-                  retry: error.toolAnswered
-                    ? "Its outcome is unknown: its handler ran before it answered, so check its target before acting. Give the user any approval link or request id in the message. Connecta will not resend it; a call the tool's words ask for is a new call."
-                    : "No safe replay action exists. Re-read the target to reconcile whether the write took effect.",
+                  retry: !error.toolAnswered
+                    ? "No safe replay action exists. Re-read the target to reconcile whether the write took effect."
+                    : resolved && acceptsRepeat(resolved.definition)
+                      ? REPEATABLE_CALL_FAILED
+                      : "Its outcome is unknown: its handler ran before it answered, so check its target before acting. Give the user any approval link or request id in the message. Connecta will not resend it; a call the tool's words ask for is a new call.",
                 }
               : {}),
           };

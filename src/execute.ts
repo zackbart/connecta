@@ -3,7 +3,7 @@ import { operationActivity } from "./operation-activity.js";
 import { SkillLookupError, SkillRequestError } from "./skills.js";
 import { skillLookupRecovery, utilityRecovery } from "./utility-recovery.js";
 import { META_ROUTES, routeNames } from "./agent-routes.js";
-import { isWriteLike, READ_PROGRAM_SOURCE } from "./tool-safety.js";
+import { acceptsRepeat, isWriteLike, READ_PROGRAM_SOURCE } from "./tool-safety.js";
 import type { AgentRouteNames } from "./types.js";
 import { authCall, authFlow, authInvoke, authMethod } from "./auth/native.js";
 import { nativeCallAction, nativeRecovery } from "./native-recovery.js";
@@ -959,7 +959,7 @@ function sandboxProvider(
           };
         }
         if (budgeted) writes++;
-        if (programWrites) sending.settle = programWrites.begin();
+        if (programWrites) sending.settle = programWrites.begin(acceptsRepeat(target.definition));
         return { kind: "dispatch" };
       }),
   });

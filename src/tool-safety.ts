@@ -54,6 +54,10 @@ export function carryToolClassification(
   return served;
 }
 
+export function acceptsRepeat(tool: ToolDef): boolean {
+  return repeatAccepted.has(tool);
+}
+
 /** Replay and outcome policy only; admission and presentation use the served class. */
 export function isWriteLike(tool: ToolDef): boolean {
   return tool.classification !== "read" || sourceClassification(tool) === "write";
@@ -68,7 +72,7 @@ export const READ_PROGRAM_SOURCE = "execute_read_code" as const;
  * `"read-repeatable"` says a host's resend of the program is acceptable.
  */
 export function readProgramRefuses(tool: ToolDef): boolean {
-  return isWriteLike(tool) && !repeatAccepted.has(tool);
+  return isWriteLike(tool) && !acceptsRepeat(tool);
 }
 
 export function cloneTool(tool: ToolDef): ToolDef {

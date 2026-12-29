@@ -1666,10 +1666,10 @@ acted on it, and Connecta never replays a write.
   may prune after 24 hours). A write answered HTTP 401 never gets this advice,
   even with the key. Operation hints grant no retry credit.
 - **Programs** count such a write in `writes.unknown` and fail with it even
-  when the guest caught it: with the auth verdict if one applies, else
-  `write_outcome_unknown`, listing up to ten in `unknownWrites` and
-  `uncertainCalls`, with `unknownWritesTruncated` and `uncertainCallsTruncated`
-  when more exist.
+  when caught: with the auth verdict if one applies, else
+  `write_outcome_unknown` ([`W9`](./code-mode.md#writes) has an exception), listing
+  up to ten in `unknownWrites` and `uncertainCalls`, each with a `…Truncated`
+  flag.
 - **Direct `callTool`** from deployment code, outside an invocation: a write
   that may have been sent and then timed out or was aborted keeps its code with
   `retryable: false` and `writeOutcome: "unknown"`, and only an idempotency key
