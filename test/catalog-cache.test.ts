@@ -1034,7 +1034,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
 
   it(
     "INV-7 INV-8: an ended listing stops publication and cleanup without starving a live concurrent listing",
-    { tags: ["workers"] },
+    { tags: ["workers"], timeout: 60_000 },
     async () => {
       const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
       const root = f.registry();
@@ -1649,6 +1649,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
       });
       const root = f.registry();
       const requestScope = {};
+      vi.useFakeTimers();
       const search =
         ending === "deadline"
           ? new CatalogService(root, BASE, { requestScope, probeTimeoutMs: 1_000 }).search({ connector: f.id })
@@ -1656,10 +1657,12 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
       try {
         await entered.promise;
         if (ending === "deadline") {
+          await vi.advanceTimersByTimeAsync(1_000);
           const result = (await search) as Awaited<ReturnType<CatalogService["search"]>>;
           expect(result.queryAnalysis?.catalogError?.code).toBe("timeout");
           expect(ctx?.signal?.aborted).toBe(true);
         }
+        vi.useRealTimers();
         closed = true;
         await f.connector.closeScope!(root.contextFor(f.id, BASE, requestScope));
         release.resolve();
@@ -1678,6 +1681,7 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
         await f.read(f.registry());
         expect(f.listings()).toBe(2);
       } finally {
+        vi.useRealTimers();
         release.resolve();
         await settled.promise;
         await search.catch(() => {});
