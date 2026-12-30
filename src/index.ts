@@ -500,6 +500,7 @@ export type {
   ProviderOptions,
   ProviderSkill,
 } from "./provider.js";
+export { appRequestOrigin } from "./app-origin.js";
 export { ConnectorCallError } from "./errors.js";
 export { ConfigError } from "./config-schema.js";
 export type { ConnectorCallErrorCode, CallErrorDetails, RetryVerdict, UnavailableDetails } from "./errors.js";

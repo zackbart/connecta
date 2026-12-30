@@ -1,4 +1,4 @@
-import { appRequestOrigin, configuredAppOrigins, returnUrl } from "../app-origin.js";
+import { appReaches, appRequestOrigin, configuredAppOrigins, returnUrl } from "../app-origin.js";
 import { OAuthRevocationError } from "../auth/downstream-revocation.js";
 import { Effect, Result } from "effect";
 import { closeScope } from "../runtime/connector-scope.js";
@@ -30,7 +30,7 @@ function oauthManagementRequest(context: RouteContext, connectorId: string): Eff
     if (!connector || (!connects && !disconnectAuth)) {
       return yield* refuse("unknown OAuth connector", 404);
     }
-    if ((appOrigin && connector.authScope !== "personal") || !mayManageConnector(opts, authz, connector)) {
+    if (!appReaches(appOrigin, opts.config.auth, connector) || !mayManageConnector(opts, authz, connector)) {
       return yield* refuse("credential management is not permitted", 403);
     }
     if (connector.authScope === "personal" && !authz.principalKey) {

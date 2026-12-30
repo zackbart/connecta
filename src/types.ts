@@ -988,6 +988,12 @@ export interface InboundAuth {
    */
   appOrigins?: readonly string[];
   /**
+   * Those of `appOrigins` where a maintainer may also manage the deployment's
+   * shared connections. A session from any other app origin reaches personal
+   * connections only. Every entry must also be in this provider's `appOrigins`.
+   */
+  sharedAppOrigins?: readonly string[];
+  /**
    * Recognize credential syntax or trusted runtime context, without verifying
    * it or doing I/O. The first recognizing provider owns the verdict, including
    * refusals. Human routes reject recognized machine credentials without

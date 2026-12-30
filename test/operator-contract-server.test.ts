@@ -245,6 +245,7 @@ function describedPools(app: ReturnType<typeof createTestConnecta>): OperatorPoo
 const notesManage = (actions: Array<"save" | "test" | "clear">): OperatorMemberManage => ({
   kind: "credential",
   ...NOTES_SLOT,
+  testable: true,
   actions,
 });
 
@@ -1041,7 +1042,7 @@ describe("operator contract v2 server", () => {
       expect(
         view.connectors.map((connector) => connector.manage),
         mode,
-      ).toEqual([{ kind: "credential", label: NOTES_SLOT.label, fields: NOTES_SLOT.fields, actions: ["save"] }]);
+      ).toEqual([notesManage(["save"])]);
     }
   });
 
