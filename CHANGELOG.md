@@ -2,6 +2,18 @@
 
 All notable changes to this package are documented here.
 
+## 1.0.0-rc.9 — 2026-12-30
+
+This ninth release candidate lets the web app your own staff use manage the connections the whole deployment shares. List that app in `sharedAppOrigins`, and a maintainer signed in to it can connect, disconnect and replace a shared connection there, on the same terms as in the operator pages. Everyone else still sees only their own personal connections, and an app listed only in `appOrigins` still reaches no shared one.
+
+A custom `InboundAuth` can now accept an app's own sign-in token too, for an app behind Cloudflare Access that calls Connecta from its server. `appRequestOrigin` tells the provider when a request comes from a listed app on a connection route.
+
+There is nothing to migrate, and a deployment that sets no `sharedAppOrigins` accepts the same requests as before. One mistake is now refused at startup: a custom provider whose `appOrigins` are not distinct, exact HTTPS origins. Core and the Eve helper move together to 1.0.0-rc.9. The edge-auth package stays at 0.2.2.
+
+### Added
+
+- `sharedAppOrigins`, on `clerkAuth` and on a custom `InboundAuth`, names the `appOrigins` where a maintainer may also manage shared connections, for an app only your own staff use. `GET /ui/api/connections` now also returns `shared`, the shared connections the person may manage, and a credential's `manage` says when it is `testable` before saving. An app listed only in `appOrigins` still reaches personal connections alone. `appRequestOrigin` is exported for custom providers that accept another app's token. See [connections in your own app](documentation/app-connections.md#let-maintainers-manage-shared-connections-there).
+
 ## 1.0.0-rc.8 — 2026-12-29
 
 This eighth release candidate lets your own web app show the accounts people already have. When a deployment runs Google Workspace through domain-wide delegation, the connections route from the last release candidate now also says which of those connectors act as the signed-in person, and with which address.
