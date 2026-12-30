@@ -743,16 +743,21 @@ function memberManage(
       () => Effect.succeed<OperatorMemberManage>({ ...card, actions: ["save"] }),
     );
   }
-  const connect = Boolean(
-    connector.startAuth && connector.finishAuth && connector.verifyState && !oauthConnectUnavailable(opts),
-  );
-  const disconnect = Boolean(connector.disconnectAuth);
-  if (!connect && !disconnect) return Effect.succeed({ kind: "none" });
+  const actions = oauthActions(context, connector);
+  if (actions.length === 0) return Effect.succeed({ kind: "none" });
   return Effect.succeed({
     kind: "oauth",
     ...(accountRestrictionOf(connector) ? { reconnectKeepsGrant: true as const } : {}),
-    actions: [...(connect ? (["connect", "restart"] as const) : []), ...(disconnect ? (["disconnect"] as const) : [])],
+    actions,
   });
+}
+
+function oauthActions({ opts }: RouteContext, connector: Connector): Array<"connect" | "restart" | "disconnect"> {
+  const connects = connector.startAuth && connector.finishAuth && connector.verifyState;
+  return [
+    ...(connects && !oauthConnectUnavailable(opts) ? (["connect", "restart"] as const) : []),
+    ...(connector.disconnectAuth ? (["disconnect"] as const) : []),
+  ];
 }
 
 function memberConnector(
@@ -961,9 +966,9 @@ function delegatedConnectors(
   }).pipe(Effect.map((accounts) => accounts.flat()));
 }
 
-function holdsSharedAuth({ opts }: RouteContext, connector: Connector): boolean {
-  if (opts.registry.grantOwner(connector.id) !== connector.id) return false;
-  return Boolean(connector.credential ? opts.config.vault : connector.startAuth || connector.disconnectAuth);
+function holdsSharedAuth(context: RouteContext, connector: Connector): boolean {
+  if (context.opts.registry.grantOwner(connector.id) !== connector.id) return false;
+  return connector.credential ? Boolean(context.opts.config.vault) : oauthActions(context, connector).length > 0;
 }
 
 function connectionsRead(context: RouteContext): Effect.Effect<Response, Answer> {

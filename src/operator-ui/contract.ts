@@ -109,7 +109,7 @@ export interface OperatorMemberConnector {
 }
 
 /**
- * Actions the routes accept for this member. OAuth `connect` is
+ * Actions the routes accept for this person. OAuth `connect` is
  * `POST /ui/oauth/<id>?mode=continue`, `restart` is `POST ?mode=restart` and
  * `disconnect` is `DELETE`; `reconnectKeepsGrant` is present only for
  * account-checked `api()` OAuth, whose current connection keeps working until
@@ -119,7 +119,7 @@ export type OperatorMemberManage =
   | { kind: "none" }
   | { kind: "oauth"; reconnectKeepsGrant?: true; actions: Array<"connect" | "restart" | "disconnect"> }
   | {
-      /** /ui/credentials/<id>, the member's own partition. */
+      /** `/ui/credentials/<id>`: the person's own partition, or the shared one for a shared connector. */
       kind: "credential";
       label: string;
       description?: string;

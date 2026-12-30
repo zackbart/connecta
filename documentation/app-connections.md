@@ -54,9 +54,10 @@ The provider has to accept that token. `cloudflareAccessAuth` takes no app
 tokens, so use a custom [`InboundAuth`](./auth.md#credential-recognition-and-admission)
 that sets `appOrigins`, recognizes a Bearer only while
 `appRequestOrigin(request, appOrigins)` from `@zackbart/connecta` names an
-origin, and verifies it for that app's Access audience and no other. Return the
-same principal for a person as for their direct sign-in: consent finishes on
-the deployment's own pages, under that sign-in.
+origin, and verifies it for that app's Access audience and no other. It needs
+`interactiveOperator: true`, and each success a nonempty `userId`, or the routes
+answer 403. Return the same principal for a person as for their direct
+sign-in: consent finishes on the deployment's own pages, under that sign-in.
 
 ## Routes
 
@@ -75,8 +76,10 @@ the private 404 or 403 the member page would give them.
 a maintainer on the deployment's own pages or on a `sharedAppOrigins` app, and
 is empty for everyone else. Each has the same fields as a personal one, with
 the deployment's one state in `connection`. Changing it changes it for everyone
-who uses that connector, so say so before a disconnect or `mode=restart`, which
-drop the current grant at once. From any other app origin a shared connector
+who uses that connector, so say so first. A disconnect drops the current grant
+at once. `mode=restart` drops it when the person opens the returned link, not
+when the app asks for it; with `manage.reconnectKeepsGrant` the grant keeps
+working until a new sign-in is accepted. From any other app origin a shared connector
 answers 403 even to a maintainer.
 
 A credential whose `manage` has `testable` can be tried before it is stored:

@@ -1401,6 +1401,14 @@ describe("connections managed from a trusted app origin", () => {
     const flow = staffFlow({
       beside: [
         { id: "configured", kind: "api", authScope: "shared", listTools: async () => [], callTool: async () => null },
+        {
+          id: "unfinished",
+          kind: "api",
+          authScope: "shared",
+          listTools: async () => [],
+          callTool: async () => null,
+          startAuth: async () => ({ state: "auth_required" }),
+        },
       ],
     });
     const listed = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp("alice")));
@@ -1447,12 +1455,12 @@ describe("connections managed from a trusted app origin", () => {
   });
 
   it.each([
-    { authScope: "personal" as const, staff: false, listed: true, saved: 200, tested: 200, cleared: 204 },
-    { authScope: "shared" as const, staff: false, listed: false, saved: 403, tested: 403, cleared: 403 },
-    { authScope: "shared" as const, staff: true, listed: true, saved: 200, tested: 200, cleared: 204 },
+    { authScope: "personal" as const, staff: false, listed: "connectors" as const },
+    { authScope: "shared" as const, staff: false, listed: undefined },
+    { authScope: "shared" as const, staff: true, listed: "shared" as const },
   ])(
     "INV-4: a maintainer's session on a $authScope credential, staff app $staff",
-    async ({ authScope, staff, listed, ...expected }) => {
+    async ({ authScope, staff, listed }) => {
       const flow = appFlow(authScope, {
         ...(staff ? { sharedAppOrigins: [APP] } : {}),
         hooks: { credential: { label: "Key" }, testCredential: async () => ({ ok: true }) },
@@ -1466,18 +1474,27 @@ describe("connections managed from a trusted app origin", () => {
             ...(body ? { body: JSON.stringify(body) } : {}),
           }),
         );
-        return response.status;
+        return [response.status, response.status === 204 ? null : await response.json()];
       };
-      const response = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp("alice")));
-      const { connectors, shared } = (await response.json()) as { connectors: object[]; shared: object[] };
-      expect([...connectors, ...shared]).toMatchObject(
-        listed ? [{ id: "service", manage: { kind: "credential", testable: true, actions: ["save"] } }] : [],
+      const list = async () => {
+        const response = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp("alice")));
+        const { connectors, shared } = (await response.json()) as Record<"connectors" | "shared", object[]>;
+        return { connectors, shared };
+      };
+      const offering = (...actions: string[]) => ({
+        connectors: [],
+        shared: [],
+        ...(listed ? { [listed]: [{ id: "service", manage: { kind: "credential", testable: true, actions } }] } : {}),
+      });
+      const refused = [403, { error: "credential management is not permitted" }];
+      expect(await list()).toMatchObject(offering("save"));
+      expect(await send("PUT", "", { value: "app-credential-value", verify: "test" })).toMatchObject(
+        listed ? [200, { saved: true }] : refused,
       );
-      expect({
-        saved: await send("PUT", "", { value: "app-credential-value" }),
-        tested: await send("POST", "/test"),
-        cleared: await send("DELETE"),
-      }).toEqual(expected);
+      expect(await list()).toMatchObject(offering("save", "test", "clear"));
+      expect(await send("POST", "/test")).toEqual(listed ? [200, { ok: true }] : refused);
+      expect(await send("DELETE")).toEqual(listed ? [204, null] : refused);
+      expect(await list()).toMatchObject(offering("save"));
     },
   );
 
