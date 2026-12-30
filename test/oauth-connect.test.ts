@@ -12,8 +12,9 @@ import { gmail, type GoogleWorkspaceSubject } from "../src/providers/gmail/index
 import type { Connector } from "../src/types.js";
 import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
+import { appRequestOrigin } from "../src/app-origin.js";
 import { authenticate } from "../src/auth-admission.js";
-import type { AuthResult } from "../src/types.js";
+import type { AuthResult, InboundAuth } from "../src/types.js";
 import { silentLogger } from "./helpers.js";
 
 const BASE = "https://connecta.test";
@@ -1449,6 +1450,46 @@ describe("connections managed from a trusted app origin", () => {
     expect((await flow.browser(link, "bob")).status).toBe(403);
     expect(flow.startAuth).not.toHaveBeenCalled();
   });
+
+  const customProvider = (appOrigins: readonly string[]) => {
+    const auth: InboundAuth = {
+      kind: "custom",
+      interactiveOperator: true,
+      activityActorNamespace: "https://people.example.test",
+      appOrigins,
+      sharedAppOrigins: appOrigins,
+      recognizesCredential: (request) => appRequestOrigin(request, appOrigins) !== undefined,
+      authorize: async (request) =>
+        appRequestOrigin(request, appOrigins) && request.headers.get("Authorization") === "Bearer app-token"
+          ? { ok: true, userId: "alice" }
+          : { ok: false, response: Response.json({ error: "unauthorized" }, { status: 401 }) },
+    };
+    return createTestConnecta({
+      connectors: [],
+      auth,
+      maintainers: [{ namespace: "https://people.example.test", id: "alice" }],
+    });
+  };
+
+  it("INV-4: a custom provider's app token opens the connection routes and nothing else", async () => {
+    const app = customProvider([APP]);
+    const headers = { Origin: APP, Authorization: "Bearer app-token" };
+    expect((await app.fetch(new Request(`${BASE}/ui/api/connections`, { headers }))).status).toBe(200);
+    for (const path of ["/mcp", "/ui/api/config", "/ui/data"]) {
+      const refused = await app.fetch(
+        new Request(`${BASE}${path}`, { headers: { Authorization: headers.Authorization } }),
+      );
+      expect(refused.status, path).toBe(401);
+      expect((await app.fetch(new Request(`${BASE}${path}`, { headers }))).status, path).not.toBe(200);
+    }
+  });
+
+  it.each([["null"], ["*"], ["http://app.example.test"], [`${APP}/`], [APP, APP]])(
+    "refuses a custom provider's app origins %s %s",
+    (...origins) => {
+      expect(() => customProvider(origins)).toThrow("appOrigins");
+    },
+  );
 
   it("refuses a shared app origin its provider does not list", () => {
     expect(() => staffFlow({ appOrigins: ["https://other.example.test"] })).toThrow("sharedAppOrigins");

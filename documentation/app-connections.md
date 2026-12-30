@@ -52,9 +52,12 @@ refuse cross-origin writes, and never send a token of its own.
 
 The provider has to accept that token. `cloudflareAccessAuth` takes no app
 tokens, so use a custom [`InboundAuth`](./auth.md#credential-recognition-and-admission)
-that sets `appOrigins`, recognizes a Bearer only while
-`appRequestOrigin(request, appOrigins)` from `@zackbart/connecta` names an
-origin, and verifies it for that app's Access audience and no other. It needs
+that sets `appOrigins`. While `appRequestOrigin(request, appOrigins)` from
+`@zackbart/connecta` names an origin, it recognizes the Bearer and verifies it
+for that app's Access audience and no other. Check that in `authorize` too, and
+refuse the app's token whenever no origin is named: a Bearer no provider
+recognizes still reaches the first one's `authorize`, so a check only in
+`recognizesCredential` would admit it on `/mcp`. The provider needs
 `interactiveOperator: true`, and each success a nonempty `userId`, or the routes
 answer 403. Return the same principal for a person as for their direct
 sign-in: consent finishes on the deployment's own pages, under that sign-in.

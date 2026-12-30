@@ -29,7 +29,7 @@ import type { AccessTokensModule, ActivityModule, OperatorSurface } from "./modu
 import { memoryStorage } from "./storage/memory.js";
 import { skillSourceDefinition } from "./skill-source-seam.js";
 import type { SkillSource } from "./skill-sources.js";
-import { configuredAppOrigins } from "./app-origin.js";
+import { configuredAppOrigins, isAppOrigin } from "./app-origin.js";
 import type { Connector, Executor, InboundAuth, KVStorage, Logger } from "./types.js";
 import { CONNECTA_VERSION } from "./version.js";
 import { quotedForLogLine } from "./tool-name.js";
@@ -853,6 +853,8 @@ function assertCoherent(config: Parsed): void {
     );
   }
   for (const { appOrigins = [], sharedAppOrigins = [] } of config.auth) {
+    if (!appOrigins.every(isAppOrigin) || new Set(appOrigins).size !== appOrigins.length)
+      throw new ConfigError("a provider's `appOrigins` must be distinct exact HTTPS origins, or HTTP on loopback.");
     if (!sharedAppOrigins.every((origin) => appOrigins.includes(origin)))
       throw new ConfigError("every `sharedAppOrigins` entry must also be in the same provider's `appOrigins`.");
   }
