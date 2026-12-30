@@ -73,6 +73,12 @@ export interface ClerkAuthOptions {
    */
   appOrigins?: readonly string[];
   /**
+   * Those of `appOrigins` where a maintainer may also connect, disconnect and
+   * replace this deployment's shared connections. List only apps your own
+   * staff use. Everyone else keeps to their personal connections there.
+   */
+  sharedAppOrigins?: readonly string[];
+  /**
    * Email domains this deployment admits, e.g. `["acme.com"]`. An
    * authenticated user whose verified primary email is not on one of them is
    * rejected exactly like a `gate` rejection. Matching is exact on the whole
@@ -130,13 +136,19 @@ function fapiUrl(publishableKey: string): string {
   return `https://${domain}`;
 }
 
-function validatedAppOrigins({ appOrigins: origins, publicUrl }: ClerkAuthOptions): readonly string[] {
-  if (origins === undefined) return [];
+function validatedAppOrigins({
+  appOrigins: origins = [],
+  sharedAppOrigins: shared,
+  publicUrl,
+}: ClerkAuthOptions): readonly string[] {
   if (!Array.isArray(origins) || !origins.every(isAppOrigin) || new Set(origins).size !== origins.length) {
     throw new Error("clerkAuth: `appOrigins` must be distinct exact HTTPS origins, or HTTP on loopback.");
   }
   if (publicUrl !== undefined && origins.includes(new URL(publicUrl).origin)) {
     throw new Error("clerkAuth: `appOrigins` must not list this deployment's own `publicUrl`.");
+  }
+  if (shared !== undefined && (!Array.isArray(shared) || !shared.every((origin) => origins.includes(origin)))) {
+    throw new Error("clerkAuth: every `sharedAppOrigins` entry must also be in `appOrigins`.");
   }
   return [...origins];
 }
@@ -813,6 +825,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     interactiveOperator: true,
     ...(opts.publicUrl === undefined ? { requiresPublicUrl: true as const } : {}),
     ...(appOrigins.length ? { appOrigins } : {}),
+    ...(opts.sharedAppOrigins?.length ? { sharedAppOrigins: [...opts.sharedAppOrigins] } : {}),
     recognizesCredential: (request) => {
       if (authorizationCredential(request).kind !== "absent") return !isMachineCredential(request);
       return (

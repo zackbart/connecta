@@ -1,4 +1,4 @@
-import { appRequestOrigin, configuredAppOrigins } from "../app-origin.js";
+import { appReaches, appRequestOrigin, configuredAppOrigins } from "../app-origin.js";
 import { accountRestrictionOf } from "../oauth-account.js";
 import { storedAuthObservation } from "../auth/stored-observation.js";
 import { agentDescriptions } from "../agent-description.js";
@@ -706,9 +706,8 @@ function memberManage(
 ): Effect.Effect<OperatorMemberManage> {
   const { opts } = context;
   const principalKey = authz.principalKey;
-  if (connector.authScope !== "personal" || !principalKey || !mayManageConnector(opts, authz, connector)) {
-    return Effect.succeed({ kind: "none" });
-  }
+  if (!principalKey || !mayManageConnector(opts, authz, connector)) return Effect.succeed({ kind: "none" });
+  const owner = connector.authScope === "personal" ? principalKey : undefined;
   const credential = connector.credential;
   if (credential) {
     const vault = opts.config.vault;
@@ -726,16 +725,19 @@ function memberManage(
             })),
           }
         : {}),
+      ...(credentialTestRule(connector).mode !== null ? { testable: true as const } : {}),
     };
     return bounded(
       context,
       () =>
-        attempt(() => vault.metadata(connector.id, principalKey)).pipe(
+        attempt(() => vault.metadata(connector.id, owner)).pipe(
           Effect.map((metadata): OperatorMemberManage => {
             if (!metadata) return { ...card, actions: ["save"] };
             const shape = storedCredentialShape(credential, metadata.fields ?? null);
-            const testable = credentialTestRule(connector).mode !== null && shape.state === "valid";
-            return { ...card, actions: testable ? ["save", "test", "clear"] : ["save", "clear"] };
+            return {
+              ...card,
+              actions: card.testable && shape.state === "valid" ? ["save", "test", "clear"] : ["save", "clear"],
+            };
           }),
         ),
       () => Effect.succeed<OperatorMemberManage>({ ...card, actions: ["save"] }),
@@ -760,10 +762,12 @@ function memberConnector(
   connector: Connector,
   pools: ReadonlyArray<[string, ResolvedPool]>,
   activity: ActivityRequestContext | undefined,
+  managesShared = false,
 ): Effect.Effect<OperatorMemberConnector> {
   const { baseUrl, defer } = context;
   const id = connector.id;
   const personal = connector.authScope === "personal";
+  const managed = personal || managesShared;
   const serving = pools.filter(([, pool]) => servesConnector(pool, id));
   const granted =
     pools.length === 0 || serving.some(([, pool]) => !pool.access.toolAccess?.has(id))
@@ -778,7 +782,7 @@ function memberConnector(
       connector,
       scope,
       (signal) =>
-        personal
+        managed
           ? Effect.map(
               observed(context, registry, connector, scope, signal),
               ({ status, drift, tools, catalogFailed }) => {
@@ -797,11 +801,11 @@ function memberConnector(
               Effect.orElseSucceed((): ToolDef[] => []),
               Effect.map((tools) => ({ connection: null, tools })),
             ),
-      () => ({ connection: personal ? { state: "error", problem: "connector_unavailable" } : null, tools: [] }),
+      () => ({ connection: managed ? { state: "error", problem: "connector_unavailable" } : null, tools: [] }),
     );
     const owner = context.opts.registry.grantOwner(id);
     const ownerShown = owner !== id && context.opts.registry.connectorAdmits(owner, authz.identity);
-    const manage = owner === id ? yield* memberManage(context, authz, connector) : { kind: "none" as const };
+    const manage = managed && owner === id ? yield* memberManage(context, authz, connector) : { kind: "none" as const };
     const addresses = new Set<string>();
     const tools = describedTools(seen.tools).flatMap((tool) => {
       if (!validName(tool.name) || (granted !== "all" && !granted.has(tool.name))) return [];
@@ -816,8 +820,8 @@ function memberConnector(
       pools: serving.map(([name]) => name),
       authScope: personal ? ("personal" as const) : ("shared" as const),
       tools,
-      connection: personal ? seen.connection : null,
-      manage: personal ? manage : { kind: "none" as const },
+      connection: seen.connection,
+      manage,
       ...(ownerShown ? { grantOwner: owner } : {}),
     };
   });
@@ -957,14 +961,16 @@ function delegatedConnectors(
   }).pipe(Effect.map((accounts) => accounts.flat()));
 }
 
+function holdsSharedAuth({ opts }: RouteContext, connector: Connector): boolean {
+  if (opts.registry.grantOwner(connector.id) !== connector.id) return false;
+  return Boolean(connector.credential ? opts.config.vault : connector.startAuth || connector.disconnectAuth);
+}
+
 function connectionsRead(context: RouteContext): Effect.Effect<Response, Answer> {
   const { opts, request } = context;
   return Effect.gen(function* () {
-    if (
-      request.headers.has("origin") &&
-      !isSameOrigin(request, context.baseUrl) &&
-      !appRequestOrigin(request, configuredAppOrigins(opts.config.auth))
-    ) {
+    const appOrigin = appRequestOrigin(request, configuredAppOrigins(opts.config.auth));
+    if (request.headers.has("origin") && !isSameOrigin(request, context.baseUrl) && !appOrigin) {
       return yield* refuse("same-origin request required", 403);
     }
     const authz = yield* authorizedPerson(context, "connection management");
@@ -972,18 +978,28 @@ function connectionsRead(context: RouteContext): Effect.Effect<Response, Answer>
     const pools = memberPools(context, authz);
     const activity = routeActivityContext(context, authz);
     const reachable = registry.listConnectors();
-    const listed = Effect.forEach(
-      reachable.filter((connector) => connector.authScope === "personal" && mayManageConnector(opts, authz, connector)),
-      (connector) => memberConnector(context, authz, registry, connector, pools, activity),
-      { concurrency: resolveDiscoveryConcurrency(opts.config.discovery.concurrency) },
+    const manageable = reachable.filter(
+      (connector) =>
+        appReaches(appOrigin, opts.config.auth, connector) &&
+        mayManageConnector(opts, authz, connector) &&
+        (connector.authScope === "personal" || holdsSharedAuth(context, connector)),
     );
-    const [connectors, delegated] = yield* Effect.all([listed, delegatedConnectors(context, authz, reachable)], {
-      concurrency: "unbounded",
-    });
+    const [listed, delegated] = yield* Effect.all(
+      [
+        Effect.forEach(
+          manageable,
+          (connector) => memberConnector(context, authz, registry, connector, pools, activity, true),
+          { concurrency: resolveDiscoveryConcurrency(opts.config.discovery.concurrency) },
+        ),
+        delegatedConnectors(context, authz, reachable),
+      ],
+      { concurrency: "unbounded" },
+    );
     const connections: OperatorConnections = {
       schemaVersion: 1,
-      connectors,
+      connectors: listed.filter((connector) => connector.authScope === "personal"),
       delegated,
+      shared: listed.filter((connector) => connector.authScope === "shared"),
       viewerKey: yield* operatorViewerKey(context, authz),
     };
     return privateJson(connections);

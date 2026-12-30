@@ -852,6 +852,10 @@ function assertCoherent(config: Parsed): void {
         "set it, or clerkAuth({ publicUrl }), to this deployment's URL, http://localhost:<port> for local development.",
     );
   }
+  for (const { appOrigins = [], sharedAppOrigins = [] } of config.auth) {
+    if (!sharedAppOrigins.every((origin) => appOrigins.includes(origin)))
+      throw new ConfigError("every `sharedAppOrigins` entry must also be in the same provider's `appOrigins`.");
+  }
   if (config.publicUrl && configuredAppOrigins(config.auth).includes(new URL(config.publicUrl).origin)) {
     throw new ConfigError(
       "clerkAuth `appOrigins` must not list this deployment's own publicUrl: its pages would lose their shared connections.",

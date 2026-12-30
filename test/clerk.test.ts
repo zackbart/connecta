@@ -545,6 +545,13 @@ describe("clerkAuth inbound auth", () => {
       );
     });
 
+    it("refuses a shared app origin that is not an app origin", () => {
+      const options = { publishableKey, secretKey: "sk_test_fake", publicUrl: BASE };
+      const APP = "https://app.example.com";
+      expect(() => clerkAuth({ ...options, sharedAppOrigins: [APP] })).toThrow("sharedAppOrigins");
+      expect(clerkAuth({ ...options, appOrigins: [APP], sharedAppOrigins: [APP] }).sharedAppOrigins).toEqual([APP]);
+    });
+
     it("refuses the deployment's own origin when only the config names it", () => {
       const auth = clerkAuth({ publishableKey, secretKey: "sk_test_fake", appOrigins: [new URL(BASE).origin] });
       expect(() => createTestConnecta({ auth, publicUrl: BASE, storage: memoryStorage(), connectors: [] })).toThrow(

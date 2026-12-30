@@ -20,6 +20,18 @@ export function configuredAppOrigins(auth: readonly InboundAuth[]): readonly str
   return auth.flatMap((provider) => provider.appOrigins ?? []);
 }
 
+export function appReaches(
+  appOrigin: string | undefined,
+  auth: readonly InboundAuth[],
+  connector: { authScope?: "shared" | "personal" },
+): boolean {
+  return (
+    appOrigin === undefined ||
+    connector.authScope === "personal" ||
+    auth.some((provider) => provider.sharedAppOrigins?.includes(appOrigin))
+  );
+}
+
 /** The configured app origin a browser names on a connection route, before anyone is authenticated. */
 export function namedAppOrigin(request: Request, origins: readonly string[]): string | undefined {
   const origin = request.headers.get("origin");
@@ -28,7 +40,11 @@ export function namedAppOrigin(request: Request, origins: readonly string[]): st
     : undefined;
 }
 
-/** The app origin a request acts from. An explicit Bearer is required, so no cookie authorizes one. */
+/**
+ * The app origin a request acts from: one of `origins`, on a connection route,
+ * with an explicit Bearer, so no cookie authorizes one. A custom `InboundAuth`
+ * accepts another app's session only while this names its origin.
+ */
 export function appRequestOrigin(request: Request, origins: readonly string[]): string | undefined {
   return authorizationCredential(request).kind === "bearer" ? namedAppOrigin(request, origins) : undefined;
 }

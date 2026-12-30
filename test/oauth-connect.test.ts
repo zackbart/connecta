@@ -55,6 +55,7 @@ function setup(
     ui?: boolean;
     sibling?: boolean;
     appOrigins?: readonly string[];
+    sharedAppOrigins?: readonly string[];
     beside?: readonly Connector[];
     colleagues?: readonly string[];
     probeTimeoutMs?: number;
@@ -110,6 +111,7 @@ function setup(
             }),
             activityActorNamespace: "https://clerk.example.test",
             ...(options.appOrigins ? { appOrigins: options.appOrigins } : {}),
+            ...(options.sharedAppOrigins ? { sharedAppOrigins: options.sharedAppOrigins } : {}),
           }));
   const namespace = provider === "access" ? "cloudflare-access" : "https://clerk.example.test";
   const build = (maintainerIds: string[]) => {
@@ -1385,37 +1387,99 @@ describe("connections managed from a trusted app origin", () => {
   it("INV-4: an app reaches no shared connection, not even a maintainer's", async () => {
     const flow = appFlow("shared");
     const listed = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp("alice")));
-    expect(await listed.json()).toMatchObject({ connectors: [] });
+    expect(await listed.json()).toMatchObject({ connectors: [], shared: [] });
     for (const method of ["POST", "DELETE"]) {
       const response = await flow.app.fetch(new Request(`${BASE}/ui/oauth/service`, fromApp("alice", method)));
       expect(response.status, method).toBe(403);
     }
   });
 
-  it.each([
-    { authScope: "personal" as const, saved: 200, tested: 200, cleared: 204 },
-    { authScope: "shared" as const, saved: 403, tested: 403, cleared: 403 },
-  ])("INV-4: a maintainer's app session on a $authScope credential", async ({ authScope, ...expected }) => {
-    const flow = appFlow(authScope, {
-      hooks: { credential: { label: "Key" }, testCredential: async () => ({ ok: true }) },
+  const staffFlow = (options: Parameters<typeof setup>[2] = {}) =>
+    appFlow("shared", { sharedAppOrigins: [APP], ...options });
+
+  it("lets a maintainer list, connect, return from and disconnect a shared connection in a staff app", async () => {
+    const flow = staffFlow({
+      beside: [
+        { id: "configured", kind: "api", authScope: "shared", listTools: async () => [], callTool: async () => null },
+      ],
     });
-    const send = async (method: string, path = "", body?: unknown) => {
-      const request = fromApp("alice", method);
-      const response = await flow.app.fetch(
-        new Request(`${BASE}/ui/credentials/service${path}`, {
-          method,
-          headers: { ...request.headers, "Content-Type": "application/json" },
-          ...(body ? { body: JSON.stringify(body) } : {}),
-        }),
-      );
-      return response.status;
-    };
-    expect({
-      saved: await send("PUT", "", { value: "app-credential-value" }),
-      tested: await send("POST", "/test"),
-      cleared: await send("DELETE"),
-    }).toEqual(expected);
+    const listed = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp("alice")));
+    expect(await listed.json()).toMatchObject({
+      connectors: [],
+      shared: [
+        {
+          id: "service",
+          authScope: "shared",
+          connection: { state: "auth_required", problem: "oauth_required" },
+          manage: { kind: "oauth", actions: ["connect", "restart", "disconnect"] },
+        },
+      ],
+    });
+    const begun = await flow.browser(await started(flow, "alice"), "alice");
+    expect(begun.headers.get("Location")).toContain(AS);
+    expect(landing(await flow.callback("alice"))).toEqual(landed("connected"));
+    expect(flow.finishAuth).toHaveBeenCalledTimes(1);
+    const removed = await flow.app.fetch(new Request(`${BASE}/ui/oauth/service`, fromApp("alice", "DELETE")));
+    expect(removed.status).toBe(204);
   });
+
+  it("INV-4: a staff app gives a member no shared connection, and another listed app gives a maintainer none", async () => {
+    const other = "https://other.example.test";
+    const flow = staffFlow({ appOrigins: [APP, other] });
+    for (const [user, origin] of [
+      ["bob", APP],
+      ["alice", other],
+    ] as const) {
+      const listed = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp(user, "GET", origin)));
+      expect(await listed.json(), user).toMatchObject({ connectors: [], shared: [] });
+      for (const method of ["POST", "DELETE"]) {
+        const response = await flow.app.fetch(new Request(`${BASE}/ui/oauth/service`, fromApp(user, method, origin)));
+        expect(response.status, `${user} ${method}`).toBe(403);
+      }
+    }
+    const link = await started(flow, "alice");
+    expect((await flow.browser(link, "bob")).status).toBe(403);
+    expect(flow.startAuth).not.toHaveBeenCalled();
+  });
+
+  it("refuses a shared app origin its provider does not list", () => {
+    expect(() => staffFlow({ appOrigins: ["https://other.example.test"] })).toThrow("sharedAppOrigins");
+  });
+
+  it.each([
+    { authScope: "personal" as const, staff: false, listed: true, saved: 200, tested: 200, cleared: 204 },
+    { authScope: "shared" as const, staff: false, listed: false, saved: 403, tested: 403, cleared: 403 },
+    { authScope: "shared" as const, staff: true, listed: true, saved: 200, tested: 200, cleared: 204 },
+  ])(
+    "INV-4: a maintainer's session on a $authScope credential, staff app $staff",
+    async ({ authScope, staff, listed, ...expected }) => {
+      const flow = appFlow(authScope, {
+        ...(staff ? { sharedAppOrigins: [APP] } : {}),
+        hooks: { credential: { label: "Key" }, testCredential: async () => ({ ok: true }) },
+      });
+      const send = async (method: string, path = "", body?: unknown) => {
+        const request = fromApp("alice", method);
+        const response = await flow.app.fetch(
+          new Request(`${BASE}/ui/credentials/service${path}`, {
+            method,
+            headers: { ...request.headers, "Content-Type": "application/json" },
+            ...(body ? { body: JSON.stringify(body) } : {}),
+          }),
+        );
+        return response.status;
+      };
+      const response = await flow.app.fetch(new Request(`${BASE}/ui/api/connections`, fromApp("alice")));
+      const { connectors, shared } = (await response.json()) as { connectors: object[]; shared: object[] };
+      expect([...connectors, ...shared]).toMatchObject(
+        listed ? [{ id: "service", manage: { kind: "credential", testable: true, actions: ["save"] } }] : [],
+      );
+      expect({
+        saved: await send("PUT", "", { value: "app-credential-value" }),
+        tested: await send("POST", "/test"),
+        cleared: await send("DELETE"),
+      }).toEqual(expected);
+    },
+  );
 
   it("INV-4: an unlisted origin and a cookie session from the app change nothing", async () => {
     const flow = appFlow();

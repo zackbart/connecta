@@ -87,7 +87,7 @@ export interface OperatorRootEndpoint {
   maintainers: OperatorMember[];
 }
 
-/** What a member may see about one connector in their pools. */
+/** What a person may see about one connector they reach. */
 export interface OperatorMemberConnector {
   id: string;
   title: string;
@@ -96,12 +96,13 @@ export interface OperatorMemberConnector {
   /** Tools their pools grant. */
   tools: Array<{ address: string; classification: "read" | "write" }>;
   /**
-   * Own connection state for personal connectors; null for shared ones.
+   * Own connection state for personal connectors; null for shared ones, except
+   * in `OperatorConnections.shared`, where it is the deployment's one connection.
    * `account` is the downstream account their grant is bound to, present only
    * when `ok` and the connector checks accounts.
    */
   connection: { state: ConnectorStatus["state"]; problem?: UiProblem; account?: string } | null;
-  /** What the member may do. Always "none" for shared connectors and for one using another's grant. */
+  /** What the person may do. Always "none" for one using another's grant, and for shared connectors outside `OperatorConnections.shared`. */
   manage: OperatorMemberManage;
   /** The connector whose OAuth grant this one uses, which the member connects instead. */
   grantOwner?: string;
@@ -124,6 +125,8 @@ export type OperatorMemberManage =
       description?: string;
       /** Labels and names, never values. */
       fields?: Array<{ name: string; label: string; description?: string }>;
+      /** Present when a new value can be tested before it is saved: `PUT` with `verify: "test"`. */
+      testable?: true;
       actions: Array<"save" | "test" | "clear">;
     };
 
@@ -204,8 +207,8 @@ export interface OperatorDelegatedConnector {
 }
 
 /**
- * The caller's own personal connections, as `GET /ui/api/connections` serves
- * them to the deployment's own pages and to `clerkAuth({ appOrigins })` apps.
+ * The connections the caller may manage, as `GET /ui/api/connections` serves
+ * them to the deployment's own pages and to `appOrigins` apps.
  * A maintainer's rows name no pool.
  */
 export interface OperatorConnections {
@@ -217,6 +220,13 @@ export interface OperatorConnections {
    * fails, is left out. The address comes from configuration: Google is not asked.
    */
   delegated: OperatorDelegatedConnector[];
+  /**
+   * The shared connections a maintainer may manage from here, each one used by
+   * everyone whose endpoint serves it. Empty for anyone else, and from an app
+   * origin that is not in `sharedAppOrigins`. A shared connector whose
+   * credential comes from configuration has nothing to manage and is left out.
+   */
+  shared: OperatorMemberConnector[];
   /** Opaque admitted identity partition; never an authorization credential. */
   viewerKey: string;
 }

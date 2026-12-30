@@ -1,4 +1,4 @@
-import { appRequestOrigin, configuredAppOrigins } from "../app-origin.js";
+import { appReaches, appRequestOrigin, configuredAppOrigins } from "../app-origin.js";
 import { failureRecord, logFailure } from "../operator-record.js";
 import { Effect } from "effect";
 import { claimConnectorScopeCleanup } from "../connector-scope.js";
@@ -193,7 +193,7 @@ function credentialRequest(
     const connector = registry.getConnector(connectorId);
     const credential = connector?.credential;
     if (!connector || !credential) return yield* refuse("unknown credential slot", 404);
-    if ((appOrigin && connector.authScope !== "personal") || !mayManageConnector(opts, authz, connector)) {
+    if (!appReaches(appOrigin, opts.config.auth, connector) || !mayManageConnector(opts, authz, connector)) {
       return yield* refuse("credential management is not permitted", 403);
     }
     const personal = connector.authScope === "personal";

@@ -28,21 +28,61 @@ An app origin is trusted to act for whoever is signed in to it: list only apps
 you control. It changes who may call the routes below, never what a person may
 manage.
 
+### Let maintainers manage shared connections there
+
+For an app only your own staff use, also list its origin in
+`sharedAppOrigins`, which must repeat an entry of `appOrigins`:
+
+```ts
+appOrigins: ["https://app.example.com", "https://staff.example.com"],
+sharedAppOrigins: ["https://staff.example.com"],
+```
+
+From that origin a maintainer can also connect, disconnect and replace the
+deployment's shared connections. Everyone else keeps to their own personal
+ones, and no other operator route opens. Leave customer-facing apps out.
+
+### Send requests from the app's server
+
+An app whose sign-in token isn't readable in the browser, such as one behind
+Cloudflare Access, calls these routes from its own server instead: over a
+service binding on Workers, with `Origin` set to its listed origin and the
+person's token as the Bearer. The app's server must verify that person first,
+refuse cross-origin writes, and never send a token of its own.
+
+The provider has to accept that token. `cloudflareAccessAuth` takes no app
+tokens, so use a custom [`InboundAuth`](./auth.md#credential-recognition-and-admission)
+that sets `appOrigins`, recognizes a Bearer only while
+`appRequestOrigin(request, appOrigins)` from `@zackbart/connecta` names an
+origin, and verifies it for that app's Access audience and no other. Return the
+same principal for a person as for their direct sign-in: consent finishes on
+the deployment's own pages, under that sign-in.
+
 ## Routes
 
-| Request                                             | Does                                                                                                                                                                 |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /ui/api/connections`                           | Lists the person's own personal connectors, and their [delegated accounts](#accounts-with-nothing-to-connect), as `OperatorConnections` from `@zackbart/connecta/ui` |
-| `POST /ui/oauth/<id>?mode=continue&return_to=<url>` | Answers `{ state, authorizationUrl }`; navigate the browser there. `mode=restart` replaces the grant                                                                 |
-| `DELETE /ui/oauth/<id>`                             | Disconnects                                                                                                                                                          |
-| `PUT`, `DELETE /ui/credentials/<id>`, `POST …/test` | Saves, clears and tests a credential, as the [contract](./operator-ui.md#operator-data-contract) states                                                              |
+| Request                                             | Does                                                                                                                                                                                                    |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /ui/api/connections`                           | Lists the person's own personal connectors, their [delegated accounts](#accounts-with-nothing-to-connect), and the `shared` ones they may manage, as `OperatorConnections` from `@zackbart/connecta/ui` |
+| `POST /ui/oauth/<id>?mode=continue&return_to=<url>` | Answers `{ state, authorizationUrl }`; navigate the browser there. `mode=restart` replaces the grant                                                                                                    |
+| `DELETE /ui/oauth/<id>`                             | Disconnects                                                                                                                                                                                             |
+| `PUT`, `DELETE /ui/credentials/<id>`, `POST …/test` | Saves, clears and tests a credential, as the [contract](./operator-ui.md#operator-data-contract) states                                                                                                 |
 
 Offer only the actions in each connector's `manage.actions`. A maintainer sees
 their own personal connectors too, with `pools: []`. Both kinds of person get
 the private 404 or 403 the member page would give them.
 
-From an app origin, a shared connector answers 403 even to a maintainer, and
-every other operator route refuses the app's session with 401. That refusal
+`shared` holds the shared connectors with a connection or credential slot, for
+a maintainer on the deployment's own pages or on a `sharedAppOrigins` app, and
+is empty for everyone else. Each has the same fields as a personal one, with
+the deployment's one state in `connection`. Changing it changes it for everyone
+who uses that connector, so say so before a disconnect or `mode=restart`, which
+drop the current grant at once. From any other app origin a shared connector
+answers 403 even to a maintainer.
+
+A credential whose `manage` has `testable` can be tried before it is stored:
+send `verify: "test"` with the `PUT`.
+
+From an app origin, every other operator route refuses the app's session with 401. That refusal
 reads the session's `azp`, which Clerk sets on every browser session; a token
 minted without one through Clerk's Backend API is not an app session and
 follows [the ordinary rules](./auth.md). So do requests without the listed
